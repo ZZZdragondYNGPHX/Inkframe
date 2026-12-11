@@ -5,7 +5,7 @@ import { findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { buildPromptContext } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type PromptProtocolItem } from '../core/promptProtocol';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
-import { generateNaiImage } from '../backends/nai';
+import { generateNaiImage, randomNaiSeed } from '../backends/nai';
 import { generateComfyImage, randomSeed } from '../backends/comfyui';
 import { imageQueues } from '../backends/queue';
 import { BackendError } from '../backends/types';
@@ -379,7 +379,7 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     if (!style) throw new Error('画风预设不存在');
     const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters);
     const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
-    const seed = profile.naiParams?.seed ?? randomSeed();
+    const seed = profile.backendType === 'nai' ? (profile.naiParams?.seed ?? randomNaiSeed()) : randomSeed();
     const modelOrWorkflow = profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '';
     detail = { backendType: profile.backendType, endpoint: connection.endpoint,
       channel: connection.type === 'comfyui' ? connection.channel : undefined, modelOrWorkflow, payload: null };

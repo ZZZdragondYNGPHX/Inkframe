@@ -30,7 +30,8 @@ describe('NAI 协议', () => {
     Object.assign(input.profile.naiParams!, { model: 'nai-diffusion-5-full-medium', steps: 50, sampler: 'ddim', cfgRescale: 0.9, noiseSchedule: 'polyexponential' });
     const params = buildNaiPayload(input).parameters;
     expect(params).toMatchObject({ steps: 14, sampler: 'k_euler_ancestral', cfg_rescale: 0, noise_schedule: 'karras', negative_prompt: NAI_V5_HEAVY_UC, params_version: 4, straight_alpha: true });
-    expect(params.v4_negative_prompt.caption).toEqual({ base_caption: NAI_V5_HEAVY_UC, char_captions: [{ char_caption: '', centers: [] }] });
+    expect(params.v4_negative_prompt.caption).toEqual({ base_caption: NAI_V5_HEAVY_UC, char_captions: [{ char_caption: '', centers: [{ x: 0.5, y: 0.5 }] }] });
+    expect(buildNaiPayload({ ...request(), seed: 3_270_285_224_280_546 }).parameters.seed).toBeLessThanOrEqual(4_294_967_295);
   });
   it('端点自动补全仅追加一次，关闭时保留原路径', () => {
     const connection = { id: 'x', name: 'NAI', type: 'nai' as const, endpoint: 'https://nai.example/prefix/', autoAppendPath: true, timeoutMs: 120000 };
