@@ -4,8 +4,8 @@ export interface PendingSelection {
   id: string;
   start: number;
   end: number;
-  tokenStart: number;
-  tokenEnd: number;
+  tokenStart?: number;
+  tokenEnd?: number;
   anchor: TextAnchor;
   preview: string;
 }
@@ -19,8 +19,10 @@ export interface AnnotationSessionState {
   swipeId: string;
   inputMode: AnnotationInputMode;
   selections: PendingSelection[];
-  /** Active starting token index during mobile start-end / long-press range selection */
-  rangeAnchorToken: number | null;
+  /** Active pending selection ID currently showing start/end adjustment handles */
+  activeSelectionId?: string | null;
+  /** Optional legacy range anchor token kept for AnnotationBar compatibility */
+  rangeAnchorToken?: number | null;
 }
 
 export interface AnnotationModeCallbacks {

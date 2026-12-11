@@ -1,3 +1,13 @@
+<script lang="ts">
+import type { DriftedUnit } from '../core/anchor';
+
+export interface SemanticDriftInfo {
+  matchedText: string;
+  retentionScore: number;
+  driftedUnits: DriftedUnit[];
+}
+</script>
+
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type {
@@ -7,6 +17,7 @@ import type {
   FinalPromptSnapshot,
   ModelProfile,
   PromptDraft,
+  SemanticUnitRole,
   SentenceAnnotation,
   SizePreset,
   StylePreset,
@@ -28,6 +39,7 @@ const props = withDefaults(
     annotation: SentenceAnnotation;
     runtime?: AnnotationRuntimeEntry;
     isOrphaned?: boolean;
+    driftInfo?: SemanticDriftInfo | null;
     profiles: ModelProfile[];
     stylePresets: StylePreset[];
     globalCharacters: CharacterCard[];
@@ -35,18 +47,31 @@ const props = withDefaults(
   }>(),
   {
     isOrphaned: false,
+    driftInfo: null,
   },
 );
 
 const emit = defineEmits<{
   generate: [options?: { retrySave?: boolean }];
   'rerun-prompt': [options?: { retrySave?: boolean }];
+  'sync-and-rerun': [];
+  'dismiss-drift': [];
   cancel: [];
   'update-draft': [patch: Partial<PromptDraft>];
   delete: [];
   'select-candidate': [candidateId: string | null];
   'open-lightbox': [candidateId?: string | null];
 }>();
+
+const SEMANTIC_ROLE_LABELS: Record<SemanticUnitRole, string> = {
+  subject: '主体',
+  action: '动作',
+  object: '客体',
+  state: '状态',
+  setting: '环境',
+};
+
+const showDriftBanner = computed(() => Boolean(props.driftInfo && !props.isOrphaned));
 
 const SIZE_OPTIONS: ReadonlyArray<{ value: SizePreset; label: string }> = [
   { value: 'portrait', label: '竖' },
@@ -371,6 +396,53 @@ function updateCharacterField(
           @click="isEditorOpen = !isEditorOpen"
         >
           <span>{{ isEditorOpen ? '收起微调' : '展开微调' }}</span>
+        </InkButton>
+      </div>
+    </div>
+
+    <!-- Semantic Drift Banner (Only when core semantics drifted and not orphaned/dismissed) -->
+    <div
+      v-if="showDriftBanner"
+      class="ink-card-drift-banner"
+      data-ink-drift-banner
+      role="status"
+    >
+      <div class="ink-card-drift-body">
+        <SvgIcon name="info" :size="15" class="ink-card-drift-icon" />
+        <div class="ink-card-drift-content">
+          <span class="ink-card-drift-title">正文核心语义已变动，原插画可能不再适用</span>
+          <div v-if="driftInfo!.driftedUnits.length > 0" class="ink-card-drift-tags">
+            <span
+              v-for="(unit, idx) in driftInfo!.driftedUnits"
+              :key="`${unit.role}-${unit.text}-${idx}`"
+              class="ink-card-drift-tag"
+              :class="{ 'ink-card-drift-tag--negated': unit.reason === 'negated' }"
+            >
+              <span class="ink-card-drift-tag-role">{{ SEMANTIC_ROLE_LABELS[unit.role] }}</span>
+              <span class="ink-card-drift-tag-text" :title="unit.text">{{ unit.text }}</span>
+              <span v-if="unit.reason === 'negated'" class="ink-card-drift-tag-flag">极性反转</span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="ink-card-drift-actions">
+        <InkButton
+          variant="secondary"
+          size="sm"
+          :disabled="isBusy"
+          data-ink-action="sync-and-rerun"
+          @click="emit('sync-and-rerun')"
+        >
+          <SvgIcon name="refresh" :size="13" />
+          <span>按新正文重写词</span>
+        </InkButton>
+        <InkButton
+          variant="ghost"
+          size="sm"
+          data-ink-action="dismiss-drift"
+          @click="emit('dismiss-drift')"
+        >
+          <span>保持原图</span>
         </InkButton>
       </div>
     </div>

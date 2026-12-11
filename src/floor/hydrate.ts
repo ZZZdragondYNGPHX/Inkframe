@@ -1,6 +1,7 @@
 import { createApp, defineComponent, h, reactive, type App } from 'vue';
 import type { AnnotationTargetKey, PromptDraft, SentenceAnnotation } from '../core/types';
 import { resolveAnchor } from '../core/anchor';
+import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText } from '../core/domText';
 import { getMessageBucket, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
@@ -9,7 +10,7 @@ import { runtimeEntries, runtimeKey } from '../state/runtime';
 import { chatSettings, settings } from '../state/settings';
 import { createShadowHost, ensureHostStyles, type ShadowHostHandle } from '../ui/shadow';
 import { ensureMessageActionButtons } from './actionButton';
-import IllustrationCard from './IllustrationCard.vue';
+import IllustrationCard, { type SemanticDriftInfo } from './IllustrationCard.vue';
 import {
   closeLightboxIfMatches,
   lightboxState,
@@ -26,6 +27,7 @@ export interface FloorHydrator {
 interface ReactiveCardState {
   annotation: SentenceAnnotation;
   isOrphaned: boolean;
+  driftInfo: SemanticDriftInfo | null;
   chatId: string;
   messageId: number;
   swipeId: string;
@@ -69,7 +71,17 @@ const PARAGRAPH_BLOCK_TAGS = new Set([
 function cloneAnnotation(ann: SentenceAnnotation): SentenceAnnotation {
   return {
     ...ann,
-    anchor: { ...ann.anchor },
+    anchor: {
+      ...ann.anchor,
+      ...(ann.anchor.semanticUnits
+        ? {
+            semanticUnits: ann.anchor.semanticUnits.map((unit) => ({
+              ...unit,
+              ...(unit.aliases ? { aliases: [...unit.aliases] } : {}),
+            })),
+          }
+        : {}),
+    },
     draft: {
       ...ann.draft,
       characters: ann.draft.characters.map((slot) => ({ ...slot })),
@@ -192,6 +204,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     swipeId: string,
     annotation: SentenceAnnotation,
     isOrphaned: boolean,
+    driftInfo: SemanticDriftInfo | null,
   ): MountedCardRecord {
     const hostHandle = createShadowHost({
       className: 'ink-card-host',
@@ -203,6 +216,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const cardState = reactive<ReactiveCardState>({
       annotation: cloneAnnotation(annotation),
       isOrphaned,
+      driftInfo,
       chatId,
       messageId,
       swipeId,
@@ -222,6 +236,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             annotation: cardState.annotation,
             runtime: runtimeEntries.get(key),
             isOrphaned: cardState.isOrphaned,
+            driftInfo: cardState.driftInfo,
             profiles: settings.profiles,
             stylePresets: settings.stylePresets,
             globalCharacters: settings.globalCharacters,
@@ -240,6 +255,34 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 cardState.swipeId,
                 cardState.annotation.id,
                 options,
+              );
+            },
+            onSyncAndRerun: () => {
+              const currentEntry = messageEntries.get(cardState.messageId);
+              const domText = currentEntry
+                ? extractBlockAwareDomText(
+                    currentEntry.mesEl.querySelector<HTMLElement>('.mes_text') ?? currentEntry.mesEl,
+                  ).text
+                : undefined;
+              void handlers.onSyncAndRerunPrompt?.(
+                cardState.messageId,
+                cardState.swipeId,
+                cardState.annotation.id,
+                domText !== undefined ? { domText } : undefined,
+              );
+            },
+            onDismissDrift: () => {
+              const currentEntry = messageEntries.get(cardState.messageId);
+              const domText = currentEntry
+                ? extractBlockAwareDomText(
+                    currentEntry.mesEl.querySelector<HTMLElement>('.mes_text') ?? currentEntry.mesEl,
+                  ).text
+                : undefined;
+              void handlers.onDismissDrift?.(
+                cardState.messageId,
+                cardState.swipeId,
+                cardState.annotation.id,
+                domText !== undefined ? { domText } : undefined,
               );
             },
             onCancel: () => {
@@ -401,27 +444,48 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const blocks = getParagraphBlocks(mesText);
     const domText = extractBlockAwareDomText(mesText).text;
     const rawText = message.mes ?? '';
-    const byBlock = new Map<number, Array<{ annotation: SentenceAnnotation; start: number }>>();
-    const fallbackAnchored: Array<{ annotation: SentenceAnnotation; start: number }> = [];
+    const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+    const byBlock = new Map<
+      number,
+      Array<{ annotation: SentenceAnnotation; start: number; driftInfo: SemanticDriftInfo | null }>
+    >();
+    const fallbackAnchored: Array<{
+      annotation: SentenceAnnotation;
+      start: number;
+      driftInfo: SemanticDriftInfo | null;
+    }> = [];
     const orphanedItems: SentenceAnnotation[] = [];
 
     for (const annotation of bucket.annotations) {
-      let resolution = resolveAnchor(domText, annotation.anchor);
+      let resolution = resolveAnchor(domText, annotation.anchor, { characters });
       if (resolution.status === 'orphaned' && rawText !== domText) {
-        resolution = resolveAnchor(rawText, annotation.anchor);
+        resolution = resolveAnchor(rawText, annotation.anchor, { characters });
       }
       if (resolution.status === 'orphaned') {
         orphanedItems.push(annotation);
-      } else if (blocks.length > 0) {
-        const blockIdx = Math.max(0, Math.min(resolution.paragraphIndex, blocks.length - 1));
-        let list = byBlock.get(blockIdx);
-        if (!list) {
-          list = [];
-          byBlock.set(blockIdx, list);
-        }
-        list.push({ annotation, start: resolution.start });
       } else {
-        fallbackAnchored.push({ annotation, start: resolution.start });
+        const driftInfo: SemanticDriftInfo | null =
+          resolution.semanticStatus === 'drifted' && !resolution.driftDismissed
+            ? {
+                matchedText: resolution.matchedText,
+                retentionScore: resolution.retentionScore,
+                driftedUnits: resolution.driftedUnits.map((unit) => ({
+                  ...unit,
+                  ...(unit.aliases ? { aliases: [...unit.aliases] } : {}),
+                })),
+              }
+            : null;
+        if (blocks.length > 0) {
+          const blockIdx = Math.max(0, Math.min(resolution.paragraphIndex, blocks.length - 1));
+          let list = byBlock.get(blockIdx);
+          if (!list) {
+            list = [];
+            byBlock.set(blockIdx, list);
+          }
+          list.push({ annotation, start: resolution.start, driftInfo });
+        } else {
+          fallbackAnchored.push({ annotation, start: resolution.start, driftInfo });
+        }
       }
     }
 
@@ -438,6 +502,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const ensureRecord = (
       annotation: SentenceAnnotation,
       isOrphaned: boolean,
+      driftInfo: SemanticDriftInfo | null,
     ): MountedCardRecord => {
       const target: AnnotationTargetKey = {
         chatId,
@@ -451,9 +516,18 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       if (existing) {
         existing.state.annotation = cloneAnnotation(annotation);
         existing.state.isOrphaned = isOrphaned;
+        existing.state.driftInfo = driftInfo;
         return existing;
       }
-      const created = mountCard(doc, chatId, messageId, swipeId, annotation, isOrphaned);
+      const created = mountCard(
+        doc,
+        chatId,
+        messageId,
+        swipeId,
+        annotation,
+        isOrphaned,
+        driftInfo,
+      );
       entry!.cards.set(annotation.id, created);
       return created;
     };
@@ -464,7 +538,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       if (!items || items.length === 0) continue;
       let cursor: ChildNode = blocks[blockIdx]!;
       for (const item of items) {
-        const record = ensureRecord(item.annotation, false);
+        const record = ensureRecord(item.annotation, false, item.driftInfo);
         placeAfter(mesText, cursor, record.hostHandle.host);
         cursor = record.hostHandle.host;
       }
@@ -492,7 +566,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     if (fallbackAnchored.length > 0) {
       let nextRef: ChildNode | null = orphanedZone;
       for (let i = fallbackAnchored.length - 1; i >= 0; i -= 1) {
-        const record = ensureRecord(fallbackAnchored[i]!.annotation, false);
+        const item = fallbackAnchored[i]!;
+        const record = ensureRecord(item.annotation, false, item.driftInfo);
         placeBefore(mesText, nextRef, record.hostHandle.host);
         nextRef = record.hostHandle.host;
       }
@@ -502,7 +577,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     if (orphanedZone && orphanedItems.length > 0) {
       let prev: ChildNode | null = null;
       for (const annotation of orphanedItems) {
-        const record = ensureRecord(annotation, true);
+        const record = ensureRecord(annotation, true, null);
         if (prev === null) {
           if (
             record.hostHandle.host.parentNode !== orphanedZone ||

@@ -59,6 +59,14 @@ function targetFor(location: Location, annotationId: string): AnnotationTargetKe
 function annotationAt(location: Location, annotationId: string): SentenceAnnotation | undefined {
   return getMessageBucket(location.message, location.swipeId)?.annotations.find(annotation => annotation.id === annotationId);
 }
+const anchorOptions = () => ({ characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters) });
+function resolveAnnotationInMessage(location: Location, anchor: SentenceAnnotation['anchor'], domText?: string) {
+  if (domText !== undefined) {
+    const range = resolveAnchor(domText, anchor, anchorOptions());
+    if (range.status !== 'orphaned' || domText === location.text) return { range, sourceText: domText };
+  }
+  return { range: resolveAnchor(location.text, anchor, anchorOptions()), sourceText: location.text };
+}
 function liveAnnotation(location: Location, target: AnnotationTargetKey, runToken: string): SentenceAnnotation | undefined {
   return current(location) && isCurrentRun(target, runToken) ? annotationAt(location, target.annotationId) : undefined;
 }
@@ -110,6 +118,10 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
   const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
   Object.assign(annotation.draft, { basePrompt: item.basePrompt, nlPrompt: item.nlPrompt,
     characters: item.characters.map(slot => ({ ...slot, cardId: findCharacter(cards, slot.name)?.id })) });
+  if (item.semanticUnits?.length) {
+    annotation.anchor.semanticUnits = item.semanticUnits.map(unit => ({ ...unit, ...(unit.aliases ? { aliases: [...unit.aliases] } : {}) }));
+    delete annotation.anchor.semanticDismissedQuote;
+  }
 }
 const autoGenerate = () => chatSettings.autoGenerateOverride ?? settings.autoGenerateAfterPrompt;
 const autoSelect = () => chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage;
@@ -187,13 +199,23 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
     }
     const validRuns = activeRuns.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!validRuns.length) return [];
-    const snapshots = new Map<string, PromptDraft>();
+    const snapshots = new Map<string, { draft: PromptDraft; writtenBasePrompt: string; writtenNlPrompt: string | undefined;
+      writtenCharacters: PromptDraft['characters']; semanticUnits: SentenceAnnotation['anchor']['semanticUnits'];
+      semanticDismissedQuote?: string; writtenUnits: SentenceAnnotation['anchor']['semanticUnits'] }>();
     await writeMessage(location, () => {
       for (let index = 0; index < activeRuns.length; index++) {
         const run = activeRuns[index]!, annotation = liveAnnotation(location, run.target, run.runToken);
         if (annotation) {
-          snapshots.set(annotation.id, JSON.parse(JSON.stringify(annotation.draft)) as PromptDraft);
+          const previous = { draft: JSON.parse(JSON.stringify(annotation.draft)) as PromptDraft,
+            writtenBasePrompt: '', writtenNlPrompt: undefined as string | undefined, writtenCharacters: [] as PromptDraft['characters'],
+            semanticUnits: annotation.anchor.semanticUnits, semanticDismissedQuote: annotation.anchor.semanticDismissedQuote,
+            writtenUnits: undefined as SentenceAnnotation['anchor']['semanticUnits'] };
           applyPrompt(annotation, items[index]!);
+          previous.writtenBasePrompt = annotation.draft.basePrompt;
+          previous.writtenNlPrompt = annotation.draft.nlPrompt;
+          previous.writtenCharacters = annotation.draft.characters;
+          if (items[index]!.semanticUnits?.length) previous.writtenUnits = annotation.anchor.semanticUnits;
+          snapshots.set(annotation.id, previous);
           updateRuntime(run.target, run.runToken, { pendingDraft: items[index]! });
         }
       }
@@ -201,7 +223,23 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
       for (let index = 0; index < activeRuns.length; index++) {
         const run = activeRuns[index]!, annotation = annotationAt(location, run.target.annotationId);
         const previous = snapshots.get(run.target.annotationId);
-        if (annotation && previous) annotation.draft = previous;
+        if (annotation && previous) {
+          if (annotation.draft.basePrompt === previous.writtenBasePrompt) annotation.draft.basePrompt = previous.draft.basePrompt;
+          if (annotation.draft.nlPrompt === previous.writtenNlPrompt) {
+            if (previous.draft.nlPrompt === undefined) delete annotation.draft.nlPrompt;
+            else annotation.draft.nlPrompt = previous.draft.nlPrompt;
+          }
+          if (annotation.draft.characters === previous.writtenCharacters) annotation.draft.characters = previous.draft.characters;
+          if (previous.writtenUnits) {
+            if (annotation.anchor.semanticUnits === previous.writtenUnits) {
+              if (previous.semanticUnits === undefined) delete annotation.anchor.semanticUnits;
+              else annotation.anchor.semanticUnits = previous.semanticUnits;
+            }
+            if (annotation.anchor.semanticDismissedQuote === undefined && previous.semanticDismissedQuote !== undefined) {
+              annotation.anchor.semanticDismissedQuote = previous.semanticDismissedQuote;
+            }
+          }
+        }
       }
     });
     const imageTasks: Promise<void>[] = [];
@@ -233,12 +271,7 @@ export async function runPromptBatchForSelections(messageId: number, selections:
   if (options.expectedMessageText !== undefined && location.message.mes !== options.expectedMessageText) throw new Error('消息正文已修改，请重新选择标注片段');
   if (!selections.length) return [];
   const profile = activeProfile();
-  const anchorText = options.domText ?? location.text;
-  const resolveRange = (anchor: SentenceAnnotation['anchor']) => {
-    const primary = resolveAnchor(anchorText, anchor);
-    if (primary.status !== 'orphaned' || anchorText === location.text) return primary;
-    return resolveAnchor(location.text, anchor);
-  };
+  const resolveRange = (anchor: SentenceAnnotation['anchor']) => resolveAnnotationInMessage(location, anchor, options.domText).range;
   const existing = getMessageBucket(location.message, location.swipeId)?.annotations ?? [];
   const ids = new Set(existing.map(item => item.id));
   const occupied: Array<{ start: number; end: number }> = [];
@@ -262,7 +295,47 @@ export async function runPromptBatchForSelections(messageId: number, selections:
 export async function rerunPromptForAnnotation(messageId: number, swipeId: string, annotationId: string, options: { retrySave?: boolean } = {}): Promise<void> {
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
-  if (location && annotation) await promptAnnotations(location, [annotation], undefined, options);
+  if (!location || !annotation) return;
+  const pendingAnchorSync = runtimeEntries.get(runtimeKey(targetFor(location, annotationId)))?.pendingAnchorSync;
+  if (pendingAnchorSync) await syncAnnotationAnchorAndRerunPrompt(messageId, swipeId, annotationId, pendingAnchorSync);
+  else await promptAnnotations(location, [annotation], undefined, options);
+}
+
+export async function syncAnnotationAnchorAndRerunPrompt(messageId: number, swipeId: string, annotationId: string, options: { domText?: string } = {}): Promise<void> {
+  const location = locate(messageId, { swipeId });
+  const annotation = location && annotationAt(location, annotationId);
+  if (!location || !annotation) return;
+  const target = targetFor(location, annotationId), running = runtimeEntries.get(runtimeKey(target));
+  if (running && running.phase !== 'error') return;
+  const { range, sourceText } = resolveAnnotationInMessage(location, annotation.anchor, options.domText);
+  if (range.status === 'orphaned') throw new Error('原句已失锚，请重新选择正文');
+  const previous = annotation.anchor;
+  let applied: SentenceAnnotation['anchor'];
+  // The same runtime owns both persistence and the request, so cancellation during save
+  // and repeat clicks cannot start an extra request. Old units describe the old quote.
+  await promptAnnotations(location, [annotation], async () => {
+    const runToken = runtimeEntries.get(runtimeKey(target))!.runToken;
+    updateRuntime(target, runToken, { pendingAnchorSync: { ...options } });
+    await writeMessage(location, () => {
+      annotation.anchor = createAnchor(sourceText, range.start, range.end);
+      applied = annotation.anchor;
+    }, () => { if (annotation.anchor === applied) annotation.anchor = previous; });
+    updateRuntime(target, runToken, { pendingAnchorSync: undefined });
+  });
+}
+
+export async function dismissAnnotationDrift(messageId: number, swipeId: string, annotationId: string, options: { domText?: string } = {}): Promise<void> {
+  const location = locate(messageId, { swipeId });
+  const annotation = location && annotationAt(location, annotationId);
+  if (!location || !annotation) return;
+  const { range } = resolveAnnotationInMessage(location, annotation.anchor, options.domText);
+  if (range.status === 'orphaned') throw new Error('原句已失锚，请重新选择正文');
+  const anchor = annotation.anchor, previous = anchor.semanticDismissedQuote;
+  await writeMessage(location, () => { anchor.semanticDismissedQuote = range.matchedText; }, () => {
+    if (anchor.semanticDismissedQuote !== range.matchedText) return;
+    if (previous === undefined) delete anchor.semanticDismissedQuote;
+    else anchor.semanticDismissedQuote = previous;
+  });
 }
 
 /** Stable per-swipe automatic selection fingerprint; never used to block manual requests. */
@@ -295,7 +368,7 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
     if (!valid()) return [];
     const occupied: Array<{ start: number; end: number }> = [];
     for (const existing of getMessageBucket(location.message, location.swipeId)?.annotations ?? []) {
-      const resolved = resolveAnchor(location.text, existing.anchor);
+      const resolved = resolveAnnotationInMessage(location, existing.anchor).range;
       if (resolved.status !== 'orphaned') occupied.push(resolved);
     }
     for (const item of items) {
@@ -533,7 +606,7 @@ export function createFloorActionHandlers(options: {
   onOpenLightbox: FloorActionHandlers['onOpenLightbox'];
   onSelectExisting?: (messageId: number, annotationId: string) => void;
   onNotice?: (message: string) => void;
-}): FloorActionHandlers {
+}): Required<FloorActionHandlers> {
   return {
     onEnterAnnotation: (messageId, element) => enterAnnotationMode(messageId, element, {
       onConfirm: async payload => { await runPromptBatchForSelections(payload.messageId, payload.selections, payload); },
@@ -541,6 +614,7 @@ export function createFloorActionHandlers(options: {
     }),
     onAutoSelectMessage: async messageId => { await runAutoSelectForMessage(messageId, { source: 'manual' }); },
     onGenerateImage: generateImageForAnnotation, onRerunPrompt: rerunPromptForAnnotation, onCancelTask: cancelAnnotationTask,
+    onSyncAndRerunPrompt: syncAnnotationAnchorAndRerunPrompt, onDismissDrift: dismissAnnotationDrift,
     onUpdateDraft: updateAnnotationDraft, onDeleteAnnotation: deleteAnnotation, onSelectCandidate: selectAnnotationCandidate,
     onOpenLightbox: options.onOpenLightbox,
   };

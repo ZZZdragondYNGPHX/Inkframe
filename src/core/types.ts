@@ -204,12 +204,24 @@ export interface InkframeChatMetadata {
 // 6. Message-Level Annotation & Candidate Schema (message.extra.inkframe)
 // ============================================================================
 
+export type SemanticUnitRole = 'subject' | 'action' | 'object' | 'state' | 'setting';
+
+export interface SemanticUnit {
+  role: SemanticUnitRole;
+  text: string;
+  weight: number;
+  aliases?: string[];
+  negated?: boolean;
+}
+
 export interface TextAnchor {
   exact: string;
   prefix: string;
   suffix: string;
   occurrenceIndex: number;
   paragraphIndex: number;
+  semanticUnits?: SemanticUnit[];
+  semanticDismissedQuote?: string;
 }
 
 export interface DraftCharacterSlot {

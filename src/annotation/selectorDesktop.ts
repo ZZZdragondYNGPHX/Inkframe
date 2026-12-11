@@ -1,62 +1,120 @@
-export interface AnnotationToken {
-  element: HTMLSpanElement;
-  index: number;
-  start: number;
-  end: number;
-  sentIndex: number;
-}
+import type { DomTextSegment } from '../core/domText';
+import type { OffsetRange, PointToOffsetFn } from './selectionOverlay';
+import type { PendingSelection } from './types';
 
-/** The selectors own gestures; mode owns ranges, persistence callbacks and DOM. */
-export interface TokenSelectorContext {
+/** Shared selector contract: selectors own input gestures; mode owns ranges, state & overlay. */
+export interface AnnotationSelectorContext {
   root: HTMLElement;
-  tokens: AnnotationToken[];
-  tokenAt: (target: EventTarget | null) => AnnotationToken | undefined;
-  preview: (start: number | null, end?: number) => void;
-  addRange: (start: number, end: number, mergeAdjacent?: boolean) => void;
-  selectExisting: (token: AnnotationToken) => boolean;
-  getRangeAnchor: () => number | null;
-  setRangeAnchor: (index: number | null) => void;
+  fullText: string;
+  segments: readonly DomTextSegment[];
+  pointToOffset: PointToOffsetFn;
+  isIgnoredTarget: (event: Event) => boolean;
+  findSavedAt: (offset: number) => string | undefined;
+  findPendingAt: (offset: number) => PendingSelection | undefined;
+  findSentenceRange: (offset: number) => OffsetRange | null;
+  findWordRange: (offset: number) => OffsetRange | null;
+  clampAgainstSaved: (fixedOffset: number, movingOffset: number) => { offset: number; blocked: boolean };
+  preview: (start: number | null, end?: number | null) => void;
+  addRange: (start: number, end: number, options?: { mergeAdjacent?: boolean; activate?: boolean }) => PendingSelection | undefined;
+  updateRange: (id: string, start: number, end: number, options?: { commit?: boolean }) => PendingSelection | undefined;
+  commitSelection: (id: string) => void;
+  selectExisting: (annotationId: string) => void;
+  activateSelection: (id: string | null) => void;
+  notify: (message: string) => void;
 }
 
-export function attachDesktopSelector(context: TokenSelectorContext): () => void {
-  let start: number | null = null;
-  let end: number | null = null;
+export function attachDesktopSelector(context: AnnotationSelectorContext): () => void {
+  let anchorOffset: number | null = null;
+  let currentOffset: number | null = null;
+  let clickedSavedId: string | null = null;
+  let suppressNextClick = false;
+  const doc = context.root.ownerDocument;
+
   const down = (event: MouseEvent) => {
     if (event.button !== 0) return;
-    const token = context.tokenAt(event.target);
-    if (!token) return;
+    if (context.isIgnoredTarget(event)) return;
+    const offset = context.pointToOffset(event.clientX, event.clientY);
+    if (offset === null) return;
     event.preventDefault();
-    if (token.element.dataset.inkAnnId) return;
-    start = end = token.index;
-    context.preview(start, end);
-  };
-  const move = (event: MouseEvent) => {
-    if (start === null) return;
-    const token = context.tokenAt(event.target);
-    if (!token) return;
-    end = token.index;
-    context.preview(start, end);
-  };
-  const up = () => {
-    if (start !== null && end !== null) context.addRange(start, end);
-    start = end = null;
+    const savedId = context.findSavedAt(offset);
+    if (savedId) {
+      clickedSavedId = savedId;
+      anchorOffset = currentOffset = null;
+      return;
+    }
+    clickedSavedId = null;
+    anchorOffset = currentOffset = offset;
     context.preview(null);
   };
-  const click = (event: MouseEvent) => {
-    const token = context.tokenAt(event.target);
-    if (token) context.selectExisting(token);
+
+  const move = (event: MouseEvent) => {
+    if (anchorOffset === null) return;
+    const offset = context.pointToOffset(event.clientX, event.clientY, { allowFallbackOnIgnored: true });
+    if (offset === null) return;
+    currentOffset = offset;
+    const low = Math.min(anchorOffset, currentOffset);
+    const high = Math.max(anchorOffset, currentOffset);
+    if (high > low) {
+      context.preview(low, high);
+    } else {
+      context.preview(null);
+    }
   };
+
+  const up = () => {
+    if (anchorOffset === null || currentOffset === null) return;
+    const low = Math.min(anchorOffset, currentOffset);
+    const high = Math.max(anchorOffset, currentOffset);
+    anchorOffset = currentOffset = null;
+    context.preview(null);
+    if (high > low) {
+      context.addRange(low, high, { mergeAdjacent: false, activate: true });
+      suppressNextClick = true;
+    } else {
+      const pending = context.findPendingAt(low);
+      if (pending) {
+        context.activateSelection(pending.id);
+        suppressNextClick = true;
+      }
+    }
+  };
+
+  const click = (event: MouseEvent) => {
+    if (context.isIgnoredTarget(event)) return;
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    if (clickedSavedId) {
+      const id = clickedSavedId;
+      clickedSavedId = null;
+      context.selectExisting(id);
+      return;
+    }
+    const offset = context.pointToOffset(event.clientX, event.clientY);
+    if (offset === null) return;
+    const savedId = context.findSavedAt(offset);
+    if (savedId) {
+      context.selectExisting(savedId);
+      return;
+    }
+    const pending = context.findPendingAt(offset);
+    if (pending) {
+      context.activateSelection(pending.id);
+    }
+  };
+
   context.root.addEventListener('mousedown', down);
-  context.root.addEventListener('mouseover', move);
-  context.root.addEventListener('mousemove', move);
   context.root.addEventListener('click', click);
-  const document = context.root.ownerDocument;
-  document.addEventListener('mouseup', up);
+  doc.addEventListener('mousemove', move);
+  doc.addEventListener('mouseup', up);
+
   return () => {
+    anchorOffset = currentOffset = null;
+    clickedSavedId = null;
     context.root.removeEventListener('mousedown', down);
-    context.root.removeEventListener('mouseover', move);
-    context.root.removeEventListener('mousemove', move);
     context.root.removeEventListener('click', click);
-    document.removeEventListener('mouseup', up);
+    doc.removeEventListener('mousemove', move);
+    doc.removeEventListener('mouseup', up);
   };
 }

@@ -1,7 +1,7 @@
 import type { ImageConnection, InkframeSettings, LlmConnection, LlmPromptPreset, ModelProfile, StylePreset } from './types';
 import { NAI_V5_HEAVY_UC } from './promptAssemble';
 
-const contextTemplate = '阅读本楼正文与有限前文；只为选定原句生成画面。角色使用 @角色名 引用，动态变化放入 dynamicOverride；不要复述静态外貌。';
+const contextTemplate = '阅读本楼正文与有限前文；只为选定原句生成画面。角色使用 @角色名 引用，动态变化放入 dynamicOverride；不要复述静态外貌。同次输出顺带拆解原句的加权 semanticUnits（含同义 aliases 与否定 negated），供本地语义锚定使用。';
 export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
   { id: 'nai-columns', name: 'NAI V4.5/V5 分栏预设', builtin: true, targetHint: 'nai', systemRules: '为 NovelAI V4.5/V5 编写英文 Danbooru 标签。basePrompt 只写公共场景、构图与光线。每个角色单独放入 characters，使用 characterRef 引用名录角色；dynamicOverride 写本次服装、表情和动作，非空时会完全替换默认动态。不得猜测画幅。V4.5 最多 6 个角色，V5 最多 22 个角色。', extraRules: '', contextTemplate },
   { id: 'anima-hybrid', name: 'ComfyUI Anima 混合预设', builtin: true, targetHint: 'anima', systemRules: '为 Anima 生成英文标签 basePrompt 与补充镜头关系的英文自然语言 nlPrompt。角色放入 characters，使用 characterRef；dynamicOverride 描述本次动态并完全替换默认动态。不要重复静态外貌，不得猜测画幅。', extraRules: '', contextTemplate },

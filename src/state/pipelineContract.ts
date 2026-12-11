@@ -37,6 +37,8 @@ export interface FloorActionHandlers {
     annotationId: string,
     options?: RetrySaveOptions,
   ) => void | Promise<void>;
+  onSyncAndRerunPrompt?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
+  onDismissDrift?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
   onCancelTask: (messageId: number, swipeId: string, annotationId: string) => void;
   onUpdateDraft: (
     messageId: number,

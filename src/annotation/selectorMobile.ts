@@ -1,68 +1,191 @@
-import type { AnnotationToken, TokenSelectorContext } from './selectorDesktop';
+import type { AnnotationSelectorContext } from './selectorDesktop';
 
-export interface MobileSelectorOptions { longPressMs?: number; rangeMode?: boolean }
+export interface MobileSelectorOptions {
+  longPressMs?: number;
+}
 
-export function attachMobileSelector(context: TokenSelectorContext, options: MobileSelectorOptions = {}): () => void {
-  let gesture: { id: number; x: number; y: number; token: AnnotationToken; moved: boolean; long: boolean } | undefined;
+const DEFAULT_LONG_PRESS_MS = 300;
+const MOVE_CANCEL_THRESHOLD_PX = 10;
+
+interface MobileGesture {
+  id: number;
+  startX: number;
+  startY: number;
+  startOffset: number;
+  moved: boolean;
+  long: boolean;
+  selectionId: string | null;
+  anchorStart: number;
+  anchorEnd: number;
+  notifiedBlocked: boolean;
+}
+
+export function attachMobileSelector(
+  context: AnnotationSelectorContext,
+  options: MobileSelectorOptions = {},
+): () => void {
+  const longPressMs = options.longPressMs ?? DEFAULT_LONG_PRESS_MS;
+  let gesture: MobileGesture | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const clearTimer = () => { clearTimeout(timer); timer = undefined; };
-  const suppress = (event: Event) => event.preventDefault();
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const suppress = (event: Event) => {
+    if (context.isIgnoredTarget(event)) return;
+    event.preventDefault();
+  };
+
   const down = (event: TouchEvent) => {
+    if (context.isIgnoredTarget(event)) return;
     clearTimer();
     gesture = undefined;
     if (event.touches.length !== 1) return;
     const touch = event.touches[0]!;
-    const token = context.tokenAt(event.target);
-    if (!token) return;
-    gesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, token, moved: false, long: false };
+    const offset = context.pointToOffset(touch.clientX, touch.clientY);
+    if (offset === null) return;
+
+    gesture = {
+      id: touch.identifier,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startOffset: offset,
+      moved: false,
+      long: false,
+      selectionId: null,
+      anchorStart: offset,
+      anchorEnd: offset,
+      notifiedBlocked: false,
+    };
+
     timer = setTimeout(() => {
+      timer = undefined;
       if (!gesture || gesture.moved) return;
       gesture.long = true;
-      if (context.selectExisting(token)) return;
-      context.setRangeAnchor(token.index);
-      context.preview(token.index, token.index);
+
+      const savedId = context.findSavedAt(gesture.startOffset);
+      if (savedId) {
+        context.selectExisting(savedId);
+        return;
+      }
+
+      const word = context.findWordRange(gesture.startOffset);
+      if (!word) return;
+
+      const created = context.addRange(word.start, word.end, { mergeAdjacent: false, activate: true });
+      if (!created) return;
+
       navigator.vibrate?.(15);
-    }, options.longPressMs ?? 200);
+      gesture.selectionId = created.id;
+      gesture.anchorStart = created.start;
+      gesture.anchorEnd = created.end;
+    }, longPressMs);
   };
+
   const move = (event: TouchEvent) => {
     if (!gesture) return;
     const touch = Array.from(event.touches).find(item => item.identifier === gesture!.id);
-    if (!touch || event.touches.length !== 1 || Math.hypot(touch.clientX - gesture.x, touch.clientY - gesture.y) > 10) {
-      gesture.moved = true;
-      clearTimer();
-      if (gesture.long) { context.setRangeAnchor(null); context.preview(null); }
+
+    if (!gesture.long) {
+      // Before long-press activates: never call preventDefault so native scrolling is untouched.
+      if (!touch || event.touches.length !== 1 || Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY) > MOVE_CANCEL_THRESHOLD_PX) {
+        gesture.moved = true;
+        clearTimer();
+      }
+      return;
     }
-    // No preventDefault: vertical movement always retains native scrolling.
+
+    // Long-press already activated: finger drag extends the selection without scrolling.
+    if (!touch || event.touches.length !== 1) return;
+    event.preventDefault();
+    if (!gesture.selectionId) return;
+
+    const moveOffset = context.pointToOffset(touch.clientX, touch.clientY, { allowFallbackOnIgnored: true });
+    if (moveOffset === null) return;
+
+    const fixed = moveOffset >= gesture.anchorStart ? gesture.anchorStart : gesture.anchorEnd;
+    const desired = moveOffset >= gesture.anchorStart
+      ? Math.max(gesture.anchorEnd, moveOffset)
+      : moveOffset;
+
+    const { offset: clamped, blocked } = context.clampAgainstSaved(fixed, desired);
+    if (blocked) {
+      if (!gesture.notifiedBlocked) {
+        gesture.notifiedBlocked = true;
+        context.notify('不能越过已有标注。');
+      }
+    } else {
+      gesture.notifiedBlocked = false;
+    }
+
+    const nextStart = Math.min(fixed, clamped);
+    const nextEnd = Math.max(fixed, clamped);
+    if (nextEnd > nextStart) {
+      context.updateRange(gesture.selectionId, nextStart, nextEnd, { commit: false });
+    }
   };
+
   const up = (event: TouchEvent) => {
     clearTimer();
     const current = gesture;
     gesture = undefined;
-    if (!current || current.moved || !Array.from(event.changedTouches).some(touch => touch.identifier === current.id)) return;
-    event.preventDefault(); // Avoid the synthetic mouse click after a tap.
-    if (current.long || context.selectExisting(current.token)) return;
-    const anchor = context.getRangeAnchor();
-    if (anchor !== null) {
-      context.addRange(anchor, current.token.index);
-      context.setRangeAnchor(null);
-      context.preview(null);
-    } else if (options.rangeMode) {
-      context.setRangeAnchor(current.token.index);
-      context.preview(current.token.index, current.token.index);
-    } else {
-      const sentence = context.tokens.filter(token => token.sentIndex === current.token.sentIndex);
-      context.addRange(sentence[0]!.index, sentence.at(-1)!.index, true);
+    if (!current) return;
+    if (!Array.from(event.changedTouches).some(touch => touch.identifier === current.id)) return;
+
+    if (current.long) {
+      event.preventDefault();
+      if (current.selectionId) {
+        context.commitSelection(current.selectionId);
+      }
+      return;
+    }
+
+    if (current.moved) return;
+
+    event.preventDefault(); // Prevent synthetic click after tap.
+
+    const savedId = context.findSavedAt(current.startOffset);
+    if (savedId) {
+      context.selectExisting(savedId);
+      return;
+    }
+
+    const pending = context.findPendingAt(current.startOffset);
+    if (pending) {
+      context.activateSelection(pending.id);
+      return;
+    }
+
+    const sentence = context.findSentenceRange(current.startOffset);
+    if (sentence) {
+      context.addRange(sentence.start, sentence.end, { mergeAdjacent: true, activate: true });
     }
   };
-  const cancel = () => { clearTimer(); gesture = undefined; context.setRangeAnchor(null); context.preview(null); };
+
+  // Never clear active selection or handles on touchcancel — only clean up the in-flight gesture.
+  const cancel = () => {
+    clearTimer();
+    const current = gesture;
+    gesture = undefined;
+    if (current?.long && current.selectionId) {
+      context.commitSelection(current.selectionId);
+    }
+  };
+
   context.root.addEventListener('contextmenu', suppress);
   context.root.addEventListener('selectstart', suppress);
   context.root.addEventListener('touchstart', down, { passive: true });
-  context.root.addEventListener('touchmove', move, { passive: true });
+  context.root.addEventListener('touchmove', move, { passive: false });
   context.root.addEventListener('touchend', up, { passive: false });
   context.root.addEventListener('touchcancel', cancel);
+
   return () => {
-    cancel();
+    clearTimer();
+    gesture = undefined;
     context.root.removeEventListener('contextmenu', suppress);
     context.root.removeEventListener('selectstart', suppress);
     context.root.removeEventListener('touchstart', down);

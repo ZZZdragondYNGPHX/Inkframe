@@ -5,6 +5,7 @@ import type { PromptProtocolItem } from '../core/promptProtocol';
 interface RuntimeEntry extends AnnotationRuntimeEntry {
   pendingCandidate?: ImageCandidate;
   pendingDraft?: PromptProtocolItem;
+  pendingAnchorSync?: { domText?: string };
 }
 export const runtimeEntries = reactive(new Map<string, RuntimeEntry>());
 export function runtimeKey(target: AnnotationTargetKey): string { return JSON.stringify([target.chatId, target.messageId, target.swipeId, target.annotationId]); }
@@ -14,7 +15,7 @@ export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRunti
   const old = runtimeEntries.get(key);
   if (old && old.phase !== 'error') return undefined;
   const entry: RuntimeEntry = { key, target: { ...target }, phase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
-    ...(options.reusePending ? { pendingCandidate: old?.pendingCandidate, pendingDraft: old?.pendingDraft } : {}) };
+    ...(options.reusePending ? { pendingCandidate: old?.pendingCandidate, pendingDraft: old?.pendingDraft, pendingAnchorSync: old?.pendingAnchorSync } : {}) };
   runtimeEntries.set(key, entry);
   return entry;
 }
@@ -23,11 +24,11 @@ export function transitionRuntime(target: AnnotationTargetKey, fromToken: string
   const key = runtimeKey(target), old = runtimeEntries.get(key);
   if (!old || old.runToken !== fromToken) return;
   const entry: RuntimeEntry = { key, target: { ...target }, phase: nextPhase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
-    pendingCandidate: old.pendingCandidate, pendingDraft: old.pendingDraft };
+    pendingCandidate: old.pendingCandidate, pendingDraft: old.pendingDraft, pendingAnchorSync: old.pendingAnchorSync };
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingCandidate' | 'pendingDraft'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingCandidate' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
   Object.assign(entry, patch);
@@ -39,6 +40,7 @@ export function clearPendingRuntime(target: AnnotationTargetKey): void {
   if (!entry) return;
   entry.pendingCandidate = undefined;
   entry.pendingDraft = undefined;
+  entry.pendingAnchorSync = undefined;
   if (entry.phase === 'error' && entry.failedPhase === 'saving') runtimeEntries.delete(key);
 }
 export function finishRuntime(target: AnnotationTargetKey, runToken: string): boolean {

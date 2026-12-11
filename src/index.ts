@@ -1,5 +1,12 @@
 import { createApp, watch } from 'vue';
-import { annotationSession, clearPendingSelections, confirmAnnotationMode, exitAnnotationMode, removePendingSelection } from './annotation/mode';
+import {
+  annotationSession,
+  clearPendingSelections,
+  confirmAnnotationMode,
+  exitAnnotationMode,
+  removePendingSelection,
+  selectPendingSelection,
+} from './annotation/mode';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
 import { createFloorActionHandlers, handleSwipeDeleted, hashMessageText, onFloorRefresh, runAutoSelectForMessage } from './state/pipeline';
@@ -61,6 +68,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       document.body.append(host.host);
       const app = createApp(App, {
         annotationSession,
+        onAnnotationSelect: selectPendingSelection,
         onAnnotationRemove: removePendingSelection,
         onAnnotationClear: clearPendingSelections,
         onAnnotationConfirm: () => void confirmAnnotationMode().catch(error => toast.error(errorMessage(error))),
@@ -70,12 +78,6 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       owned.push(() => { app.unmount(); host.dispose(); host.host.remove(); });
       app.mount(host.mountTarget);
 
-      const nav = document.querySelector('#top-settings-holder') ?? document.querySelector('#top-bar');
-      if (nav && !document.getElementById('inkframe-nav-btn')) {
-        const button = entryButton('inkframe-nav-btn', 'Inkframe 设置', () => toggleSettings());
-        nav.append(button);
-        owned.push(() => { button.onclick = null; button.remove(); });
-      }
       const menu = document.querySelector('#extensionsMenu');
       if (menu && !document.getElementById('inkframe-ext-menu-item')) {
         const button = entryButton('inkframe-ext-menu-item', 'Inkframe', () => openSettings());

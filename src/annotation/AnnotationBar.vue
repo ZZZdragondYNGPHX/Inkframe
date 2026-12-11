@@ -8,6 +8,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  select: [id: string];
   remove: [id: string];
   clear: [];
   confirm: [];
@@ -17,12 +18,12 @@ const emit = defineEmits<{
 
 const count = computed(() => props.session.selections.length);
 const hasSelections = computed(() => count.value > 0);
-const hasRangeAnchor = computed(() => props.session.rangeAnchorToken !== null);
+const hasRangeAnchor = computed(() => props.session.rangeAnchorToken != null);
 
 const idleHint = computed(() =>
   props.session.inputMode === 'mobile'
-    ? '轻点句子快选，或长按选择起止范围'
-    : '按住左键拖过句子即可涂亮加入队列',
+    ? '轻点选句、长按划词，拖动水滴手柄可微调范围'
+    : '按住左键拖选片段，拖动手柄可微调范围',
 );
 </script>
 
@@ -67,7 +68,10 @@ const idleHint = computed(() =>
         v-for="(item, index) in session.selections"
         :key="item.id"
         class="ink-ann-chip"
+        :class="{ 'ink-ann-chip--active': session.activeSelectionId === item.id }"
+        :data-ink-chip-id="item.id"
         role="listitem"
+        @click="emit('select', item.id)"
       >
         <span class="ink-ann-chip-idx">{{ index + 1 }}</span>
         <span class="ink-ann-chip-text" :title="item.anchor.exact">
@@ -79,7 +83,7 @@ const idleHint = computed(() =>
           :data-ink-remove-id="item.id"
           :aria-label="`移除第 ${index + 1} 处选句`"
           title="移除此句"
-          @click="emit('remove', item.id)"
+          @click.stop="emit('remove', item.id)"
         >
           <SvgIcon name="close" :size="12" />
         </button>

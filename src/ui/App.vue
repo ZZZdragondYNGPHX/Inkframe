@@ -36,6 +36,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  annotationSelect: [id: string];
   annotationRemove: [id: string];
   annotationClear: [];
   annotationConfirm: [];
@@ -86,6 +87,10 @@ function handleModalOpenChange(next: boolean): void {
 
 function handleTabChange(nextId: string): void {
   uiState.activeTab = nextId as SettingsTabId;
+}
+
+function handleAnnotationSelect(id: string): void {
+  emit('annotationSelect', id);
 }
 
 function handleAnnotationRemove(id: string): void {
@@ -176,6 +181,7 @@ function handleAnnotationClearRangeAnchor(): void {
     >
       <AnnotationBar
         :session="annotationSession"
+        @select="handleAnnotationSelect"
         @remove="handleAnnotationRemove"
         @clear="handleAnnotationClear"
         @confirm="handleAnnotationConfirm"

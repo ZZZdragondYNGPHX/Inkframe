@@ -1,169 +1,624 @@
 import { reactive } from 'vue';
 import { createAnchor, resolveAnchor } from '../core/anchor';
+import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText, type DomTextSegment } from '../core/domText';
 import { getChatId, getStContext } from '../st/context';
 import { getMessageBucket, getSwipeId } from '../st/storage';
-import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationSessionState, PendingSelection } from './types';
-import { attachDesktopSelector, type AnnotationToken, type TokenSelectorContext } from './selectorDesktop';
+import { chatSettings, settings } from '../state/settings';
+import {
+  clampAgainstSaved,
+  createSelectionOverlay,
+  isIgnoredEvent,
+  pointToOffset as resolveDomPointToOffset,
+  type OffsetRange,
+  type PointToOffsetFn,
+  type SavedOffsetRange,
+  type SelectionOverlayHandle,
+} from './selectionOverlay';
+import { attachDesktopSelector, type AnnotationSelectorContext } from './selectorDesktop';
 import { attachMobileSelector } from './selectorMobile';
+import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationSessionState, PendingSelection } from './types';
 
 export const annotationSession: AnnotationSessionState = reactive({
-  active: false, chatId: '', messageId: null, swipeId: '', inputMode: 'desktop', selections: [], rangeAnchorToken: null,
+  active: false,
+  chatId: '',
+  messageId: null,
+  swipeId: '',
+  inputMode: 'desktop',
+  selections: [],
+  activeSelectionId: null,
+  rangeAnchorToken: null,
 });
+
+interface LazyTokenSpan {
+  index: number;
+  start: number;
+  end: number;
+}
 
 interface Session {
   root: HTMLElement;
   fullText: string;
   expectedMessageText: string;
-  tokens: AnnotationToken[];
-  originals: Array<DomTextSegment & { wrappers: HTMLSpanElement[] }>;
-  saved: Array<{ start: number; end: number; id: string }>;
+  segments: DomTextSegment[];
+  saved: SavedOffsetRange[];
   callbacks: AnnotationModeCallbacks;
+  overlay: SelectionOverlayHandle;
+  previewRange: OffsetRange | null;
   cleanup: () => void;
   style: string | null;
   hadClass: boolean;
+  lazyTokens?: LazyTokenSpan[];
 }
+
 let session: Session | undefined;
-const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
 
-function paint(start: number | null = null, end = start): void {
-  if (!session) return;
-  const low = start === null ? -1 : Math.min(start, end ?? start);
-  const high = start === null ? -1 : Math.max(start, end ?? start);
-  for (const token of session.tokens) {
-    token.element.classList.toggle('ink-highlight-pending', annotationSession.selections.some(selection => overlaps(token, selection)) ||
-      (token.index >= low && token.index <= high && !token.element.dataset.inkAnnId));
+const overlaps = (a: OffsetRange, b: OffsetRange) => a.start < b.end && b.start < a.end;
+
+const SENTENCE_END_CHAR = /[.!?。！？]/u;
+const CLOSING_PUNCT_CHAR = /[”’"'」』）)\]】]/u;
+const LATIN_WORD_CHAR = /[\p{Script=Latin}\p{N}_]/u;
+const LATIN_WORD_INNER = /[\p{Script=Latin}\p{N}_'’-]/u;
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const LEGACY_TOKEN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{Script=Latin}\p{N}_]+(?:['’][\p{Script=Latin}\p{N}_]+)*|\s+|[^\s]/gu;
+
+function charIndexFromCaret(fullText: string, offset: number): number {
+  if (!fullText.length) return 0;
+  if (offset <= 0) return 0;
+  if (offset >= fullText.length) return fullText.length - 1;
+  if (fullText[offset] === '\n' && offset > 0 && fullText[offset - 1] !== '\n') {
+    return offset - 1;
   }
+  return offset;
 }
 
-export function addSelectionRange(tokenStart: number, tokenEnd: number, mergeAdjacent = false): PendingSelection | undefined {
-  if (!session || !Number.isInteger(tokenStart) || !Number.isInteger(tokenEnd)) return;
-  const first = session.tokens[Math.min(tokenStart, tokenEnd)];
-  const last = session.tokens[Math.max(tokenStart, tokenEnd)];
-  if (!first || !last) return;
-  let start = first.start, end = last.end;
-  // Whitespace is preserved in the index, but a selection cannot contain whitespace alone.
+/** Splits the enclosing line into sentence spans and returns the span at/nearest to offset. */
+export function findSentenceRange(fullText: string, rawOffset: number): OffsetRange | null {
+  if (!fullText.length) return null;
+  const idx = charIndexFromCaret(fullText, rawOffset);
+
+  let lineStart = idx;
+  while (lineStart > 0 && fullText[lineStart - 1] !== '\n') lineStart--;
+  let lineEnd = idx;
+  while (lineEnd < fullText.length && fullText[lineEnd] !== '\n') lineEnd++;
+
+  if (!fullText.slice(lineStart, lineEnd).trim()) return null;
+
+  const sentences: OffsetRange[] = [];
+  let segStart = lineStart;
+  let i = lineStart;
+
+  const pushTrimmed = (rawStart: number, rawEnd: number) => {
+    let s = rawStart;
+    let e = rawEnd;
+    while (s < e && /\s/.test(fullText[s]!)) s++;
+    while (e > s && /\s/.test(fullText[e - 1]!)) e--;
+    if (e > s) sentences.push({ start: s, end: e });
+  };
+
+  while (i < lineEnd) {
+    if (SENTENCE_END_CHAR.test(fullText[i]!)) {
+      while (i < lineEnd && SENTENCE_END_CHAR.test(fullText[i]!)) i++;
+      while (i < lineEnd && CLOSING_PUNCT_CHAR.test(fullText[i]!)) i++;
+      pushTrimmed(segStart, i);
+      segStart = i;
+    } else {
+      i++;
+    }
+  }
+  if (segStart < lineEnd) {
+    pushTrimmed(segStart, lineEnd);
+  }
+  if (!sentences.length) return null;
+
+  for (const span of sentences) {
+    if (idx >= span.start && idx < span.end) return span;
+  }
+
+  let best = sentences[0]!;
+  let bestDist = Infinity;
+  for (const span of sentences) {
+    const dist = idx < span.start ? span.start - idx : idx - (span.end - 1);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = span;
+    }
+  }
+  return best;
+}
+
+/** Returns a natural word (English) or 2~4 char short phrase (CJK) around offset without crossing saved ranges. */
+export function findWordRange(
+  fullText: string,
+  rawOffset: number,
+  saved: readonly OffsetRange[] = [],
+): OffsetRange | null {
+  if (!fullText.length) return null;
+  let idx = charIndexFromCaret(fullText, rawOffset);
+
+  let lineStart = idx;
+  while (lineStart > 0 && fullText[lineStart - 1] !== '\n') lineStart--;
+  let lineEnd = idx;
+  while (lineEnd < fullText.length && fullText[lineEnd] !== '\n') lineEnd++;
+
+  if (/\s/.test(fullText[idx]!)) {
+    if (idx > lineStart && !/\s/.test(fullText[idx - 1]!)) {
+      idx = idx - 1;
+    } else {
+      let forward = idx;
+      while (forward < lineEnd && /\s/.test(fullText[forward]!)) forward++;
+      if (forward < lineEnd) {
+        idx = forward;
+      } else {
+        let backward = idx;
+        while (backward > lineStart && /\s/.test(fullText[backward - 1]!)) backward--;
+        if (backward > lineStart) idx = backward - 1;
+        else return null;
+      }
+    }
+  }
+
+  let minBound = lineStart;
+  let maxBound = lineEnd;
+  for (const range of saved) {
+    if (idx >= range.start && idx < range.end) return null;
+    if (range.end <= idx && range.end > minBound) minBound = range.end;
+    if (range.start > idx && range.start < maxBound) maxBound = range.start;
+  }
+  if (minBound >= maxBound) return null;
+
+  const ch = fullText[idx]!;
+
+  if (LATIN_WORD_CHAR.test(ch)) {
+    let start = idx;
+    let end = idx + 1;
+    while (start > minBound && LATIN_WORD_INNER.test(fullText[start - 1]!)) start--;
+    while (end < maxBound && LATIN_WORD_INNER.test(fullText[end]!)) end++;
+    while (start < idx && !LATIN_WORD_CHAR.test(fullText[start]!)) start++;
+    while (end > idx + 1 && !LATIN_WORD_CHAR.test(fullText[end - 1]!)) end--;
+    return { start, end };
+  }
+
+  if (CJK_CHAR.test(ch)) {
+    let runStart = idx;
+    let runEnd = idx + 1;
+    while (runStart > minBound && CJK_CHAR.test(fullText[runStart - 1]!)) runStart--;
+    while (runEnd < maxBound && CJK_CHAR.test(fullText[runEnd]!)) runEnd++;
+
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+      const runText = fullText.slice(runStart, runEnd);
+      const localIdx = idx - runStart;
+      for (const seg of segmenter.segment(runText)) {
+        const segStart = seg.index;
+        const segEnd = seg.index + seg.segment.length;
+        if (localIdx >= segStart && localIdx < segEnd) {
+          const len = segEnd - segStart;
+          if (len >= 2 && len <= 4) {
+            return { start: runStart + segStart, end: runStart + segEnd };
+          }
+          if (len > 4) {
+            const winStart = Math.max(segStart, Math.min(localIdx - 1, segEnd - 3));
+            const winEnd = Math.min(segEnd, winStart + 3);
+            return { start: runStart + winStart, end: runStart + winEnd };
+          }
+          break;
+        }
+      }
+    }
+
+    const runLen = runEnd - runStart;
+    if (runLen <= 3) return { start: runStart, end: runEnd };
+    const start = idx === runEnd - 1 ? runEnd - 2 : idx;
+    const end = Math.min(runEnd, start + 2);
+    return { start, end };
+  }
+
+  return { start: idx, end: Math.min(maxBound, idx + 1) };
+}
+
+function getLazyTokens(current: Session): LazyTokenSpan[] {
+  if (current.lazyTokens) return current.lazyTokens;
+  const list: LazyTokenSpan[] = [];
+  for (const segment of current.segments) {
+    let offset = segment.start;
+    const parts = segment.node.data.match(LEGACY_TOKEN_RE) ?? [];
+    for (const part of parts) {
+      list.push({ index: list.length, start: offset, end: offset + part.length });
+      offset += part.length;
+    }
+  }
+  current.lazyTokens = list;
+  return list;
+}
+
+function syncOverlay(): void {
+  if (!session) return;
+  session.overlay.render({
+    saved: session.saved,
+    pending: annotationSession.selections,
+    activeSelectionId: annotationSession.activeSelectionId ?? null,
+    preview: session.previewRange,
+  });
+}
+
+function findSavedAtOffset(current: Session, rawOffset: number): string | undefined {
+  const idx = charIndexFromCaret(current.fullText, rawOffset);
+  return current.saved.find(item => idx >= item.start && idx < item.end)?.id;
+}
+
+function findPendingAtOffset(current: Session, rawOffset: number): PendingSelection | undefined {
+  const idx = charIndexFromCaret(current.fullText, rawOffset);
+  return annotationSession.selections.find(item => idx >= item.start && idx < item.end);
+}
+
+/** Single write path for adding/merging a character-offset pending selection. */
+export function addCharSelection(
+  rawStart: number,
+  rawEnd: number,
+  options: { mergeAdjacent?: boolean; activate?: boolean } = {},
+): PendingSelection | undefined {
+  if (!session || !Number.isInteger(rawStart) || !Number.isInteger(rawEnd)) return;
+  let start = Math.min(rawStart, rawEnd);
+  let end = Math.max(rawStart, rawEnd);
+  if (start < 0 || end > session.fullText.length || end <= start) return;
   if (!session.fullText.slice(start, end).trim()) return;
+
+  const mergeAdjacent = options.mergeAdjacent === true;
   const merged = new Set<PendingSelection>();
   let changed = true;
   while (changed) {
     changed = false;
     for (const selection of annotationSession.selections) {
       if (merged.has(selection)) continue;
-      const adjacent = mergeAdjacent && ((selection.end <= start && !session.fullText.slice(selection.end, start).trim()) ||
-        (end <= selection.start && !session.fullText.slice(end, selection.start).trim()));
+      const adjacent = mergeAdjacent && (
+        (selection.end <= start && !session.fullText.slice(selection.end, start).trim()) ||
+        (end <= selection.start && !session.fullText.slice(end, selection.start).trim())
+      );
       if (overlaps({ start, end }, selection) || adjacent) {
-        start = Math.min(start, selection.start); end = Math.max(end, selection.end);
-        merged.add(selection); changed = true;
+        start = Math.min(start, selection.start);
+        end = Math.max(end, selection.end);
+        merged.add(selection);
+        changed = true;
       }
     }
   }
+
   if (session.saved.some(saved => overlaps({ start, end }, saved))) {
     session.callbacks.onNotice?.('这段文字已有标注，请选择其他片段。');
     return;
   }
-  const tokens = session.tokens.filter(token => overlaps(token, { start, end }));
-  const selection: PendingSelection = { id: [...merged][0]?.id ?? crypto.randomUUID(), start, end,
-    tokenStart: tokens[0]!.index, tokenEnd: tokens.at(-1)!.index, anchor: createAnchor(session.fullText, start, end), preview: session.fullText.slice(start, end) };
-  annotationSession.selections = [...annotationSession.selections.filter(item => !merged.has(item)), selection].sort((a, b) => a.start - b.start);
-  paint();
+
+  const selection: PendingSelection = {
+    id: [...merged][0]?.id ?? crypto.randomUUID(),
+    start,
+    end,
+    anchor: createAnchor(session.fullText, start, end),
+    preview: session.fullText.slice(start, end),
+  };
+
+  annotationSession.selections = [
+    ...annotationSession.selections.filter(item => !merged.has(item)),
+    selection,
+  ].sort((a, b) => a.start - b.start);
+
+  if (options.activate !== false) {
+    annotationSession.activeSelectionId = selection.id;
+  }
+  syncOverlay();
   return selection;
+}
+
+/** Backward-compatible token-index selection API (computes logical token spans lazily, zero DOM). */
+export function addSelectionRange(
+  tokenStart: number,
+  tokenEnd: number,
+  mergeAdjacent = false,
+): PendingSelection | undefined {
+  if (!session || !Number.isInteger(tokenStart) || !Number.isInteger(tokenEnd)) return;
+  const tokens = getLazyTokens(session);
+  const first = tokens[Math.min(tokenStart, tokenEnd)];
+  const last = tokens[Math.max(tokenStart, tokenEnd)];
+  if (!first || !last) return;
+  return addCharSelection(first.start, last.end, { mergeAdjacent, activate: true });
+}
+
+/** Updates an existing pending selection's character bounds (used by handles and long-press drag). */
+export function updatePendingSelection(
+  id: string,
+  rawStart: number,
+  rawEnd: number,
+  options: { commit?: boolean } = {},
+): PendingSelection | undefined {
+  if (!session || !Number.isInteger(rawStart) || !Number.isInteger(rawEnd)) return;
+  const current = annotationSession.selections.find(item => item.id === id);
+  if (!current) return;
+
+  const start = Math.max(0, Math.min(rawStart, rawEnd));
+  const end = Math.min(session.fullText.length, Math.max(rawStart, rawEnd));
+  if (end <= start || !session.fullText.slice(start, end).trim()) return;
+  if (session.saved.some(saved => overlaps({ start, end }, saved))) return;
+
+  current.start = start;
+  current.end = end;
+  current.preview = session.fullText.slice(start, end);
+  current.anchor = createAnchor(session.fullText, start, end);
+  annotationSession.activeSelectionId = current.id;
+
+  if (options.commit) {
+    return commitPendingSelection(current.id);
+  }
+  syncOverlay();
+  return current;
+}
+
+/** Merges any overlapping pending selections after a handle or long-press drag finishes. */
+export function commitPendingSelection(id: string): PendingSelection | undefined {
+  if (!session) return;
+  const target = annotationSession.selections.find(item => item.id === id);
+  if (!target) {
+    syncOverlay();
+    return;
+  }
+
+  let start = target.start;
+  let end = target.end;
+  const merged = new Set<PendingSelection>([target]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of annotationSession.selections) {
+      if (merged.has(item)) continue;
+      if (overlaps({ start, end }, item)) {
+        start = Math.min(start, item.start);
+        end = Math.max(end, item.end);
+        merged.add(item);
+        changed = true;
+      }
+    }
+  }
+
+  if (merged.size > 1 && !session.saved.some(saved => overlaps({ start, end }, saved))) {
+    const combined: PendingSelection = {
+      id: target.id,
+      start,
+      end,
+      anchor: createAnchor(session.fullText, start, end),
+      preview: session.fullText.slice(start, end),
+    };
+    annotationSession.selections = [
+      ...annotationSession.selections.filter(item => !merged.has(item)),
+      combined,
+    ].sort((a, b) => a.start - b.start);
+    annotationSession.activeSelectionId = combined.id;
+    syncOverlay();
+    return combined;
+  }
+
+  annotationSession.selections = [...annotationSession.selections].sort((a, b) => a.start - b.start);
+  annotationSession.activeSelectionId = target.id;
+  syncOverlay();
+  return target;
+}
+
+export function selectPendingSelection(id: string | null): void {
+  if (id === null) {
+    annotationSession.activeSelectionId = null;
+  } else if (annotationSession.selections.some(item => item.id === id)) {
+    annotationSession.activeSelectionId = id;
+  }
+  syncOverlay();
 }
 
 export function removePendingSelection(id: string): void {
   annotationSession.selections = annotationSession.selections.filter(item => item.id !== id);
-  paint();
+  if (annotationSession.activeSelectionId === id) {
+    annotationSession.activeSelectionId = null;
+  }
+  syncOverlay();
 }
-export function clearPendingSelections(): void { annotationSession.selections = []; annotationSession.rangeAnchorToken = null; paint(); }
 
-export interface EnterAnnotationOptions { chatId?: string; swipeId?: string; inputMode?: AnnotationInputMode; rangeMode?: boolean }
+export function clearPendingSelections(): void {
+  annotationSession.selections = [];
+  annotationSession.activeSelectionId = null;
+  annotationSession.rangeAnchorToken = null;
+  if (session) session.previewRange = null;
+  syncOverlay();
+}
 
-export function enterAnnotationMode(messageId: number, mesElement: HTMLElement, callbacks: AnnotationModeCallbacks, options: EnterAnnotationOptions = {}): void {
+export interface EnterAnnotationOptions {
+  chatId?: string;
+  swipeId?: string;
+  inputMode?: AnnotationInputMode;
+  longPressMs?: number;
+  pointToOffset?: PointToOffsetFn;
+  touchHandleYOffset?: number;
+}
+
+export function enterAnnotationMode(
+  messageId: number,
+  mesElement: HTMLElement,
+  callbacks: AnnotationModeCallbacks,
+  options: EnterAnnotationOptions = {},
+): void {
   exitAnnotationMode();
   const context = getStContext();
   const message = context.chat?.[messageId];
   if (!message) throw new Error('消息不存在');
   const root = mesElement.matches('.mes_text') ? mesElement : mesElement.querySelector<HTMLElement>('.mes_text');
   if (!root) throw new Error('消息正文容器不存在');
-  const chatId = getChatId(context), swipeId = getSwipeId(message);
-  if ((options.chatId !== undefined && options.chatId !== chatId) || (options.swipeId !== undefined && options.swipeId !== swipeId)) return;
+  const chatId = getChatId(context);
+  const swipeId = getSwipeId(message);
+  if ((options.chatId !== undefined && options.chatId !== chatId) || (options.swipeId !== undefined && options.swipeId !== swipeId)) {
+    return;
+  }
+
+  // Zero-DOM-mutation extraction: original Text nodes & rich markup remain 100% untouched.
   const { text: fullText, segments } = extractBlockAwareDomText(root);
   const expectedMessageText = message.mes;
-  const originals: Session['originals'] = segments.map(segment => ({ ...segment, wrappers: [] }));
-  const tokens: AnnotationToken[] = [];
-  let sentIndex = 0, boundary = false, previousEnd = 0, paragraphIndex = 0;
-  for (const original of originals) {
-    if (original.paragraphIndex !== paragraphIndex || fullText.slice(previousEnd, original.start).includes('\n')) boundary = true;
-    let offset = original.start;
-    const fragment = root.ownerDocument.createDocumentFragment();
-    const parts = original.node.data.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{Script=Latin}\p{N}_]+(?:['’][\p{Script=Latin}\p{N}_]+)*|\s+|[^\s]/gu) ?? [];
-    for (const part of parts) {
-      if (boundary && !/^[\s”’"'」』）)\]】]+$/.test(part)) { sentIndex++; boundary = false; }
-      const element = root.ownerDocument.createElement('span');
-      element.className = 'ink-token'; element.textContent = part;
-      const token: AnnotationToken = { element, index: tokens.length, start: offset, end: offset + part.length, sentIndex };
-      Object.assign(element.dataset, { inkTok: String(token.index), inkSent: String(sentIndex), inkStart: String(token.start), inkEnd: String(token.end) });
-      tokens.push(token); original.wrappers.push(element); fragment.append(element); offset = token.end;
-      if (/[.!?。！？\n]/u.test(part)) boundary = true;
-    }
-    original.node.replaceWith(fragment);
-    previousEnd = original.end;
-    paragraphIndex = original.paragraphIndex;
-  }
-  const saved: Session['saved'] = [];
+
+  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const saved: SavedOffsetRange[] = [];
   for (const annotation of getMessageBucket(message, swipeId)?.annotations ?? []) {
-    const domRange = resolveAnchor(fullText, annotation.anchor);
-    const range = domRange.status === 'orphaned' ? resolveAnchor(expectedMessageText, annotation.anchor) : domRange;
+    const domRange = resolveAnchor(fullText, annotation.anchor, { characters });
+    const range = domRange.status === 'orphaned'
+      ? resolveAnchor(expectedMessageText, annotation.anchor, { characters })
+      : domRange;
     if (range.status === 'orphaned') continue;
-    saved.push({ ...range, id: annotation.id });
-    for (const token of tokens.filter(token => overlaps(token, range))) {
-      token.element.classList.add('ink-highlight-saved'); token.element.dataset.inkAnnId = annotation.id;
+    const clampedStart = Math.max(0, Math.min(fullText.length, range.start));
+    const clampedEnd = Math.max(clampedStart, Math.min(fullText.length, range.end));
+    if (clampedEnd > clampedStart) {
+      saved.push({ start: clampedStart, end: clampedEnd, id: annotation.id });
     }
   }
-  session = { root, fullText, expectedMessageText, tokens, originals, saved, callbacks, cleanup: () => {}, style: root.getAttribute('style'), hadClass: root.classList.contains('ink-annotating') };
+
+  const savedStyle = root.getAttribute('style');
+  const hadClass = root.classList.contains('ink-annotating');
   root.classList.add('ink-annotating');
-  root.style.setProperty('user-select', 'none'); root.style.setProperty('-webkit-user-select', 'none'); root.style.setProperty('-webkit-touch-callout', 'none');
-  Object.assign(annotationSession, { active: true, chatId, messageId, swipeId, inputMode: options.inputMode ??
-    (window.matchMedia?.('(pointer: coarse)').matches ? 'mobile' : 'desktop'), selections: [], rangeAnchorToken: null });
-  const selector: TokenSelectorContext = {
-    root, tokens,
-    tokenAt: target => {
-      const element = target instanceof Element ? target.closest<HTMLElement>('.ink-token') : null;
-      return element && root.contains(element) ? tokens.find(token => token.element === element) : undefined;
+  root.style.setProperty('user-select', 'none');
+  root.style.setProperty('-webkit-user-select', 'none');
+  root.style.setProperty('-webkit-touch-callout', 'none');
+
+  const resolvePoint: PointToOffsetFn = (x, y, pointOptions) =>
+    options.pointToOffset
+      ? options.pointToOffset(x, y, pointOptions)
+      : resolveDomPointToOffset(root, segments, x, y, pointOptions);
+
+  const overlay = createSelectionOverlay({
+    root,
+    fullText,
+    segments,
+    saved,
+    pointToOffset: resolvePoint,
+    touchHandleYOffset: options.touchHandleYOffset,
+    getActiveRange: () => {
+      const activeId = annotationSession.activeSelectionId;
+      if (!activeId) return null;
+      return annotationSession.selections.find(item => item.id === activeId) ?? null;
     },
-    preview: paint, addRange: addSelectionRange,
-    selectExisting: token => { const id = token.element.dataset.inkAnnId; if (!id) return false; callbacks.onSelectExisting?.(id); return true; },
-    getRangeAnchor: () => annotationSession.rangeAnchorToken,
-    setRangeAnchor: index => { annotationSession.rangeAnchorToken = index; },
+    onHandleChange: (selectionId, start, end) => {
+      updatePendingSelection(selectionId, start, end, { commit: false });
+    },
+    onHandleCommit: selectionId => {
+      commitPendingSelection(selectionId);
+    },
+    onBlockedBySaved: () => {
+      callbacks.onNotice?.('不能越过已有标注。');
+    },
+  });
+
+  const inputMode: AnnotationInputMode = options.inputMode
+    ?? (window.matchMedia?.('(pointer: coarse)').matches ? 'mobile' : 'desktop');
+
+  session = {
+    root,
+    fullText,
+    expectedMessageText,
+    segments,
+    saved,
+    callbacks,
+    overlay,
+    previewRange: null,
+    cleanup: () => {},
+    style: savedStyle,
+    hadClass,
   };
-  const cleanupSelector = annotationSession.inputMode === 'mobile' ? attachMobileSelector(selector, { rangeMode: options.rangeMode }) : attachDesktopSelector(selector);
-  const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); exitAnnotationMode(); } };
+
+  Object.assign(annotationSession, {
+    active: true,
+    chatId,
+    messageId,
+    swipeId,
+    inputMode,
+    selections: [],
+    activeSelectionId: null,
+    rangeAnchorToken: null,
+  });
+
+  syncOverlay();
+
+  const selectorContext: AnnotationSelectorContext = {
+    root,
+    fullText,
+    segments,
+    pointToOffset: resolvePoint,
+    isIgnoredTarget: event => overlay.isHandleTarget(event.target) || isIgnoredEvent(event, root),
+    findSavedAt: offset => (session ? findSavedAtOffset(session, offset) : undefined),
+    findPendingAt: offset => (session ? findPendingAtOffset(session, offset) : undefined),
+    findSentenceRange: offset => findSentenceRange(fullText, offset),
+    findWordRange: offset => findWordRange(fullText, offset, saved),
+    clampAgainstSaved: (fixedOffset, movingOffset) => clampAgainstSaved(saved, fixedOffset, movingOffset),
+    preview: (start, end) => {
+      if (!session) return;
+      if (start === null || end === null || end === undefined || end <= start) {
+        session.previewRange = null;
+      } else {
+        session.previewRange = { start, end };
+      }
+      syncOverlay();
+    },
+    addRange: (start, end, addOptions) => addCharSelection(start, end, addOptions),
+    updateRange: (id, start, end, updateOptions) => updatePendingSelection(id, start, end, updateOptions),
+    commitSelection: id => { commitPendingSelection(id); },
+    selectExisting: annotationId => { callbacks.onSelectExisting?.(annotationId); },
+    activateSelection: id => { selectPendingSelection(id); },
+    notify: messageText => { callbacks.onNotice?.(messageText); },
+  };
+
+  const cleanupSelector = inputMode === 'mobile'
+    ? attachMobileSelector(selectorContext, { longPressMs: options.longPressMs })
+    : attachDesktopSelector(selectorContext);
+
+  const keydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      exitAnnotationMode();
+    }
+  };
   root.ownerDocument.addEventListener('keydown', keydown);
-  session.cleanup = () => { cleanupSelector(); root.ownerDocument.removeEventListener('keydown', keydown); };
+  session.cleanup = () => {
+    cleanupSelector();
+    root.ownerDocument.removeEventListener('keydown', keydown);
+  };
 }
 
 export function exitAnnotationMode(): void {
   const old = session;
   if (old) {
     old.cleanup();
-    for (const { node, wrappers } of old.originals) {
-      wrappers[0]?.replaceWith(node);
-      for (const wrapper of wrappers.slice(1)) wrapper.remove();
-    }
+    old.overlay.dispose();
     if (!old.hadClass) old.root.classList.remove('ink-annotating');
     if (!old.root.className) old.root.removeAttribute('class');
-    if (old.style === null) old.root.removeAttribute('style'); else old.root.setAttribute('style', old.style);
+    if (old.style === null) old.root.removeAttribute('style');
+    else old.root.setAttribute('style', old.style);
   }
   session = undefined;
-  Object.assign(annotationSession, { active: false, chatId: '', messageId: null, swipeId: '', inputMode: 'desktop', selections: [], rangeAnchorToken: null });
+  Object.assign(annotationSession, {
+    active: false,
+    chatId: '',
+    messageId: null,
+    swipeId: '',
+    inputMode: 'desktop',
+    selections: [],
+    activeSelectionId: null,
+    rangeAnchorToken: null,
+  });
 }
 
 export async function confirmAnnotationMode(): Promise<void> {
   if (!session || annotationSession.messageId === null) return;
   const callback = session.callbacks.onConfirm;
-  const payload = { chatId: annotationSession.chatId, messageId: annotationSession.messageId, swipeId: annotationSession.swipeId,
-    expectedMessageText: session.expectedMessageText, domText: session.fullText,
-    selections: annotationSession.selections.map(selection => ({ ...selection, anchor: { ...selection.anchor } })) };
+  const payload = {
+    chatId: annotationSession.chatId,
+    messageId: annotationSession.messageId,
+    swipeId: annotationSession.swipeId,
+    expectedMessageText: session.expectedMessageText,
+    domText: session.fullText,
+    selections: annotationSession.selections.map(selection => ({
+      ...selection,
+      anchor: { ...selection.anchor },
+    })),
+  };
   exitAnnotationMode();
   if (payload.selections.length) await callback(payload);
 }

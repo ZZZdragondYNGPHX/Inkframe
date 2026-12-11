@@ -5,48 +5,137 @@
  * ========================================================================== */
 
 .ink-annotating {
+  position: relative;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 
-.ink-token {
+/* Geometry overlay mounted inside .mes_text (data-inkframe-ignore="true") */
+.ink-sel-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.ink-hl-layer,
+.ink-sel-handles {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.ink-sel-handles {
+  z-index: 2;
+}
+
+.ink-hl-rect {
+  position: absolute;
+  pointer-events: none;
   border-radius: 3px;
-  cursor: pointer;
-  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-sizing: border-box;
 }
 
-.ink-token:hover {
-  background-color: rgba(212, 163, 89, 0.14);
+/* Persisted annotation highlight (calm muted tint) */
+.ink-hl-rect--saved {
+  background-color: rgba(155, 152, 146, 0.18);
+  border-bottom: 1.5px dashed rgba(155, 152, 146, 0.62);
 }
 
-/* Active highlighter ink stroke (pending selection in annotation mode) */
-.ink-highlight-pending {
-  background-color: rgba(212, 163, 89, 0.28);
-  border-bottom: 1.5px solid rgba(212, 163, 89, 0.72);
-  border-radius: 3px;
-  padding: 0 1px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
+/* Pending selection highlight */
+.ink-hl-rect--pending {
+  background-color: rgba(212, 163, 89, 0.24);
+  border-bottom: 1.5px solid rgba(212, 163, 89, 0.68);
 }
 
-/* Persisted annotation underline (calm muted tint, clickable to locate card) */
-.ink-highlight-saved {
-  background-color: rgba(155, 152, 146, 0.16);
-  border-bottom: 1px dashed rgba(155, 152, 146, 0.55);
-  border-radius: 3px;
-  padding: 0 1px;
-  cursor: pointer;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-  transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+/* Active or currently dragged selection highlight */
+.ink-hl-rect--active {
+  background-color: rgba(212, 163, 89, 0.36);
+  border-bottom: 2px solid #d4a359;
 }
 
-.ink-highlight-saved:hover,
-.ink-highlight-active {
-  background-color: rgba(212, 163, 89, 0.22);
-  border-bottom-color: rgba(212, 163, 89, 0.75);
+/* Left/Right teardrop text selection handles (>= 44x44px touch hit target) */
+.ink-sel-handle {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: ew-resize;
+  box-sizing: border-box;
+  z-index: 3;
+}
+
+.ink-sel-handle[hidden] {
+  display: none !important;
+}
+
+/* Skew hit targets slightly outward so handles never collide on narrow 1-char selections */
+.ink-sel-handle--start {
+  margin-left: -34px;
+}
+
+.ink-sel-handle--end {
+  margin-left: -10px;
+}
+
+.ink-sel-handle-pin {
+  position: absolute;
+  bottom: 44px;
+  width: 2px;
+  height: var(--ink-handle-line-h, 20px);
+  background-color: #d4a359;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.ink-sel-handle--start .ink-sel-handle-pin {
+  right: 9px;
+}
+
+.ink-sel-handle--end .ink-sel-handle-pin {
+  left: 9px;
+}
+
+.ink-sel-handle-drop {
+  position: absolute;
+  top: 2px;
+  width: 18px;
+  height: 18px;
+  background-color: #d4a359;
+  border: 2px solid #fffdf9;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
+  box-sizing: border-box;
+  pointer-events: none;
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ink-sel-handle--start .ink-sel-handle-drop {
+  right: 9px;
+  border-radius: 50% 0 50% 50%;
+}
+
+.ink-sel-handle--end .ink-sel-handle-drop {
+  left: 9px;
+  border-radius: 0 50% 50% 50%;
+}
+
+.ink-sel-handle--dragging .ink-sel-handle-drop {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 4px rgba(212, 163, 89, 0.32), 0 3px 10px rgba(0, 0, 0, 0.4);
 }
 
 /* Minimalist floor action bar icons */
@@ -108,8 +197,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ink-token,
-  .ink-highlight-saved,
+  .ink-sel-handle-drop,
   .ink-floor-btn {
     transition: none !important;
   }
