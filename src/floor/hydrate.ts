@@ -128,11 +128,10 @@ function removeOrphanedZone(container: HTMLElement | null | undefined): void {
   findDirectOrphanedZone(container)?.remove();
 }
 
-function removeStrayCardHosts(container: HTMLElement, activeIds: Set<string>): void {
+function removeStrayCardHosts(container: HTMLElement, ownedHosts: Set<HTMLElement>): void {
   const existingHosts = container.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
   for (const host of existingHosts) {
-    const id = host.getAttribute('data-inkframe-card-id');
-    if (!id || !activeIds.has(id)) {
+    if (!ownedHosts.has(host)) {
       host.remove();
     }
   }
@@ -518,7 +517,10 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       }
     }
 
-    removeStrayCardHosts(mesText, desiredIds);
+    const ownedHosts = new Set<HTMLElement>(
+      Array.from(entry.cards.values(), (record) => record.hostHandle.host),
+    );
+    removeStrayCardHosts(mesText, ownedHosts);
   }
 
   function scrollToAnnotation(annotationId: string): boolean {

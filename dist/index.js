@@ -1112,8 +1112,8 @@ function Ec(e, t, n = ze) {
       Kn = R;
     }
   } : m = ei, t && a) {
-    const R = m, U = a === !0 ? 1 / 0 : a;
-    m = () => ln(R(), x ? U + 1 : U);
+    const R = m, j = a === !0 ? 1 / 0 : a;
+    m = () => ln(R(), x ? j + 1 : j);
   }
   const E = Js(), L = () => {
     f.stop(), E && E.active && Ls(E.effects, f);
@@ -1121,32 +1121,32 @@ function Ec(e, t, n = ze) {
   let V = !1;
   if (o && t) {
     const R = t;
-    t = (...U) => {
+    t = (...j) => {
       V = !0;
       try {
-        return R(...U);
+        return R(...j);
       } finally {
         L();
       }
     };
   }
   let N = x ? new Array(e.length).fill(da) : da;
-  const $ = (R) => {
+  const P = (R) => {
     if (!(V || !(f.flags & 1) || !f.dirty && !R))
       if (t) {
-        const U = f.run();
-        if (R || a || b || (x ? U.some((D, M) => qt(D, N[M])) : qt(U, N))) {
+        const j = f.run();
+        if (R || a || b || (x ? j.some((D, M) => qt(D, N[M])) : qt(j, N))) {
           const D = Kn;
           vn();
           try {
             _ && _(), Kn = f;
             const M = [
-              U,
+              j,
               // pass undefined as the old value when it's changed for the first time
               N === da ? void 0 : x && N[0] === da ? [] : N,
               y
             ];
-            N = U, c ? c(t, 3, M) : (
+            N = j, c ? c(t, 3, M) : (
               // @ts-expect-error
               t(...M)
             );
@@ -1157,18 +1157,18 @@ function Ec(e, t, n = ze) {
       } else
         f.run();
   };
-  return s && s($), f = new Ks(m), f.scheduler = r ? () => r($, !1) : $, y = (R) => Ac(R, !1, f), _ = f.onStop = () => {
+  return s && s(P), f = new Ks(m), f.scheduler = r ? () => r(P, !1) : P, y = (R) => Ac(R, !1, f), _ = f.onStop = () => {
     const R = va.get(f);
     if (R) {
       if (c)
         c(R, 4);
       else
-        for (const U of R) U();
+        for (const j of R) j();
       va.delete(f);
     }
   }, u && (f.onStop = () => {
     _(), u();
-  }), t ? i ? $(!0) : N = f.run() : r ? r($.bind(null, !0), !0) : f.run(), L.pause = f.pause.bind(f), L.resume = f.resume.bind(f), L.stop = L, L;
+  }), t ? i ? P(!0) : N = f.run() : r ? r(P.bind(null, !0), !0) : f.run(), L.pause = f.pause.bind(f), L.resume = f.resume.bind(f), L.stop = L, L;
 }
 function ln(e, t = 1 / 0, n) {
   if (t <= 0 || !Me(e) || e.__v_skip || (n = n || /* @__PURE__ */ new Map(), (n.get(e) || 0) >= t))
@@ -1509,7 +1509,7 @@ const St = [Function, Array], gl = {
       const a = t.default && rr(t.default(), !0), o = a && a.length ? kl(a) : (
         // Keep explicit default-slot conditionals on the same transition path
         // as regular v-if branches, which render a comment placeholder.
-        n.subTree ? J() : void 0
+        n.subTree ? B() : void 0
       );
       if (!o)
         return;
@@ -1596,7 +1596,7 @@ function Ji(e, t, n, i) {
     onAppear: x,
     onAfterAppear: E,
     onAppearCancelled: L
-  } = t, V = String(e.key), N = hl(n, e), $ = (D, M) => {
+  } = t, V = String(e.key), N = hl(n, e), P = (D, M) => {
     D && Ut(
       D,
       i,
@@ -1604,9 +1604,9 @@ function Ji(e, t, n, i) {
       M
     );
   }, R = (D, M) => {
-    const ne = M[1];
-    $(D, M), ve(D) ? D.every((H) => H.length <= 1) && ne() : D.length <= 1 && ne();
-  }, U = {
+    const te = M[1];
+    P(D, M), ve(D) ? D.every((H) => H.length <= 1) && te() : D.length <= 1 && te();
+  }, j = {
     mode: o,
     persisted: r,
     beforeEnter(D) {
@@ -1620,62 +1620,62 @@ function Ji(e, t, n, i) {
         !0
         /* cancelled */
       );
-      const ne = N[V];
-      if (ne && Wn(e, ne)) {
-        let H = ne.el[pt];
+      const te = N[V];
+      if (te && Wn(e, te)) {
+        let H = te.el[pt];
         if (!H) {
-          const F = Ki(ne);
+          const F = Ki(te);
           H = F && F.el[pt];
         }
         H && H();
       }
-      $(M, [D]);
+      P(M, [D]);
     },
     enter(D) {
       if (D[pt]) {
-        U.delayedLeave && U.delayedLeave();
+        j.delayedLeave && j.delayedLeave();
         return;
       }
-      let M = c, ne = u, H = d;
+      let M = c, te = u, H = d;
       if (!n.isMounted)
         if (a)
-          M = x || c, ne = E || u, H = L || d;
+          M = x || c, te = E || u, H = L || d;
         else
           return;
       let F = !1;
-      D[Ci] = (B) => {
-        F || (F = !0, B ? $(H, [D]) : $(ne, [D]), U.delayedLeave && U.delayedLeave(), D[Ci] = void 0);
+      D[Ci] = (oe) => {
+        F || (F = !0, oe ? P(H, [D]) : P(te, [D]), j.delayedLeave && j.delayedLeave(), D[Ci] = void 0);
       };
-      const te = D[Ci].bind(null, !1);
-      M ? R(M, [D, te]) : te();
+      const ee = D[Ci].bind(null, !1);
+      M ? R(M, [D, ee]) : ee();
     },
     leave(D, M) {
-      const ne = String(e.key);
+      const te = String(e.key);
       if (D[Ci] && D[Ci](
         !0
         /* cancelled */
       ), n.isUnmounting)
         return M();
-      $(f, [D]);
+      P(f, [D]);
       let H = !1;
-      D[pt] = (te) => {
-        H || (H = !0, M(), te ? $(y, [D]) : $(_, [D]), D[pt] = void 0, N[ne] === e && delete N[ne]);
+      D[pt] = (ee) => {
+        H || (H = !0, M(), ee ? P(y, [D]) : P(_, [D]), D[pt] = void 0, N[te] === e && delete N[te]);
       };
       const F = D[pt].bind(null, !1);
-      N[ne] = e, m ? R(m, [D, F]) : F();
+      N[te] = e, m ? R(m, [D, F]) : F();
     },
     clone(D) {
       const M = Ji(D, t, n, i);
       return M.afterLeave = () => {
-        U.afterLeave && U.afterLeave();
-      }, M.delayLeave = (ne, H, F) => {
-        U.delayLeave ? U.delayLeave(ne, H, F) : F();
+        j.afterLeave && j.afterLeave();
+      }, M.delayLeave = (te, H, F) => {
+        j.delayLeave ? j.delayLeave(te, H, F) : F();
       }, M.delayedLeave = () => {
-        U.delayedLeave && U.delayedLeave();
+        j.delayedLeave && j.delayedLeave();
       }, M;
     }
   };
-  return U;
+  return j;
 }
 function go(e) {
   if (sr(e))
@@ -2138,10 +2138,10 @@ function Hr(e) {
   let E, L;
   try {
     if (n.shapeFlag & 4) {
-      const N = a || i, $ = N;
+      const N = a || i, P = N;
       E = Gt(
         u.call(
-          $,
+          P,
           N,
           d,
           f,
@@ -2167,8 +2167,8 @@ function Hr(e) {
   }
   let V = E;
   if (L && b !== !1) {
-    const N = Object.keys(L), { shapeFlag: $ } = V;
-    N.length && $ & 7 && (o && N.some(Ra) && (L = eu(
+    const N = Object.keys(L), { shapeFlag: P } = V;
+    N.length && P & 7 && (o && N.some(Ra) && (L = eu(
       L,
       o
     )), V = Ln(V, L, !1, !0));
@@ -2480,246 +2480,246 @@ function cu(e, t) {
     nextSibling: m,
     setScopeId: _ = ei,
     insertStaticContent: y
-  } = e, b = (S, v, w, Z = null, K = null, X = null, W = void 0, oe = null, re = !!v.dynamicChildren) => {
+  } = e, b = (S, v, w, Y = null, J = null, Z = null, W = void 0, ae = null, re = !!v.dynamicChildren) => {
     if (S === v)
       return;
-    S && !Wn(S, v) && (Z = Re(S), T(S, K, X, !0), S = null), v.patchFlag === -2 && (re = !1, v.dynamicChildren = null), v.dynamicChildren && S && S.dynamicChildren && S.dynamicChildren.hasOnce && (v.dynamicChildren === Zn && (v.dynamicChildren = []), v.dynamicChildren.hasOnce = !0);
-    const { type: Q, ref: ce, shapeFlag: se } = v;
-    switch (Q) {
+    S && !Wn(S, v) && (Y = Re(S), A(S, J, Z, !0), S = null), v.patchFlag === -2 && (re = !1, v.dynamicChildren = null), v.dynamicChildren && S && S.dynamicChildren && S.dynamicChildren.hasOnce && (v.dynamicChildren === Zn && (v.dynamicChildren = []), v.dynamicChildren.hasOnce = !0);
+    const { type: X, ref: ce, shapeFlag: se } = v;
+    switch (X) {
       case Ga:
-        x(S, v, w, Z);
+        x(S, v, w, Y);
         break;
       case Qe:
-        E(S, v, w, Z);
+        E(S, v, w, Y);
         break;
       case vo:
-        S == null && L(v, w, Z, W);
+        S == null && L(v, w, Y, W);
         break;
       case me:
         F(
           S,
           v,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re
         );
         break;
       default:
-        se & 1 ? $(
+        se & 1 ? P(
           S,
           v,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re
-        ) : se & 6 ? te(
+        ) : se & 6 ? ee(
           S,
           v,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re
-        ) : (se & 64 || se & 128) && Q.process(
+        ) : (se & 64 || se & 128) && X.process(
           S,
           v,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re,
           dt
         );
     }
-    ce != null && K ? Oi(ce, S && S.ref, X, v || S, !v) : ce == null && S && S.ref != null && Oi(S.ref, null, X, S, !0);
-  }, x = (S, v, w, Z) => {
+    ce != null && J ? Oi(ce, S && S.ref, Z, v || S, !v) : ce == null && S && S.ref != null && Oi(S.ref, null, Z, S, !0);
+  }, x = (S, v, w, Y) => {
     if (S == null)
       i(
         v.el = s(v.children),
         w,
-        Z
+        Y
       );
     else {
-      const K = v.el = S.el;
-      v.children !== S.children && u(K, v.children);
+      const J = v.el = S.el;
+      v.children !== S.children && u(J, v.children);
     }
-  }, E = (S, v, w, Z) => {
+  }, E = (S, v, w, Y) => {
     S == null ? i(
       v.el = c(v.children || ""),
       w,
-      Z
+      Y
     ) : v.el = S.el;
-  }, L = (S, v, w, Z) => {
+  }, L = (S, v, w, Y) => {
     [S.el, S.anchor] = y(
       S.children,
       v,
       w,
-      Z,
+      Y,
       S.el,
       S.anchor
     );
-  }, V = ({ el: S, anchor: v }, w, Z) => {
-    let K;
+  }, V = ({ el: S, anchor: v }, w, Y) => {
+    let J;
     for (; S && S !== v; )
-      K = m(S), i(S, w, Z), S = K;
-    i(v, w, Z);
+      J = m(S), i(S, w, Y), S = J;
+    i(v, w, Y);
   }, N = ({ el: S, anchor: v }) => {
     let w;
     for (; S && S !== v; )
       w = m(S), a(S), S = w;
     a(v);
-  }, $ = (S, v, w, Z, K, X, W, oe, re) => {
+  }, P = (S, v, w, Y, J, Z, W, ae, re) => {
     if (v.type === "svg" ? W = "svg" : v.type === "math" && (W = "mathml"), S == null)
       R(
         v,
         w,
+        Y,
+        J,
         Z,
-        K,
-        X,
         W,
-        oe,
+        ae,
         re
       );
     else {
-      const Q = S.el && S.el._isVueCE ? S.el : null;
+      const X = S.el && S.el._isVueCE ? S.el : null;
       try {
-        Q && Q._beginPatch(), M(
+        X && X._beginPatch(), M(
           S,
           v,
-          K,
-          X,
+          J,
+          Z,
           W,
-          oe,
+          ae,
           re
         );
       } finally {
-        Q && Q._endPatch();
+        X && X._endPatch();
       }
     }
-  }, R = (S, v, w, Z, K, X, W, oe) => {
-    let re, Q;
+  }, R = (S, v, w, Y, J, Z, W, ae) => {
+    let re, X;
     const { props: ce, shapeFlag: se, transition: ue, dirs: ge } = S;
     if (re = S.el = r(
       S.type,
-      X,
+      Z,
       ce && ce.is,
       ce
     ), se & 8 ? d(re, S.children) : se & 16 && D(
       S.children,
       re,
       null,
-      Z,
-      K,
-      ho(S, X),
+      Y,
+      J,
+      ho(S, Z),
       W,
-      oe
-    ), ge && Hn(S, null, Z, "created"), U(re, S, S.scopeId, W, Z), ce) {
+      ae
+    ), ge && Hn(S, null, Y, "created"), j(re, S, S.scopeId, W, Y), ce) {
       for (const Pe in ce)
-        Pe !== "value" && !Ei(Pe) && o(re, Pe, null, ce[Pe], X, Z);
-      "value" in ce && o(re, "value", null, ce.value, X), (Q = ce.onVnodeBeforeMount) && Jt(Q, Z, S);
+        Pe !== "value" && !Ei(Pe) && o(re, Pe, null, ce[Pe], Z, Y);
+      "value" in ce && o(re, "value", null, ce.value, Z), (X = ce.onVnodeBeforeMount) && Jt(X, Y, S);
     }
-    ge && Hn(S, null, Z, "beforeMount");
-    const ye = uu(K, ue);
-    ye ? ue.beforeEnter(re) : ue && !ue.persisted && (re[pu] = !0), i(re, v, w), ((Q = ce && ce.onVnodeMounted) || ye || ge) && nt(() => {
+    ge && Hn(S, null, Y, "beforeMount");
+    const ye = uu(J, ue);
+    ye ? ue.beforeEnter(re) : ue && !ue.persisted && (re[pu] = !0), i(re, v, w), ((X = ce && ce.onVnodeMounted) || ye || ge) && nt(() => {
       try {
-        Q && Jt(Q, Z, S), ye && ue.enter(re), ge && Hn(S, null, Z, "mounted");
+        X && Jt(X, Y, S), ye && ue.enter(re), ge && Hn(S, null, Y, "mounted");
       } finally {
       }
-    }, K);
-  }, U = (S, v, w, Z, K) => {
-    if (w && _(S, w), Z)
-      for (let X = 0; X < Z.length; X++)
-        _(S, Z[X]);
-    if (K) {
-      let X = K.subTree;
-      if (v === X || Ml(X.type) && (X.ssContent === v || X.ssFallback === v)) {
-        const W = K.vnode;
-        U(
+    }, J);
+  }, j = (S, v, w, Y, J) => {
+    if (w && _(S, w), Y)
+      for (let Z = 0; Z < Y.length; Z++)
+        _(S, Y[Z]);
+    if (J) {
+      let Z = J.subTree;
+      if (v === Z || Ml(Z.type) && (Z.ssContent === v || Z.ssFallback === v)) {
+        const W = J.vnode;
+        j(
           S,
           W,
           W.scopeId,
           W.slotScopeIds,
-          K.parent
+          J.parent
         );
       }
     }
-  }, D = (S, v, w, Z, K, X, W, oe, re = 0) => {
-    for (let Q = re; Q < S.length; Q++) {
-      const ce = S[Q] = oe ? dn(S[Q]) : Gt(S[Q]);
+  }, D = (S, v, w, Y, J, Z, W, ae, re = 0) => {
+    for (let X = re; X < S.length; X++) {
+      const ce = S[X] = ae ? dn(S[X]) : Gt(S[X]);
       b(
         null,
         ce,
         v,
         w,
+        Y,
+        J,
         Z,
-        K,
-        X,
         W,
-        oe
+        ae
       );
     }
-  }, M = (S, v, w, Z, K, X, W) => {
-    const oe = v.el = S.el;
-    let { patchFlag: re, dynamicChildren: Q, dirs: ce } = v;
+  }, M = (S, v, w, Y, J, Z, W) => {
+    const ae = v.el = S.el;
+    let { patchFlag: re, dynamicChildren: X, dirs: ce } = v;
     re |= S.patchFlag & 16;
     const se = S.props || ze, ue = v.props || ze;
     let ge;
     if (w && Fn(w, !1), (ge = ue.onVnodeBeforeUpdate) && Jt(ge, w, v, S), ce && Hn(v, S, w, "beforeUpdate"), w && Fn(w, !0), // #6385 the old vnode may be a user-wrapped non-isomorphic block
     // Force full diff when block metadata is unstable.
-    Q && (!S.dynamicChildren || S.dynamicChildren.length !== Q.length) && (re = 0, W = !1, Q = null), (se.innerHTML && ue.innerHTML == null || se.textContent && ue.textContent == null) && d(oe, ""), Q ? ne(
+    X && (!S.dynamicChildren || S.dynamicChildren.length !== X.length) && (re = 0, W = !1, X = null), (se.innerHTML && ue.innerHTML == null || se.textContent && ue.textContent == null) && d(ae, ""), X ? te(
       S.dynamicChildren,
-      Q,
-      oe,
+      X,
+      ae,
       w,
-      Z,
-      ho(v, K),
-      X
-    ) : W || pe(
+      Y,
+      ho(v, J),
+      Z
+    ) : W || fe(
       S,
       v,
-      oe,
+      ae,
       null,
       w,
+      Y,
+      ho(v, J),
       Z,
-      ho(v, K),
-      X,
       !1
     ), re > 0) {
       if (re & 16)
-        H(oe, se, ue, w, K);
-      else if (re & 2 && se.class !== ue.class && o(oe, "class", null, ue.class, K), re & 4 && o(oe, "style", se.style, ue.style, K), re & 8) {
+        H(ae, se, ue, w, J);
+      else if (re & 2 && se.class !== ue.class && o(ae, "class", null, ue.class, J), re & 4 && o(ae, "style", se.style, ue.style, J), re & 8) {
         const ye = v.dynamicProps;
         for (let Pe = 0; Pe < ye.length; Pe++) {
           const _e = ye[Pe], He = se[_e], qe = ue[_e];
-          (qe !== He || _e === "value") && o(oe, _e, He, qe, K, w);
+          (qe !== He || _e === "value") && o(ae, _e, He, qe, J, w);
         }
       }
-      re & 1 && S.children !== v.children && d(oe, v.children);
-    } else !W && Q == null && H(oe, se, ue, w, K);
+      re & 1 && S.children !== v.children && d(ae, v.children);
+    } else !W && X == null && H(ae, se, ue, w, J);
     ((ge = ue.onVnodeUpdated) || ce) && nt(() => {
       ge && Jt(ge, w, v, S), ce && Hn(v, S, w, "updated");
-    }, Z);
-  }, ne = (S, v, w, Z, K, X, W) => {
-    for (let oe = 0; oe < v.length; oe++) {
-      const re = S[oe], Q = v[oe], ce = re.el || zi(re), se = (
+    }, Y);
+  }, te = (S, v, w, Y, J, Z, W) => {
+    for (let ae = 0; ae < v.length; ae++) {
+      const re = S[ae], X = v[ae], ce = re.el || zi(re), se = (
         // oldVNode may be an errored async setup() component inside Suspense
         // which will not have a mounted element
         ce && // - In the case of a Fragment, we need to provide the actual parent
         // of the Fragment itself so it can move its children.
         (re.type === me || // - In the case of different nodes, there is going to be a replacement
         // which also requires the correct parent container
-        !Wn(re, Q) || // - In the case of a component, it could contain anything.
+        !Wn(re, X) || // - In the case of a component, it could contain anything.
         re.shapeFlag & 198) ? f(ce) : (
           // In other cases, the parent container is not actually used so we
           // just pass the block element here to avoid a DOM parentNode call.
@@ -2728,39 +2728,39 @@ function cu(e, t) {
       );
       b(
         re,
-        Q,
+        X,
         se,
         null,
+        Y,
+        J,
         Z,
-        K,
-        X,
         W,
         !0
       );
     }
-  }, H = (S, v, w, Z, K) => {
+  }, H = (S, v, w, Y, J) => {
     if (v !== w) {
       if (v !== ze)
-        for (const X in v)
-          !Ei(X) && !(X in w) && o(
+        for (const Z in v)
+          !Ei(Z) && !(Z in w) && o(
             S,
-            X,
-            v[X],
+            Z,
+            v[Z],
             null,
-            K,
-            Z
+            J,
+            Y
           );
-      for (const X in w) {
-        if (Ei(X)) continue;
-        const W = w[X], oe = v[X];
-        W !== oe && X !== "value" && o(S, X, oe, W, K, Z);
+      for (const Z in w) {
+        if (Ei(Z)) continue;
+        const W = w[Z], ae = v[Z];
+        W !== ae && Z !== "value" && o(S, Z, ae, W, J, Y);
       }
-      "value" in w && o(S, "value", v.value, w.value, K);
+      "value" in w && o(S, "value", v.value, w.value, J);
     }
-  }, F = (S, v, w, Z, K, X, W, oe, re) => {
-    const Q = v.el = S ? S.el : s(""), ce = v.anchor = S ? S.anchor : s("");
+  }, F = (S, v, w, Y, J, Z, W, ae, re) => {
+    const X = v.el = S ? S.el : s(""), ce = v.anchor = S ? S.anchor : s("");
     let { patchFlag: se, dynamicChildren: ue, slotScopeIds: ge } = v;
-    ge && (oe = oe ? oe.concat(ge) : ge), S == null ? (i(Q, w, Z), i(ce, w, Z), D(
+    ge && (ae = ae ? ae.concat(ge) : ge), S == null ? (i(X, w, Y), i(ce, w, Y), D(
       // #10007
       // such fragment like `<></>` will be compiled into
       // a fragment which doesn't have a children.
@@ -2768,111 +2768,111 @@ function cu(e, t) {
       v.children || [],
       w,
       ce,
-      K,
-      X,
+      J,
+      Z,
       W,
-      oe,
+      ae,
       re
     )) : se > 0 && se & 64 && ue && // #2715 the previous fragment could've been a BAILed one as a result
     // of renderSlot() with no valid children
-    S.dynamicChildren && S.dynamicChildren.length === ue.length ? (ne(
+    S.dynamicChildren && S.dynamicChildren.length === ue.length ? (te(
       S.dynamicChildren,
       ue,
       w,
-      K,
-      X,
+      J,
+      Z,
       W,
-      oe
+      ae
     ), // #2080 if the stable fragment has a key, it's a <template v-for> that may
     //  get moved around. Make sure all root level vnodes inherit el.
     // #2134 or if it's a component root, it may also get moved around
     // as the component is being moved.
-    (v.key != null || K && v === K.subTree) && Al(
+    (v.key != null || J && v === J.subTree) && Al(
       S,
       v,
       !0
       /* shallow */
-    )) : pe(
+    )) : fe(
       S,
       v,
       w,
       ce,
-      K,
-      X,
+      J,
+      Z,
       W,
-      oe,
+      ae,
       re
     );
-  }, te = (S, v, w, Z, K, X, W, oe, re) => {
-    v.slotScopeIds = oe, S == null ? v.shapeFlag & 512 ? K.ctx.activate(
+  }, ee = (S, v, w, Y, J, Z, W, ae, re) => {
+    v.slotScopeIds = ae, S == null ? v.shapeFlag & 512 ? J.ctx.activate(
       v,
       w,
-      Z,
+      Y,
       W,
       re
-    ) : B(
+    ) : oe(
       v,
       w,
+      Y,
+      J,
       Z,
-      K,
-      X,
       W,
       re
     ) : I(S, v, re);
-  }, B = (S, v, w, Z, K, X, W) => {
-    const oe = S.component = xu(
+  }, oe = (S, v, w, Y, J, Z, W) => {
+    const ae = S.component = xu(
       S,
-      Z,
-      K
+      Y,
+      J
     );
-    if (sr(S) && (oe.ctx.renderer = dt), yu(oe, !1, W), oe.asyncDep) {
-      if (K && K.registerDep(
-        oe,
-        A,
+    if (sr(S) && (ae.ctx.renderer = dt), yu(ae, !1, W), ae.asyncDep) {
+      if (J && J.registerDep(
+        ae,
+        $,
         W,
-        X
+        Z
       ), !S.el) {
-        const re = oe.subTree = h(Qe);
+        const re = ae.subTree = h(Qe);
         E(null, re, v, w), S.placeholder = re.el;
       }
     } else
-      A(
-        oe,
+      $(
+        ae,
         S,
         v,
         w,
-        K,
-        X,
+        J,
+        Z,
         W
       );
   }, I = (S, v, w) => {
-    const Z = v.component = S.component;
+    const Y = v.component = S.component;
     if (tu(S, v, w))
-      if (Z.asyncDep && !Z.asyncResolved) {
-        v.el = S.el, v.placeholder = S.placeholder, j(Z, v, w);
+      if (Y.asyncDep && !Y.asyncResolved) {
+        v.el = S.el, v.placeholder = S.placeholder, U(Y, v, w);
         return;
       } else
-        Z.next = v, Z.update();
+        Y.next = v, Y.update();
     else
-      v.el = S.el, v.placeholder = S.placeholder, Z.vnode = v;
-  }, A = (S, v, w, Z, K, X, W) => {
-    const oe = () => {
+      v.el = S.el, v.placeholder = S.placeholder, Y.vnode = v;
+  }, $ = (S, v, w, Y, J, Z, W) => {
+    const ae = () => {
       if (S.isMounted) {
         let { next: se, bu: ue, u: ge, parent: ye, vnode: Pe } = S;
         {
           const Ft = El(S);
           if (Ft) {
-            se && (se.el = Pe.el, j(S, se, W)), Ft.asyncDep.then(() => {
+            se && (se.el = Pe.el, U(S, se, W)), Ft.asyncDep.then(() => {
               const nn = () => {
-                S.job.flags & 8 || (K && K.pendingBranch ? nt(nn, K) : Q());
+                S.job.flags & 8 || (J && J.pendingBranch ? nt(nn, J) : X());
               };
-              nn.flags = 48, nt(nn, K);
+              nn.flags = 48, nt(nn, J);
             });
             return;
           }
         }
         let _e = se, He;
-        Fn(S, !1), se ? (se.el = Pe.el, j(S, se, W)) : se = Pe, ue && lo(ue), (He = se.props && se.props.onVnodeBeforeUpdate) && Jt(He, ye, se, Pe), Fn(S, !0);
+        Fn(S, !1), se ? (se.el = Pe.el, U(S, se, W)) : se = Pe, ue && lo(ue), (He = se.props && se.props.onVnodeBeforeUpdate) && Jt(He, ye, se, Pe), Fn(S, !0);
         const qe = Hr(S), $t = S.subTree;
         S.subTree = qe, b(
           $t,
@@ -2885,11 +2885,11 @@ function cu(e, t) {
           // anchor may have changed if it's in a fragment
           Re($t),
           S,
-          K,
-          X
-        ), se.el = qe.el, _e === null && nu(S, qe.el), ge && nt(ge, K), (He = se.props && se.props.onVnodeUpdated) && nt(
+          J,
+          Z
+        ), se.el = qe.el, _e === null && nu(S, qe.el), ge && nt(ge, J), (He = se.props && se.props.onVnodeUpdated) && nt(
           () => Jt(He, ye, se, Pe),
-          K
+          J
         );
       } else {
         let se;
@@ -2905,85 +2905,85 @@ function cu(e, t) {
             null,
             Ft,
             w,
-            Z,
+            Y,
             S,
-            K,
-            X
+            J,
+            Z
           ), v.el = Ft.el;
         }
-        if (Pe && nt(Pe, K), !$t && (se = ge && ge.onVnodeMounted)) {
+        if (Pe && nt(Pe, J), !$t && (se = ge && ge.onVnodeMounted)) {
           const Ft = v;
           nt(
             () => Jt(se, _e, Ft),
-            K
+            J
           );
         }
-        (v.shapeFlag & 256 || _e && pi(_e.vnode) && _e.vnode.shapeFlag & 256) && S.a && nt(S.a, K), S.isMounted = !0, v = w = Z = null;
+        (v.shapeFlag & 256 || _e && pi(_e.vnode) && _e.vnode.shapeFlag & 256) && S.a && nt(S.a, J), S.isMounted = !0, v = w = Y = null;
       }
     };
     S.scope.on();
-    const re = S.effect = new Ks(oe);
+    const re = S.effect = new Ks(ae);
     S.scope.off();
-    const Q = S.update = re.run.bind(re), ce = S.job = re.runIfDirty.bind(re);
-    ce.i = S, ce.id = S.uid, re.scheduler = () => Ja(ce), Fn(S, !0), Q();
-  }, j = (S, v, w) => {
+    const X = S.update = re.run.bind(re), ce = S.job = re.runIfDirty.bind(re);
+    ce.i = S, ce.id = S.uid, re.scheduler = () => Ja(ce), Fn(S, !0), X();
+  }, U = (S, v, w) => {
     v.component = S;
-    const Z = S.vnode.props;
-    S.vnode = v, S.next = null, au(S, v.props, Z, w), lu(S, v.children, w), vn(), cl(S), bn();
-  }, pe = (S, v, w, Z, K, X, W, oe, re = !1) => {
-    const Q = S && S.children, ce = S ? S.shapeFlag : 0, se = v.children, { patchFlag: ue, shapeFlag: ge } = v;
+    const Y = S.vnode.props;
+    S.vnode = v, S.next = null, au(S, v.props, Y, w), lu(S, v.children, w), vn(), cl(S), bn();
+  }, fe = (S, v, w, Y, J, Z, W, ae, re = !1) => {
+    const X = S && S.children, ce = S ? S.shapeFlag : 0, se = v.children, { patchFlag: ue, shapeFlag: ge } = v;
     if (ue > 0) {
       if (ue & 128) {
         g(
-          Q,
+          X,
           se,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re
         );
         return;
       } else if (ue & 256) {
-        Y(
-          Q,
+        K(
+          X,
           se,
           w,
+          Y,
+          J,
           Z,
-          K,
-          X,
           W,
-          oe,
+          ae,
           re
         );
         return;
       }
     }
-    ge & 8 ? (ce & 16 && Ne(Q, K, X), se !== Q && d(w, se)) : ce & 16 ? ge & 16 ? g(
-      Q,
+    ge & 8 ? (ce & 16 && Ne(X, J, Z), se !== X && d(w, se)) : ce & 16 ? ge & 16 ? g(
+      X,
       se,
       w,
+      Y,
+      J,
       Z,
-      K,
-      X,
       W,
-      oe,
+      ae,
       re
-    ) : Ne(Q, K, X, !0) : (ce & 8 && d(w, ""), ge & 16 && D(
+    ) : Ne(X, J, Z, !0) : (ce & 8 && d(w, ""), ge & 16 && D(
       se,
       w,
+      Y,
+      J,
       Z,
-      K,
-      X,
       W,
-      oe,
+      ae,
       re
     ));
-  }, Y = (S, v, w, Z, K, X, W, oe, re) => {
+  }, K = (S, v, w, Y, J, Z, W, ae, re) => {
     S = S || Zn, v = v || Zn;
-    const Q = S.length, ce = v.length, se = Math.min(Q, ce);
+    const X = S.length, ce = v.length, se = Math.min(X, ce);
     let ue;
     for (ue = 0; ue < se; ue++) {
       const ge = v[ue] = re ? dn(v[ue]) : Gt(v[ue]);
@@ -2992,54 +2992,54 @@ function cu(e, t) {
         ge,
         w,
         null,
-        K,
-        X,
+        J,
+        Z,
         W,
-        oe,
+        ae,
         re
       );
     }
-    Q > ce ? Ne(
+    X > ce ? Ne(
       S,
-      K,
-      X,
+      J,
+      Z,
       !0,
       !1,
       se
     ) : D(
       v,
       w,
+      Y,
+      J,
       Z,
-      K,
-      X,
       W,
-      oe,
+      ae,
       re,
       se
     );
-  }, g = (S, v, w, Z, K, X, W, oe, re) => {
-    let Q = 0;
+  }, g = (S, v, w, Y, J, Z, W, ae, re) => {
+    let X = 0;
     const ce = v.length;
     let se = S.length - 1, ue = ce - 1;
-    for (; Q <= se && Q <= ue; ) {
-      const ge = S[Q], ye = v[Q] = re ? dn(v[Q]) : Gt(v[Q]);
+    for (; X <= se && X <= ue; ) {
+      const ge = S[X], ye = v[X] = re ? dn(v[X]) : Gt(v[X]);
       if (Wn(ge, ye))
         b(
           ge,
           ye,
           w,
           null,
-          K,
-          X,
+          J,
+          Z,
           W,
-          oe,
+          ae,
           re
         );
       else
         break;
-      Q++;
+      X++;
     }
-    for (; Q <= se && Q <= ue; ) {
+    for (; X <= se && X <= ue; ) {
       const ge = S[se], ye = v[ue] = re ? dn(v[ue]) : Gt(v[ue]);
       if (Wn(ge, ye))
         b(
@@ -3047,50 +3047,50 @@ function cu(e, t) {
           ye,
           w,
           null,
-          K,
-          X,
+          J,
+          Z,
           W,
-          oe,
+          ae,
           re
         );
       else
         break;
       se--, ue--;
     }
-    if (Q > se) {
-      if (Q <= ue) {
-        const ge = ue + 1, ye = ge < ce ? v[ge].el : Z;
-        for (; Q <= ue; )
+    if (X > se) {
+      if (X <= ue) {
+        const ge = ue + 1, ye = ge < ce ? v[ge].el : Y;
+        for (; X <= ue; )
           b(
             null,
-            v[Q] = re ? dn(v[Q]) : Gt(v[Q]),
+            v[X] = re ? dn(v[X]) : Gt(v[X]),
             w,
             ye,
-            K,
-            X,
+            J,
+            Z,
             W,
-            oe,
+            ae,
             re
-          ), Q++;
+          ), X++;
       }
-    } else if (Q > ue)
-      for (; Q <= se; )
-        T(S[Q], K, X, !0), Q++;
+    } else if (X > ue)
+      for (; X <= se; )
+        A(S[X], J, Z, !0), X++;
     else {
-      const ge = Q, ye = Q, Pe = /* @__PURE__ */ new Map();
-      for (Q = ye; Q <= ue; Q++) {
-        const ct = v[Q] = re ? dn(v[Q]) : Gt(v[Q]);
-        ct.key != null && Pe.set(ct.key, Q);
+      const ge = X, ye = X, Pe = /* @__PURE__ */ new Map();
+      for (X = ye; X <= ue; X++) {
+        const ct = v[X] = re ? dn(v[X]) : Gt(v[X]);
+        ct.key != null && Pe.set(ct.key, X);
       }
       let _e, He = 0;
       const qe = ue - ye + 1;
       let $t = !1, Ft = 0;
       const nn = new Array(qe);
-      for (Q = 0; Q < qe; Q++) nn[Q] = 0;
-      for (Q = ge; Q <= se; Q++) {
-        const ct = S[Q];
+      for (X = 0; X < qe; X++) nn[X] = 0;
+      for (X = ge; X <= se; X++) {
+        const ct = S[X];
         if (He >= qe) {
-          T(ct, K, X, !0);
+          A(ct, J, Z, !0);
           continue;
         }
         let Bt;
@@ -3102,55 +3102,55 @@ function cu(e, t) {
               Bt = _e;
               break;
             }
-        Bt === void 0 ? T(ct, K, X, !0) : (nn[Bt - ye] = Q + 1, Bt >= Ft ? Ft = Bt : $t = !0, b(
+        Bt === void 0 ? A(ct, J, Z, !0) : (nn[Bt - ye] = X + 1, Bt >= Ft ? Ft = Bt : $t = !0, b(
           ct,
           v[Bt],
           w,
           null,
-          K,
-          X,
+          J,
+          Z,
           W,
-          oe,
+          ae,
           re
         ), He++);
       }
       const Tr = $t ? fu(nn) : Zn;
-      for (_e = Tr.length - 1, Q = qe - 1; Q >= 0; Q--) {
-        const ct = ye + Q, Bt = v[ct], Ar = v[ct + 1], Er = ct + 1 < ce ? (
+      for (_e = Tr.length - 1, X = qe - 1; X >= 0; X--) {
+        const ct = ye + X, Bt = v[ct], Ar = v[ct + 1], Er = ct + 1 < ce ? (
           // #13559, #14173 fallback to el placeholder for unresolved async component
           Ar.el || zi(Ar)
-        ) : Z;
-        nn[Q] === 0 ? b(
+        ) : Y;
+        nn[X] === 0 ? b(
           null,
           Bt,
           w,
           Er,
-          K,
-          X,
+          J,
+          Z,
           W,
-          oe,
+          ae,
           re
-        ) : $t && (_e < 0 || Q !== Tr[_e] ? k(Bt, w, Er, 2) : _e--);
+        ) : $t && (_e < 0 || X !== Tr[_e] ? k(Bt, w, Er, 2) : _e--);
       }
     }
-  }, k = (S, v, w, Z, K = null) => {
-    const { el: X, type: W, transition: oe, children: re, shapeFlag: Q } = S;
-    if (Q & 6) {
-      k(S.component.subTree, v, w, Z);
+  }, k = (S, v, w, Y, J = null) => {
+    const { el: Z, type: W, transition: ae, children: re, shapeFlag: X } = S;
+    if (X & 6) {
+      k(S.component.subTree, v, w, Y);
       return;
     }
-    if (Q & 128) {
-      S.suspense.move(v, w, Z);
+    if (X & 128) {
+      S.suspense.move(v, w, Y);
       return;
     }
-    if (Q & 64) {
+    if (X & 64) {
       W.move(S, v, w, dt);
       return;
     }
     if (W === me) {
-      i(X, v, w);
+      i(Z, v, w);
       for (let se = 0; se < re.length; se++)
-        k(re[se], v, w, Z);
+        k(re[se], v, w, Y);
       i(S.anchor, v, w);
       return;
     }
@@ -3158,47 +3158,47 @@ function cu(e, t) {
       V(S, v, w);
       return;
     }
-    if (Z !== 2 && Q & 1 && oe)
-      if (Z === 0)
-        oe.persisted && !X[pt] ? i(X, v, w) : (oe.beforeEnter(X), i(X, v, w), nt(() => oe.enter(X), K));
+    if (Y !== 2 && X & 1 && ae)
+      if (Y === 0)
+        ae.persisted && !Z[pt] ? i(Z, v, w) : (ae.beforeEnter(Z), i(Z, v, w), nt(() => ae.enter(Z), J));
       else {
-        const { leave: se, delayLeave: ue, afterLeave: ge } = oe, ye = () => {
-          S.ctx.isUnmounted ? a(X) : i(X, v, w);
+        const { leave: se, delayLeave: ue, afterLeave: ge } = ae, ye = () => {
+          S.ctx.isUnmounted ? a(Z) : i(Z, v, w);
         }, Pe = () => {
-          const _e = X._isLeaving || !!X[pt];
-          X._isLeaving && X[pt](
+          const _e = Z._isLeaving || !!Z[pt];
+          Z._isLeaving && Z[pt](
             !0
             /* cancelled */
-          ), oe.persisted && !_e ? ye() : se(X, () => {
+          ), ae.persisted && !_e ? ye() : se(Z, () => {
             ye(), ge && ge();
           });
         };
-        ue ? ue(X, ye, Pe) : Pe();
+        ue ? ue(Z, ye, Pe) : Pe();
       }
     else
-      i(X, v, w);
-  }, T = (S, v, w, Z = !1, K = !1) => {
+      i(Z, v, w);
+  }, A = (S, v, w, Y = !1, J = !1) => {
     const {
-      type: X,
+      type: Z,
       props: W,
-      ref: oe,
+      ref: ae,
       children: re,
-      dynamicChildren: Q,
+      dynamicChildren: X,
       shapeFlag: ce,
       patchFlag: se,
       dirs: ue,
       cacheIndex: ge,
       memo: ye
     } = S;
-    if ((se === -2 || Q && Q.hasOnce) && (K = !1), oe != null && (vn(), Oi(oe, null, w, S, !0), bn()), ge != null && (!S.ctx || S.ctx === v) && (v.renderCache[ge] = void 0), ce & 256 && v.ctx.deactivate(S))
+    if ((se === -2 || X && X.hasOnce) && (J = !1), ae != null && (vn(), Oi(ae, null, w, S, !0), bn()), ge != null && (!S.ctx || S.ctx === v) && (v.renderCache[ge] = void 0), ce & 256 && v.ctx.deactivate(S))
       return;
     const Pe = ce & 1 && ue, _e = !pi(S);
     let He;
     if (_e && (He = W && W.onVnodeBeforeUnmount) && Jt(He, v, S), ce & 6)
-      fe(S.component, w, Z);
+      pe(S.component, w, Y);
     else {
       if (ce & 128) {
-        S.suspense.unmount(w, Z);
+        S.suspense.unmount(w, Y);
         return;
       }
       Pe && Hn(S, null, v, "beforeUnmount"), ce & 64 ? S.type.remove(
@@ -3206,58 +3206,58 @@ function cu(e, t) {
         v,
         w,
         dt,
-        Z
-      ) : Q && // #5154
+        Y
+      ) : X && // #5154
       // when v-once is used inside a block, setBlockTracking(-1) marks the
       // parent block with hasOnce: true
       // so that it doesn't take the fast path during unmount - otherwise
       // components nested in v-once are never unmounted.
-      !Q.hasOnce && // #1153: fast path should not be taken for non-stable (v-for) fragments
-      (X !== me || se > 0 && se & 64) ? Ne(
-        Q,
+      !X.hasOnce && // #1153: fast path should not be taken for non-stable (v-for) fragments
+      (Z !== me || se > 0 && se & 64) ? Ne(
+        X,
         v,
         w,
         !1,
         !0
-      ) : (X === me && se & 384 || !K && ce & 16) && Ne(re, v, w), Z && ee(S);
+      ) : (Z === me && se & 384 || !J && ce & 16) && Ne(re, v, w), Y && Q(S);
     }
     const qe = ye != null && ge == null;
     (_e && (He = W && W.onVnodeUnmounted) || Pe || qe) && nt(() => {
       He && Jt(He, v, S), Pe && Hn(S, null, v, "unmounted"), qe && (S.el = null);
     }, w);
-  }, ee = (S) => {
-    const { type: v, el: w, anchor: Z, transition: K } = S, X = v === me;
-    if (X && !K) {
-      ae(w, Z);
+  }, Q = (S) => {
+    const { type: v, el: w, anchor: Y, transition: J } = S, Z = v === me;
+    if (Z && !J) {
+      ie(w, Y);
       return;
     }
     if (v === vo) {
-      N(S), K && !K.persisted && K.afterLeave && K.afterLeave();
+      N(S), J && !J.persisted && J.afterLeave && J.afterLeave();
       return;
     }
-    const W = X ? Ki(S) : S, oe = () => {
-      X ? f(w) && ae(w, Z) : a(w), K && !K.persisted && K.afterLeave && K.afterLeave();
+    const W = Z ? Ki(S) : S, ae = () => {
+      Z ? f(w) && ie(w, Y) : a(w), J && !J.persisted && J.afterLeave && J.afterLeave();
     };
-    if (W && W.shapeFlag & 1 && K && !K.persisted) {
-      const { leave: re, delayLeave: Q } = K, ce = W.el, se = () => re(ce, oe);
-      Q ? Q(ce, oe, se) : se();
+    if (W && W.shapeFlag & 1 && J && !J.persisted) {
+      const { leave: re, delayLeave: X } = J, ce = W.el, se = () => re(ce, ae);
+      X ? X(ce, ae, se) : se();
     } else
-      oe();
-  }, ae = (S, v) => {
+      ae();
+  }, ie = (S, v) => {
     let w;
     for (; S !== v; )
       w = m(S), a(S), S = w;
     a(v);
-  }, fe = (S, v, w) => {
-    const { bum: Z, scope: K, job: X, subTree: W, um: oe, m: re, a: Q } = S;
-    Jr(re), Jr(Q), Z && lo(Z), K.stop(), X ? (X.flags |= 8, T(W, S, v, w)) : W && (W.transition = S.vnode.transition, T(W, S, v, w)), oe && nt(oe, v);
+  }, pe = (S, v, w) => {
+    const { bum: Y, scope: J, job: Z, subTree: W, um: ae, m: re, a: X } = S;
+    Jr(re), Jr(X), Y && lo(Y), J.stop(), Z ? (Z.flags |= 8, A(W, S, v, w)) : W && (W.transition = S.vnode.transition, A(W, S, v, w)), ae && nt(ae, v);
     const ce = () => {
       S.isUnmounted = !0;
     };
     ce.flags = 16, nt(ce, v);
-  }, Ne = (S, v, w, Z = !1, K = !1, X = 0) => {
-    for (let W = X; W < S.length; W++)
-      T(S[W], v, w, Z, K);
+  }, Ne = (S, v, w, Y = !1, J = !1, Z = 0) => {
+    for (let W = Z; W < S.length; W++)
+      A(S[W], v, w, Y, J);
   }, Re = (S) => {
     if (S.shapeFlag & 6)
       return Re(S.component.subTree);
@@ -3266,9 +3266,9 @@ function cu(e, t) {
     const v = m(S.anchor || S.el), w = v && v[Uc];
     return w ? m(w) : v;
   }, Ke = (S, v, w) => {
-    const Z = S && v._vnode ? void 0 : S && S.component ? S.component.uid : bu();
+    const Y = S && v._vnode ? void 0 : S && S.component ? S.component.uid : bu();
     Lc(() => {
-      S == null ? v._vnode && T(v._vnode, null, null, !0) : b(
+      S == null ? v._vnode && A(v._vnode, null, null, !0) : b(
         v._vnode || null,
         S,
         v,
@@ -3277,16 +3277,16 @@ function cu(e, t) {
         null,
         w
       ), v._vnode = S;
-    }, Z);
+    }, Y);
   }, dt = {
     p: b,
-    um: T,
+    um: A,
     m: k,
-    r: ee,
-    mt: B,
+    r: Q,
+    mt: oe,
     mc: D,
-    pc: pe,
-    pbc: ne,
+    pc: fe,
+    pbc: te,
     n: Re,
     o: e
   };
@@ -3372,7 +3372,7 @@ function Sa(e, t = !1) {
 function Nl(e) {
   return e.dynamicChildren = Wi > 0 ? bt || Zn : null, ur(), Wi > 0 && bt && bt.push(e), e;
 }
-function P(e, t, n, i, a, o) {
+function T(e, t, n, i, a, o) {
   return Nl(
     l(
       e,
@@ -3533,7 +3533,7 @@ function Ln(e, t, n = !1, i = !1) {
 function he(e = " ", t = 0) {
   return h(Ga, null, e, t);
 }
-function J(e = "", t = !1) {
+function B(e = "", t = !1) {
   return t ? (C(), $e(Qe, null, e)) : h(Qe, null, e);
 }
 function Gt(e) {
@@ -3921,20 +3921,20 @@ function Fl(e) {
     onEnter: L,
     onEnterCancelled: V,
     onLeave: N,
-    onLeaveCancelled: $,
+    onLeaveCancelled: P,
     onBeforeAppear: R = E,
-    onAppear: U = L,
+    onAppear: j = L,
     onAppearCancelled: D = V
-  } = t, M = (F, te, B, I) => {
-    F._enterResolve = void 0, F._enterCancelled = I, Sn(F, te ? d : s), Sn(F, te ? u : r), B && B();
-  }, ne = (F, te) => {
-    F._leaveResolve = void 0, F._isLeaving = !1, Sn(F, f), Sn(F, _), Sn(F, m), te && te();
-  }, H = (F) => (te, B) => {
-    const I = F ? U : L, A = () => {
-      te._enterResolve === A && M(te, F, B);
+  } = t, M = (F, ee, oe, I) => {
+    F._enterResolve = void 0, F._enterCancelled = I, Sn(F, ee ? d : s), Sn(F, ee ? u : r), oe && oe();
+  }, te = (F, ee) => {
+    F._leaveResolve = void 0, F._isLeaving = !1, Sn(F, f), Sn(F, _), Sn(F, m), ee && ee();
+  }, H = (F) => (ee, oe) => {
+    const I = F ? j : L, $ = () => {
+      ee._enterResolve === $ && M(ee, F, oe);
     };
-    te._enterResolve = A, Bn(I, [te, A]), Zr(() => {
-      Sn(te, F ? c : o), te._enterResolve === A && (Kt(te, F ? d : s), Yr(I) || Xr(te, i, b, A));
+    ee._enterResolve = $, Bn(I, [ee, $]), Zr(() => {
+      Sn(ee, F ? c : o), ee._enterResolve === $ && (Kt(ee, F ? d : s), Yr(I) || Xr(ee, i, b, $));
     });
   };
   return We(t, {
@@ -3946,14 +3946,14 @@ function Fl(e) {
     },
     onEnter: H(!1),
     onAppear: H(!0),
-    onLeave(F, te) {
+    onLeave(F, ee) {
       F._isLeaving = !0;
-      const B = () => {
-        F._leaveResolve === B && ne(F, te);
+      const oe = () => {
+        F._leaveResolve === oe && te(F, ee);
       };
-      F._leaveResolve = B, Kt(F, f), F._enterCancelled ? (Kt(F, m), Vo(F)) : (Vo(F), Kt(F, m)), Zr(() => {
-        F._leaveResolve === B && (Sn(F, f), Kt(F, _), Yr(N) || Xr(F, i, x, B));
-      }), Bn(N, [F, B]);
+      F._leaveResolve = oe, Kt(F, f), F._enterCancelled ? (Kt(F, m), Vo(F)) : (Vo(F), Kt(F, m)), Zr(() => {
+        F._leaveResolve === oe && (Sn(F, f), Kt(F, _), Yr(N) || Xr(F, i, x, oe));
+      }), Bn(N, [F, oe]);
     },
     onEnterCancelled(F) {
       M(F, !1, void 0, !0), Bn(V, [F]);
@@ -3962,7 +3962,7 @@ function Fl(e) {
       M(F, !0, void 0, !0), Bn(D, [F]);
     },
     onLeaveCancelled(F) {
-      ne(F), Bn($, [F]);
+      te(F), Bn(P, [F]);
     }
   });
 }
@@ -4836,34 +4836,34 @@ var Sf = /* @__PURE__ */ Ri(na, 9, 1), _f = /* @__PURE__ */ Ri(ld, 5, 1), wo = f
         if (L == 1)
           _ = Sf, y = _f, b = 9, x = 5;
         else if (L == 2) {
-          var R = Pt(e, f, 31) + 257, U = Pt(e, f + 10, 15) + 4, D = R + Pt(e, f + 5, 31) + 1;
+          var R = Pt(e, f, 31) + 257, j = Pt(e, f + 10, 15) + 4, D = R + Pt(e, f + 5, 31) + 1;
           f += 14;
-          for (var M = new vt(D), ne = new vt(19), H = 0; H < U; ++H)
-            ne[bf[H]] = Pt(e, f + H * 3, 7);
-          f += U * 3;
-          for (var F = wo(ne), te = (1 << F) - 1, B = Ri(ne, F, 1), H = 0; H < D; ) {
-            var I = B[Pt(e, f, te)];
+          for (var M = new vt(D), te = new vt(19), H = 0; H < j; ++H)
+            te[bf[H]] = Pt(e, f + H * 3, 7);
+          f += j * 3;
+          for (var F = wo(te), ee = (1 << F) - 1, oe = Ri(te, F, 1), H = 0; H < D; ) {
+            var I = oe[Pt(e, f, ee)];
             f += I & 15;
             var V = I >> 4;
             if (V < 16)
               M[H++] = V;
             else {
-              var A = 0, j = 0;
-              for (V == 16 ? (j = 3 + Pt(e, f, 3), f += 2, A = M[H - 1]) : V == 17 ? (j = 3 + Pt(e, f, 7), f += 3) : V == 18 && (j = 11 + Pt(e, f, 127), f += 7); j--; )
-                M[H++] = A;
+              var $ = 0, U = 0;
+              for (V == 16 ? (U = 3 + Pt(e, f, 3), f += 2, $ = M[H - 1]) : V == 17 ? (U = 3 + Pt(e, f, 7), f += 3) : V == 18 && (U = 11 + Pt(e, f, 127), f += 7); U--; )
+                M[H++] = $;
             }
           }
-          var pe = M.subarray(0, R), Y = M.subarray(R);
-          b = wo(pe), x = wo(Y), _ = Ri(pe, b, 1), y = Ri(Y, x, 1);
+          var fe = M.subarray(0, R), K = M.subarray(R);
+          b = wo(fe), x = wo(K), _ = Ri(fe, b, 1), y = Ri(K, x, 1);
         } else
           mt(1);
       else {
-        var V = Cf(f) + 4, N = e[V - 4] | e[V - 3] << 8, $ = V + N;
-        if ($ > a) {
+        var V = Cf(f) + 4, N = e[V - 4] | e[V - 3] << 8, P = V + N;
+        if (P > a) {
           mt(0);
           break;
         }
-        u && E(m + N), n.set(e.subarray(V, Math.min($, V + n.length - m)), m), t.b = m += N, t.p = f = $ * 8, t.f = d;
+        u && E(m + N), n.set(e.subarray(V, Math.min(P, V + n.length - m)), m), t.b = m += N, t.p = f = P * 8, t.f = d;
         continue;
       }
       if (f > r) {
@@ -4872,46 +4872,46 @@ var Sf = /* @__PURE__ */ Ri(na, 9, 1), _f = /* @__PURE__ */ Ri(ld, 5, 1), wo = f
       }
     }
     u && E(m + 131072);
-    for (var g = (1 << b) - 1, k = (1 << x) - 1, T = f; ; T = f) {
-      var A = _[So(e, f) & g], ee = A >> 4;
-      if (f += A & 15, f > r) {
+    for (var g = (1 << b) - 1, k = (1 << x) - 1, A = f; ; A = f) {
+      var $ = _[So(e, f) & g], Q = $ >> 4;
+      if (f += $ & 15, f > r) {
         mt(0);
         break;
       }
-      if (A || mt(2), ee < 256)
-        n[m++] = ee;
-      else if (ee == 256) {
-        T = f, _ = null;
+      if ($ || mt(2), Q < 256)
+        n[m++] = Q;
+      else if (Q == 256) {
+        A = f, _ = null;
         break;
       } else {
-        var ae = ee - 254;
-        if (ee > 264) {
-          var H = ee - 257, fe = id[H];
-          ae = Pt(e, f, (1 << fe) - 1) + sd[H], f += fe;
+        var ie = Q - 254;
+        if (Q > 264) {
+          var H = Q - 257, pe = id[H];
+          ie = Pt(e, f, (1 << pe) - 1) + sd[H], f += pe;
         }
         var Ne = y[So(e, f) & k], Re = Ne >> 4;
         Ne || mt(3), f += Ne & 15;
-        var Y = wf[Re];
+        var K = wf[Re];
         if (Re > 3) {
-          var fe = ad[Re];
-          Y += So(e, f) & (1 << fe) - 1, f += fe;
+          var pe = ad[Re];
+          K += So(e, f) & (1 << pe) - 1, f += pe;
         }
         if (f > r) {
           mt(0);
           break;
         }
         u && E(m + 131072);
-        var Ke = m + ae;
-        if (m < Y) {
-          var dt = o - Y, jn = Math.min(Y, Ke);
+        var Ke = m + ie;
+        if (m < K) {
+          var dt = o - K, jn = Math.min(K, Ke);
           for (dt + m < 0 && mt(3); m < jn; ++m)
             n[m] = i[dt + m];
         }
         for (; m < Ke; ++m)
-          n[m] = n[m - Y];
+          n[m] = n[m - K];
       }
     }
-    t.l = _, t.p = T, t.b = m, t.f = d, _ && (d = 1, t.m = b, t.d = y, t.n = x);
+    t.l = _, t.p = A, t.b = m, t.f = d, _ && (d = 1, t.m = b, t.d = y, t.n = x);
   } while (!d && (u || m < n.length));
   return m != n.length && s ? br(n, 0, m) : n.subarray(0, m);
 }, Pf = /* @__PURE__ */ new vt(0), Zt = function(e, t) {
@@ -5422,7 +5422,7 @@ function ep() {
   De.selections = [], De.rangeAnchorToken = null, Qa();
 }
 function tp(e, t, n, i = {}) {
-  var R, U, D;
+  var R, j, D;
   un();
   const a = It(), o = (R = a.chat) == null ? void 0 : R[e];
   if (!o) throw new Error("消息不存在");
@@ -5435,23 +5435,23 @@ function tp(e, t, n, i = {}) {
   for (const M of m) {
     (M.paragraphIndex !== E || u.slice(x, M.start).includes(`
 `)) && (b = !0);
-    let ne = M.start;
+    let te = M.start;
     const H = r.ownerDocument.createDocumentFragment(), F = M.node.data.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{Script=Latin}\p{N}_]+(?:['’][\p{Script=Latin}\p{N}_]+)*|\s+|[^\s]/gu) ?? [];
-    for (const te of F) {
-      b && !/^[\s”’"'」』）)\]】]+$/.test(te) && (y++, b = !1);
-      const B = r.ownerDocument.createElement("span");
-      B.className = "ink-token", B.textContent = te;
-      const I = { element: B, index: _.length, start: ne, end: ne + te.length, sentIndex: y };
-      Object.assign(B.dataset, { inkTok: String(I.index), inkSent: String(y), inkStart: String(I.start), inkEnd: String(I.end) }), _.push(I), M.wrappers.push(B), H.append(B), ne = I.end, /[.!?。！？\n]/u.test(te) && (b = !0);
+    for (const ee of F) {
+      b && !/^[\s”’"'」』）)\]】]+$/.test(ee) && (y++, b = !1);
+      const oe = r.ownerDocument.createElement("span");
+      oe.className = "ink-token", oe.textContent = ee;
+      const I = { element: oe, index: _.length, start: te, end: te + ee.length, sentIndex: y };
+      Object.assign(oe.dataset, { inkTok: String(I.index), inkSent: String(y), inkStart: String(I.start), inkEnd: String(I.end) }), _.push(I), M.wrappers.push(oe), H.append(oe), te = I.end, /[.!?。！？\n]/u.test(ee) && (b = !0);
     }
     M.node.replaceWith(H), x = M.end, E = M.paragraphIndex;
   }
   const L = [];
-  for (const M of ((U = en(o, c)) == null ? void 0 : U.annotations) ?? []) {
-    const ne = ai(u, M.anchor), H = ne.status === "orphaned" ? ai(f, M.anchor) : ne;
+  for (const M of ((j = en(o, c)) == null ? void 0 : j.annotations) ?? []) {
+    const te = ai(u, M.anchor), H = te.status === "orphaned" ? ai(f, M.anchor) : te;
     if (H.status !== "orphaned") {
       L.push({ ...H, id: M.id });
-      for (const F of _.filter((te) => Vi(te, H)))
+      for (const F of _.filter((ee) => Vi(ee, H)))
         F.element.classList.add("ink-highlight-saved"), F.element.dataset.inkAnnId = M.id;
     }
   }
@@ -5461,25 +5461,25 @@ function tp(e, t, n, i = {}) {
     root: r,
     tokens: _,
     tokenAt: (M) => {
-      const ne = M instanceof Element ? M.closest(".ink-token") : null;
-      return ne && r.contains(ne) ? _.find((H) => H.element === ne) : void 0;
+      const te = M instanceof Element ? M.closest(".ink-token") : null;
+      return te && r.contains(te) ? _.find((H) => H.element === te) : void 0;
     },
     preview: Qa,
     addRange: Xf,
     selectExisting: (M) => {
       var H;
-      const ne = M.element.dataset.inkAnnId;
-      return ne ? ((H = n.onSelectExisting) == null || H.call(n, ne), !0) : !1;
+      const te = M.element.dataset.inkAnnId;
+      return te ? ((H = n.onSelectExisting) == null || H.call(n, te), !0) : !1;
     },
     getRangeAnchor: () => De.rangeAnchorToken,
     setRangeAnchor: (M) => {
       De.rangeAnchorToken = M;
     }
-  }, N = De.inputMode === "mobile" ? Zf(V, { rangeMode: i.rangeMode }) : Yf(V), $ = (M) => {
+  }, N = De.inputMode === "mobile" ? Zf(V, { rangeMode: i.rangeMode }) : Yf(V), P = (M) => {
     M.key === "Escape" && !M.isComposing && (M.preventDefault(), un());
   };
-  r.ownerDocument.addEventListener("keydown", $), Ue.cleanup = () => {
-    N(), r.ownerDocument.removeEventListener("keydown", $);
+  r.ownerDocument.addEventListener("keydown", P), Ue.cleanup = () => {
+    N(), r.ownerDocument.removeEventListener("keydown", P);
   };
 }
 function un() {
@@ -5834,7 +5834,7 @@ function wp(e, t = It()) {
   const a = aa(n), o = JSON.parse(JSON.stringify(O));
   return vd(o, a), Object.assign(O, a), kd(t), O;
 }
-const Sp = ':host,:host([data-theme="dark"]),[data-theme=dark]{--ink-color-scheme: dark;--ink-bg-base: #16171c;--ink-bg-elevated: #1e2028;--ink-bg-subtle: #252832;--ink-bg-hover: #2c303d;--ink-bg-active: #343949;--ink-bg-glass: rgba(24, 26, 34, .86);--ink-bg-scrim: rgba(11, 12, 16, .72);--ink-text-primary: #ece8e1;--ink-text-secondary: #9b9892;--ink-text-muted: #6e6c67;--ink-text-inverse: #171614;--ink-accent: #d4a359;--ink-accent-hover: #e0b26c;--ink-accent-active: #be8e46;--ink-accent-soft: rgba(212, 163, 89, .14);--ink-accent-soft-hover: rgba(212, 163, 89, .22);--ink-accent-border: rgba(212, 163, 89, .36);--ink-success: #79b48a;--ink-success-soft: rgba(121, 180, 138, .14);--ink-success-border: rgba(121, 180, 138, .34);--ink-warning: #d8a256;--ink-warning-soft: rgba(216, 162, 86, .14);--ink-warning-border: rgba(216, 162, 86, .34);--ink-danger: #d4726a;--ink-danger-hover: #e0837b;--ink-danger-active: #bf615a;--ink-danger-soft: rgba(212, 114, 106, .14);--ink-danger-border: rgba(212, 114, 106, .36);--ink-info: #7ea3c4;--ink-info-soft: rgba(126, 163, 196, .14);--ink-info-border: rgba(126, 163, 196, .34);--ink-border: rgba(255, 255, 255, .08);--ink-border-strong: rgba(255, 255, 255, .16);--ink-border-subtle: rgba(255, 255, 255, .045);--ink-focus-ring: 0 0 0 2px rgba(212, 163, 89, .38);--ink-shadow-sm: 0 2px 8px rgba(0, 0, 0, .24), 0 1px 2px rgba(0, 0, 0, .18);--ink-shadow-md: 0 10px 28px rgba(0, 0, 0, .36), 0 2px 6px rgba(0, 0, 0, .22);--ink-shadow-lg: 0 22px 58px rgba(0, 0, 0, .5), 0 4px 16px rgba(0, 0, 0, .28);--ink-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;--ink-font-serif: Georgia, "Songti SC", "Noto Serif SC", STSong, serif;--ink-font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;--ink-text-xs: 12px;--ink-text-sm: 13px;--ink-text-base: 14px;--ink-text-md: 15px;--ink-text-lg: 17px;--ink-text-xl: 20px;--ink-space-1: 4px;--ink-space-2: 8px;--ink-space-3: 12px;--ink-space-4: 16px;--ink-space-5: 20px;--ink-space-6: 24px;--ink-radius-xs: 4px;--ink-radius-sm: 7px;--ink-radius-md: 10px;--ink-radius-lg: 14px;--ink-radius-xl: 18px;--ink-radius-pill: 9999px;--ink-ease: cubic-bezier(.22, 1, .36, 1);--ink-duration-fast: .15s;--ink-duration-normal: .19s;--ink-duration-slow: .22s;--ink-touch-min: 44px;--ink-safe-bottom: env(safe-area-inset-bottom, 0px);--ink-z-dropdown: 100;--ink-z-modal: 1000;--ink-z-confirm: 1100;--ink-z-toast: 1200}:host([data-theme="light"]),[data-theme=light]{--ink-color-scheme: light;--ink-bg-base: #faf8f4;--ink-bg-elevated: #f2ede4;--ink-bg-subtle: #ebe4d8;--ink-bg-hover: #e3dacb;--ink-bg-active: #d9cebc;--ink-bg-glass: rgba(250, 248, 244, .88);--ink-bg-scrim: rgba(34, 29, 25, .42);--ink-text-primary: #2b2623;--ink-text-secondary: #686058;--ink-text-muted: #938a80;--ink-text-inverse: #faf8f4;--ink-accent: #9c6e2c;--ink-accent-hover: #875d22;--ink-accent-active: #724d1a;--ink-accent-soft: rgba(156, 110, 44, .11);--ink-accent-soft-hover: rgba(156, 110, 44, .18);--ink-accent-border: rgba(156, 110, 44, .34);--ink-success: #3e7a52;--ink-success-soft: rgba(62, 122, 82, .11);--ink-success-border: rgba(62, 122, 82, .28);--ink-warning: #a66c1f;--ink-warning-soft: rgba(166, 108, 31, .11);--ink-warning-border: rgba(166, 108, 31, .28);--ink-danger: #b54842;--ink-danger-hover: #9f3c37;--ink-danger-active: #8b332e;--ink-danger-soft: rgba(181, 72, 66, .1);--ink-danger-border: rgba(181, 72, 66, .28);--ink-info: #3d5a6c;--ink-info-soft: rgba(61, 90, 108, .11);--ink-info-border: rgba(61, 90, 108, .28);--ink-border: rgba(43, 38, 35, .1);--ink-border-strong: rgba(43, 38, 35, .19);--ink-border-subtle: rgba(43, 38, 35, .06);--ink-focus-ring: 0 0 0 2px rgba(156, 110, 44, .3);--ink-shadow-sm: 0 2px 8px rgba(43, 38, 35, .06), 0 1px 2px rgba(43, 38, 35, .04);--ink-shadow-md: 0 10px 28px rgba(43, 38, 35, .1), 0 2px 6px rgba(43, 38, 35, .06);--ink-shadow-lg: 0 24px 60px rgba(43, 38, 35, .16), 0 6px 16px rgba(43, 38, 35, .08)}:host{all:initial;display:block;color-scheme:var(--ink-color-scheme);font-family:var(--ink-font-sans);font-size:var(--ink-text-base);line-height:1.5;color:var(--ink-text-primary);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}*,*:before,*:after{box-sizing:border-box}button,input,textarea{font-family:inherit;font-size:inherit;color:inherit}@media(prefers-reduced-motion:reduce){:host,:host([data-theme="dark"]),:host([data-theme="light"]),[data-theme=dark],[data-theme=light]{--ink-duration-fast: .01ms;--ink-duration-normal: .01ms;--ink-duration-slow: .01ms}*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}', _p = '::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--ink-border-strong);border-radius:var(--ink-radius-pill)}::-webkit-scrollbar-thumb:hover{background:var(--ink-text-muted)}.ink-icon{display:inline-block;flex-shrink:0;vertical-align:middle;pointer-events:none}@keyframes ink-spin{to{transform:rotate(360deg)}}.ink-spinner{display:inline-block;width:14px;height:14px;border-radius:50%;border:1.75px solid currentColor;border-right-color:transparent;animation:ink-spin .68s linear infinite;flex-shrink:0}.ink-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid transparent;border-radius:var(--ink-radius-sm);font-weight:500;letter-spacing:.01em;line-height:1;white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;text-decoration:none;background:transparent;color:var(--ink-text-primary);transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-btn:active:not(:disabled){transform:translateY(.5px)}.ink-btn:disabled{opacity:.46;cursor:not-allowed}.ink-btn--sm{height:30px;padding:0 11px;font-size:var(--ink-text-xs);border-radius:var(--ink-radius-sm)}.ink-btn--md{height:36px;padding:0 15px;font-size:var(--ink-text-sm);border-radius:var(--ink-radius-sm)}.ink-btn--icon.ink-btn--sm{width:30px;padding:0}.ink-btn--icon.ink-btn--md{width:36px;padding:0}.ink-btn--primary{background:var(--ink-accent);color:var(--ink-text-inverse);border-color:transparent;box-shadow:0 1px 2px #00000029}.ink-btn--primary:hover:not(:disabled){background:var(--ink-accent-hover)}.ink-btn--primary:active:not(:disabled){background:var(--ink-accent-active)}.ink-btn--secondary{background:var(--ink-bg-subtle);color:var(--ink-text-primary);border-color:var(--ink-border)}.ink-btn--secondary:hover:not(:disabled){background:var(--ink-bg-hover);border-color:var(--ink-border-strong)}.ink-btn--secondary:active:not(:disabled){background:var(--ink-bg-active)}.ink-btn--ghost{background:transparent;color:var(--ink-text-secondary);border-color:transparent}.ink-btn--ghost:hover:not(:disabled){background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-btn--ghost:active:not(:disabled){background:var(--ink-bg-active)}.ink-btn--danger{background:var(--ink-danger-soft);color:var(--ink-danger);border-color:var(--ink-danger-border)}.ink-btn--danger:hover:not(:disabled){background:var(--ink-danger);color:#fff;border-color:var(--ink-danger)}.ink-btn--danger:active:not(:disabled){background:var(--ink-danger-active)}.ink-btn--capsule{border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);color:var(--ink-text-primary);border-color:var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-sm)}.ink-btn--capsule:hover:not(:disabled){background:var(--ink-bg-hover);border-color:var(--ink-accent-border)}.ink-btn--loading{cursor:progress}.ink-field{display:flex;flex-direction:column;gap:6px;width:100%}.ink-field-label{display:inline-flex;align-items:center;gap:6px;font-size:var(--ink-text-xs);font-weight:500;color:var(--ink-text-secondary);letter-spacing:.02em}.ink-field-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-height:16px}.ink-field-hint{font-size:var(--ink-text-xs);color:var(--ink-text-muted);line-height:1.45}.ink-field-error{font-size:var(--ink-text-xs);color:var(--ink-danger);line-height:1.45}.ink-field-count{margin-left:auto;flex-shrink:0;font-size:11px;font-family:var(--ink-font-mono);color:var(--ink-text-muted)}.ink-input-wrap{display:flex;align-items:center;gap:8px;width:100%;background:var(--ink-bg-subtle);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);padding:0 11px;transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-input-wrap--sm{min-height:32px}.ink-input-wrap--md{min-height:38px}.ink-input-wrap:hover:not(.ink-input-wrap--disabled){border-color:var(--ink-border-strong)}.ink-input-wrap:focus-within:not(.ink-input-wrap--disabled){border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-input-wrap--error,.ink-input-wrap--error:focus-within{border-color:var(--ink-danger-border);box-shadow:0 0 0 2px var(--ink-danger-soft)}.ink-input-wrap--disabled{opacity:.52;cursor:not-allowed}.ink-input{flex:1;min-width:0;width:100%;border:none;outline:none;background:transparent;color:var(--ink-text-primary);font-size:var(--ink-text-sm);line-height:1.45;padding:6px 0}.ink-input::placeholder{color:var(--ink-text-muted)}.ink-input:disabled{cursor:not-allowed}.ink-input-affix{display:inline-flex;align-items:center;color:var(--ink-text-muted);flex-shrink:0}.ink-input-toggle{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:-4px;padding:0;border:none;border-radius:var(--ink-radius-xs);background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-input-toggle:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-input-toggle:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-textarea-wrap{display:flex;width:100%;background:var(--ink-bg-subtle);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-textarea-wrap:hover:not(.ink-textarea-wrap--disabled){border-color:var(--ink-border-strong)}.ink-textarea-wrap:focus-within:not(.ink-textarea-wrap--disabled){border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-textarea-wrap--error,.ink-textarea-wrap--error:focus-within{border-color:var(--ink-danger-border);box-shadow:0 0 0 2px var(--ink-danger-soft)}.ink-textarea-wrap--disabled{opacity:.52;cursor:not-allowed}.ink-textarea{width:100%;min-width:0;border:none;outline:none;background:transparent;color:var(--ink-text-primary);font-size:var(--ink-text-sm);line-height:1.55;padding:9px 11px}.ink-textarea::placeholder{color:var(--ink-text-muted)}.ink-textarea--mono{font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);line-height:1.6}.ink-textarea--resize-none{resize:none}.ink-textarea--resize-vertical{resize:vertical}.ink-select{position:relative;width:100%}.ink-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;background:var(--ink-bg-subtle);color:var(--ink-text-primary);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);padding:0 11px;cursor:pointer;transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-select-trigger--sm{min-height:32px;font-size:var(--ink-text-xs)}.ink-select-trigger--md{min-height:38px;font-size:var(--ink-text-sm)}.ink-select-trigger:hover:not(:disabled){border-color:var(--ink-border-strong);background:var(--ink-bg-hover)}.ink-select-trigger:focus-visible,.ink-select-trigger--open{outline:none;border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-select-trigger--error{border-color:var(--ink-danger-border)}.ink-select-trigger:disabled{opacity:.5;cursor:not-allowed}.ink-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-placeholder{color:var(--ink-text-muted)}.ink-select-chevron{color:var(--ink-text-muted);transition:transform var(--ink-duration-normal) var(--ink-ease)}.ink-select-trigger--open .ink-select-chevron{transform:rotate(180deg);color:var(--ink-accent)}.ink-select-menu{position:absolute;top:calc(100% + 5px);left:0;right:0;z-index:var(--ink-z-dropdown);max-height:272px;overflow-y:auto;padding:5px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-md);box-shadow:var(--ink-shadow-md)}.ink-select-group-label{padding:7px 9px 4px;font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-text-muted);-webkit-user-select:none;user-select:none}.ink-select-group-label:not(:first-child){margin-top:4px;padding-top:9px;border-top:1px solid var(--ink-border-subtle)}.ink-select-option{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:8px 9px;border:none;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-primary);text-align:left;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-select-option--active:not(.ink-select-option--disabled),.ink-select-option:hover:not(.ink-select-option--disabled){background:var(--ink-bg-hover)}.ink-select-option--selected{background:var(--ink-accent-soft)}.ink-select-option--selected:hover:not(.ink-select-option--disabled),.ink-select-option--selected.ink-select-option--active:not(.ink-select-option--disabled){background:var(--ink-accent-soft-hover)}.ink-select-option--disabled{opacity:.42;cursor:not-allowed}.ink-select-option-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.ink-select-option-label{font-size:var(--ink-text-sm);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-option--selected .ink-select-option-label{color:var(--ink-accent);font-weight:500}.ink-select-option-subtitle{font-size:var(--ink-text-xs);color:var(--ink-text-muted);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-option-check{color:var(--ink-accent);flex-shrink:0}.ink-select-empty{padding:14px 10px;text-align:center;font-size:var(--ink-text-xs);color:var(--ink-text-muted)}.ink-dropdown-enter-active,.ink-dropdown-leave-active{transition:opacity var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease);transform-origin:top center}.ink-dropdown-enter-from,.ink-dropdown-leave-to{opacity:0;transform:translateY(-4px) scale(.985)}.ink-switch{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;width:100%;cursor:pointer;-webkit-user-select:none;user-select:none}.ink-switch--disabled{opacity:.48;cursor:not-allowed}.ink-switch-text{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.ink-switch-label{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary);line-height:1.4}.ink-switch-desc{font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-switch-control{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:0;border:none;background:transparent;cursor:inherit;flex-shrink:0;margin-top:1px}.ink-switch-control:focus-visible .ink-switch-track{box-shadow:var(--ink-focus-ring)}.ink-switch-track{position:relative;display:inline-flex;align-items:center;width:40px;height:22px;padding:2px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border-strong);transition:background-color var(--ink-duration-normal) var(--ink-ease),border-color var(--ink-duration-normal) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-switch-track--checked{background:var(--ink-accent);border-color:var(--ink-accent)}.ink-switch-thumb{width:16px;height:16px;border-radius:50%;background:var(--ink-text-secondary);box-shadow:0 1px 3px #00000047;transform:translate(0);transition:transform var(--ink-duration-normal) var(--ink-ease),background-color var(--ink-duration-normal) var(--ink-ease)}.ink-switch-track--checked .ink-switch-thumb{transform:translate(18px);background:var(--ink-text-inverse)}.ink-modal-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:var(--ink-z-modal);display:flex;align-items:center;justify-content:center;padding:24px;background:var(--ink-bg-scrim);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}.ink-modal{position:relative;display:flex;flex-direction:column;width:100%;max-height:min(86vh,820px);background:var(--ink-bg-base);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-xl);box-shadow:var(--ink-shadow-lg);overflow:hidden;outline:none}.ink-modal--sm{max-width:440px}.ink-modal--md{max-width:620px}.ink-modal--lg{max-width:860px}.ink-modal--xl{max-width:1040px}.ink-modal-handle{display:none}.ink-modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 24px 16px;border-bottom:1px solid var(--ink-border);flex-shrink:0}.ink-modal-heading{display:flex;flex-direction:column;gap:4px;min-width:0}.ink-modal-title{margin:0;font-size:var(--ink-text-lg);font-weight:600;letter-spacing:-.01em;color:var(--ink-text-primary);line-height:1.3}.ink-modal-subtitle{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-modal-close{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;margin:-4px -6px 0 0;border:none;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-secondary);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-modal-close:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-modal-close:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-modal-body{flex:1;min-height:0;overflow-y:auto;padding:20px 24px}.ink-modal-footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:14px 24px 18px;border-top:1px solid var(--ink-border);background:var(--ink-bg-elevated);flex-shrink:0}.ink-modal-enter-active,.ink-modal-leave-active{transition:opacity var(--ink-duration-normal) var(--ink-ease)}.ink-modal-enter-active .ink-modal,.ink-modal-leave-active .ink-modal,.ink-modal-enter-active .ink-confirm,.ink-modal-leave-active .ink-confirm{transition:transform var(--ink-duration-slow) var(--ink-ease),opacity var(--ink-duration-normal) var(--ink-ease)}.ink-modal-enter-from,.ink-modal-leave-to{opacity:0}.ink-modal-enter-from .ink-modal,.ink-modal-leave-to .ink-modal,.ink-modal-enter-from .ink-confirm,.ink-modal-leave-to .ink-confirm{opacity:0;transform:translateY(10px) scale(.985)}.ink-confirm-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:var(--ink-z-confirm);display:flex;align-items:center;justify-content:center;padding:20px;background:var(--ink-bg-scrim);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}.ink-confirm{width:100%;max-width:400px;padding:22px 24px 20px;background:var(--ink-bg-elevated);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-lg);box-shadow:var(--ink-shadow-lg);outline:none}.ink-confirm-header{display:flex;align-items:center;gap:12px;margin-bottom:10px}.ink-confirm-badge{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:var(--ink-radius-md);background:var(--ink-accent-soft);color:var(--ink-accent);flex-shrink:0}.ink-confirm-badge--danger{background:var(--ink-danger-soft);color:var(--ink-danger)}.ink-confirm-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-confirm-message{margin:0 0 20px;font-size:var(--ink-text-sm);color:var(--ink-text-secondary);line-height:1.6;white-space:pre-wrap}.ink-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px}.ink-toast-region{position:fixed;z-index:var(--ink-z-toast);display:flex;flex-direction:column;gap:8px;pointer-events:none;max-width:min(380px,calc(100vw - 28px))}.ink-toast-region--top-right{top:18px;right:18px;align-items:flex-end}.ink-toast-region--bottom-center{bottom:calc(20px + var(--ink-safe-bottom));left:50%;transform:translate(-50%);align-items:center}.ink-toast{pointer-events:auto;display:flex;align-items:center;gap:10px;min-width:220px;max-width:100%;padding:10px 12px 10px 14px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:var(--ink-shadow-md)}.ink-toast--info{border-color:var(--ink-info-border)}.ink-toast--success{border-color:var(--ink-success-border)}.ink-toast--warning{border-color:var(--ink-warning-border)}.ink-toast--error{border-color:var(--ink-danger-border)}.ink-toast-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}.ink-toast--info .ink-toast-icon{color:var(--ink-info)}.ink-toast--success .ink-toast-icon{color:var(--ink-success)}.ink-toast--warning .ink-toast-icon{color:var(--ink-warning)}.ink-toast--error .ink-toast-icon{color:var(--ink-danger)}.ink-toast-message{flex:1;min-width:0;font-size:var(--ink-text-sm);line-height:1.4;word-break:break-word}.ink-toast-close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-toast-close:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-toast-enter-active,.ink-toast-leave-active{transition:opacity var(--ink-duration-normal) var(--ink-ease),transform var(--ink-duration-normal) var(--ink-ease)}.ink-toast-enter-from,.ink-toast-leave-to{opacity:0;transform:translateY(-6px) scale(.96)}.ink-tabs{position:relative;display:flex}.ink-tabs--horizontal{flex-direction:row;align-items:center;gap:4px;border-bottom:1px solid var(--ink-border);overflow-x:auto;scrollbar-width:none}.ink-tabs--horizontal::-webkit-scrollbar{display:none}.ink-tabs--vertical{flex-direction:column;align-items:stretch;gap:3px}.ink-tab{position:relative;display:inline-flex;align-items:center;gap:8px;border:none;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-sm);font-weight:500;white-space:nowrap;cursor:pointer;transition:color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--horizontal .ink-tab{padding:10px 14px;border-radius:var(--ink-radius-sm) var(--ink-radius-sm) 0 0}.ink-tabs--vertical .ink-tab{justify-content:flex-start;padding:9px 13px;border-radius:var(--ink-radius-sm);text-align:left}.ink-tab:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-tab--active{color:var(--ink-text-primary)}.ink-tabs--vertical .ink-tab--active{background:var(--ink-accent-soft);color:var(--ink-accent)}.ink-tab--disabled{opacity:.42;cursor:not-allowed}.ink-tab:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-tabs--horizontal .ink-tab:after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--ink-accent);transform:scaleX(0);opacity:0;transition:transform var(--ink-duration-normal) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--horizontal .ink-tab--active:after{transform:scaleX(1);opacity:1}.ink-tabs--vertical .ink-tab:before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2.5px;border-radius:0 2px 2px 0;background:var(--ink-accent);transform:scaleY(0);opacity:0;transition:transform var(--ink-duration-normal) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--vertical .ink-tab--active:before{transform:scaleY(1);opacity:1}.ink-tab-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.ink-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;padding:0 6px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);color:var(--ink-text-secondary);font-size:11px;font-family:var(--ink-font-mono);line-height:1}.ink-tab--active .ink-tab-badge{background:var(--ink-accent-soft);color:var(--ink-accent)}.ink-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:44px 24px;border:1px dashed var(--ink-border-strong);border-radius:var(--ink-radius-lg);background:var(--ink-bg-elevated)}.ink-empty--compact{padding:26px 18px}.ink-empty-medallion{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;margin-bottom:14px;border-radius:50%;background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent)}.ink-empty--compact .ink-empty-medallion{width:40px;height:40px;margin-bottom:10px}.ink-empty-title{margin:0 0 6px;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-empty-desc{margin:0;max-width:360px;font-size:var(--ink-text-sm);color:var(--ink-text-secondary);line-height:1.55}.ink-empty-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;margin-top:18px}@media(max-width:768px){.ink-modal-backdrop{align-items:flex-end;padding:0}.ink-modal{max-width:100%;width:100%;height:auto;max-height:90vh;max-height:90dvh;border-radius:var(--ink-radius-xl) var(--ink-radius-xl) 0 0;border-bottom:none}.ink-modal-handle{display:block;width:38px;height:4px;margin:10px auto 2px;border-radius:var(--ink-radius-pill);background:var(--ink-border-strong);flex-shrink:0}.ink-modal-header{padding:12px 18px 14px}.ink-modal-body{padding:16px 18px}.ink-modal-footer{padding:12px 18px calc(14px + var(--ink-safe-bottom))}.ink-modal-enter-from .ink-modal,.ink-modal-leave-to .ink-modal{opacity:1;transform:translateY(100%)}.ink-toast-region--top-right{top:auto;right:auto;bottom:calc(16px + var(--ink-safe-bottom));left:50%;transform:translate(-50%);align-items:center}.ink-btn--md,.ink-select-trigger--md,.ink-input-wrap--md,.ink-modal-close{min-height:var(--ink-touch-min)}.ink-btn--icon.ink-btn--md,.ink-modal-close{min-width:var(--ink-touch-min)}.ink-select-option{min-height:var(--ink-touch-min)}}@media(pointer:coarse){.ink-btn,.ink-select-trigger,.ink-select-option,.ink-modal-close,.ink-input-toggle,.ink-toast-close,.ink-tab{min-height:var(--ink-touch-min)}.ink-btn--icon,.ink-modal-close,.ink-input-toggle,.ink-toast-close{min-width:var(--ink-touch-min)}}', Cp = "@keyframes ink-shimmer{0%{background-position:-180% 0}to{background-position:180% 0}}@keyframes ink-card-flash{0%{box-shadow:0 0 #d4a3598c}50%{box-shadow:0 0 0 4px #d4a35947}to{box-shadow:0 0 #d4a35900}}@keyframes ink-cta-pulse{0%,to{box-shadow:0 1px 3px #0000002e,0 0 #d4a35947}50%{box-shadow:0 2px 10px #d4a35942,0 0 0 3px #d4a3591f}}.ink-ann-bar{position:relative;display:flex;flex-direction:column;gap:10px;padding:12px 14px calc(12px + var(--ink-safe-bottom));border-radius:var(--ink-radius-xl);background:var(--ink-bg-glass);border:1px solid var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);color:var(--ink-text-primary)}.ink-ann-bar-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.ink-ann-bar-status{display:inline-flex;align-items:center;gap:8px;min-width:0}.ink-ann-bar-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:var(--ink-radius-pill);background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent);font-size:var(--ink-text-xs);font-weight:600;letter-spacing:.01em}.ink-ann-bar-hint{font-size:var(--ink-text-xs);color:var(--ink-text-secondary)}.ink-ann-bar-anchor-tip{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:var(--ink-radius-pill);background:var(--ink-warning-soft);border:1px solid var(--ink-warning-border);color:var(--ink-warning);font-size:var(--ink-text-xs);line-height:1.35}.ink-ann-bar-anchor-clear{display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border:none;border-radius:var(--ink-radius-pill);background:transparent;color:inherit;font-size:11px;font-weight:500;cursor:pointer;text-decoration:underline;text-underline-offset:2px;transition:opacity var(--ink-duration-fast) var(--ink-ease)}.ink-ann-bar-anchor-clear:hover{opacity:.8}.ink-ann-bar-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow-y:auto;padding:2px 0}.ink-ann-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 9px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);font-size:var(--ink-text-xs);color:var(--ink-text-primary);transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-ann-chip:hover{border-color:var(--ink-border-strong);background:var(--ink-bg-hover)}.ink-ann-chip-idx{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px;border-radius:50%;background:var(--ink-accent-soft);color:var(--ink-accent);font-size:10px;font-family:var(--ink-font-mono);font-weight:600;flex-shrink:0}.ink-ann-chip-text{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--ink-font-serif);color:var(--ink-text-primary)}.ink-ann-chip-remove{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-ann-chip-remove:hover{background:var(--ink-danger-soft);color:var(--ink-danger)}.ink-ann-chip-remove:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-ann-bar-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.ink-ann-bar-secondary{display:inline-flex;align-items:center;gap:6px}.ink-ann-bar-cta{border-radius:var(--ink-radius-pill);padding-left:16px;padding-right:16px}.ink-ann-bar-cta--ready{animation:ink-cta-pulse 2.4s var(--ink-ease) infinite}.ink-ann-bar-cta--ready:hover:not(:disabled){transform:translateY(-1px)}.ink-card{position:relative;width:100%;max-width:680px;margin:0 auto;border-radius:12px;color:var(--ink-text-primary);transition:box-shadow var(--ink-duration-normal) var(--ink-ease)}.ink-card--flash{animation:ink-card-flash 1.1s var(--ink-ease) 1}.ink-card-orphan-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);background:var(--ink-warning-soft);border:1px solid var(--ink-warning-border);color:var(--ink-warning);font-size:11px;font-weight:500;white-space:nowrap;flex-shrink:0}.ink-card-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);color:var(--ink-text-secondary);font-size:11px;font-weight:500;white-space:nowrap;flex-shrink:0}.ink-card-badge--accent{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-card-quote{display:flex;align-items:baseline;gap:8px;min-width:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-card-quote-mark{width:2px;align-self:stretch;min-height:13px;border-radius:2px;background:var(--ink-accent);opacity:.72;flex-shrink:0}.ink-card-quote-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ink-card-error{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:11px 14px;margin-bottom:8px;border-radius:11px;background:var(--ink-danger-soft);border:1px solid var(--ink-danger-border);color:var(--ink-text-primary)}.ink-card-error-body{display:flex;align-items:flex-start;gap:9px;min-width:0;flex:1}.ink-card-error-icon{color:var(--ink-danger);margin-top:2px;flex-shrink:0}.ink-card-error-content{display:flex;flex-direction:column;gap:3px;min-width:0}.ink-card-error-title{font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-danger)}.ink-card-error-message{font-size:var(--ink-text-xs);color:var(--ink-text-primary);line-height:1.5;word-break:break-word}.ink-card-error-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}.ink-card-skeleton{position:relative;display:flex;flex-direction:column;justify-content:space-between;width:100%;max-height:460px;min-height:180px;padding:14px 16px;border-radius:12px;border:1px solid var(--ink-border);background:linear-gradient(110deg,var(--ink-bg-elevated) 24%,var(--ink-bg-subtle) 45%,var(--ink-bg-elevated) 66%);background-size:260% 100%;animation:ink-shimmer 2.1s linear infinite;overflow:hidden;box-shadow:var(--ink-shadow-sm)}.ink-card-skeleton-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.ink-card-skeleton-center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;margin:auto 0;padding:16px 0;text-align:center}.ink-card-skeleton-orb{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:50%;background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent)}.ink-card-skeleton-status{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary);letter-spacing:.01em}.ink-card-skeleton-meta{font-size:var(--ink-text-xs);font-family:var(--ink-font-mono);color:var(--ink-text-muted)}.ink-card-skeleton-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}.ink-card-draft{display:flex;flex-direction:column;gap:10px;padding:13px 15px;border-radius:12px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border);box-shadow:var(--ink-shadow-sm)}.ink-card-draft-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.ink-card-draft-meta{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-card-draft-summary{margin:0;font-size:var(--ink-text-xs);font-family:var(--ink-font-mono);color:var(--ink-text-secondary);line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}.ink-card-draft-summary--empty{font-family:var(--ink-font-sans);font-style:italic;color:var(--ink-text-muted)}.ink-card-draft-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.ink-card-gallery{position:relative;display:flex;justify-content:center;width:100%;border-radius:12px;overflow:hidden;background:var(--ink-bg-elevated);box-shadow:var(--ink-shadow-md)}.ink-card-gallery-figure{position:relative;margin:0;width:100%;display:flex;justify-content:center;align-items:center;background:var(--ink-bg-base)}.ink-card-gallery-img{display:block;width:100%;height:auto;max-height:74vh;object-fit:contain;border-radius:12px;cursor:pointer;user-select:none;-webkit-user-select:none}.ink-card-quote-overlay{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;z-index:2}.ink-card-quote-pill{display:inline-flex;align-items:center;gap:6px;max-width:min(82%,440px);padding:4px 10px;border-radius:var(--ink-radius-pill);background:#1011167a;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.1);color:#f2eee8e6;font-family:var(--ink-font-serif);font-size:11px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-card-counter-pill{position:absolute;right:10px;bottom:10px;z-index:2;padding:3px 9px;border-radius:var(--ink-radius-pill);background:#1011168a;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.12);color:#f2eee8eb;font-family:var(--ink-font-mono);font-size:11px;line-height:1.35;pointer-events:none;transition:opacity var(--ink-duration-fast) var(--ink-ease)}.ink-card-busy-pill{position:absolute;top:42px;left:50%;transform:translate(-50%);z-index:4;display:inline-flex;align-items:center;gap:8px;padding:6px 10px 6px 12px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);border:1px solid var(--ink-accent-border);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);color:var(--ink-text-primary);font-size:var(--ink-text-xs);white-space:nowrap}.ink-card-toolbar{position:absolute;left:50%;bottom:12px;transform:translate(-50%,6px);z-index:3;display:inline-flex;align-items:center;gap:2px;max-width:calc(100% - 20px);padding:4px 6px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);border:1px solid var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);opacity:0;pointer-events:none;transition:opacity var(--ink-duration-normal) var(--ink-ease),transform var(--ink-duration-normal) var(--ink-ease)}.ink-card-gallery:hover .ink-card-toolbar,.ink-card-gallery:focus-within .ink-card-toolbar,.ink-card-gallery--controls-visible .ink-card-toolbar{opacity:1;pointer-events:auto;transform:translate(-50%)}.ink-card-gallery:hover .ink-card-counter-pill,.ink-card-gallery--controls-visible .ink-card-counter-pill{opacity:.35}.ink-card-tool-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-primary);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-tool-btn:hover:not(:disabled){background:var(--ink-bg-hover);color:var(--ink-accent)}.ink-card-tool-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-card-tool-btn:disabled{opacity:.38;cursor:not-allowed}.ink-card-tool-sep{width:1px;height:16px;margin:0 3px;background:var(--ink-border-strong);flex-shrink:0}.ink-card-tool-count{padding:0 5px;font-family:var(--ink-font-mono);font-size:11px;color:var(--ink-text-secondary);white-space:nowrap;-webkit-user-select:none;user-select:none}.ink-card-hidden{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 13px;border-radius:10px;background:var(--ink-bg-elevated);border:1px dashed var(--ink-border-strong);flex-wrap:wrap}.ink-card-hidden-info{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.ink-card-hidden-meta{font-size:var(--ink-text-xs);color:var(--ink-text-muted);white-space:nowrap;flex-shrink:0}.ink-card-hidden-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-card-editor{margin-top:8px;padding:15px 16px;border-radius:12px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong);box-shadow:var(--ink-shadow-sm);display:flex;flex-direction:column;gap:14px}.ink-card-editor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ink-card-size-group{display:flex;flex-direction:column;gap:6px}.ink-card-size-pills{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);width:fit-content;max-width:100%;flex-wrap:wrap}.ink-card-size-pill{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 11px;border:none;border-radius:5px;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-size-pill:hover{color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-card-size-pill--active{background:var(--ink-accent);color:var(--ink-text-inverse)}.ink-card-size-pill--active:hover{background:var(--ink-accent-hover);color:var(--ink-text-inverse)}.ink-card-custom-dims{display:grid;grid-template-columns:repeat(2,minmax(0,140px));gap:10px;margin-top:4px}.ink-card-chars{display:flex;flex-direction:column;gap:8px}.ink-card-char-row{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-base);border:1px solid var(--ink-border)}.ink-card-char-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.ink-card-char-name{display:inline-flex;align-items:center;gap:5px;font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-accent)}.ink-card-char-note{font-size:11px;color:var(--ink-text-muted)}.ink-card-preview-box{border-radius:var(--ink-radius-sm);border:1px solid var(--ink-border);background:var(--ink-bg-base);overflow:hidden}.ink-card-preview-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 12px;border:none;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;text-align:left;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-preview-toggle:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-card-preview-toggle-left{display:inline-flex;align-items:center;gap:7px}.ink-card-preview-chevron{transition:transform var(--ink-duration-normal) var(--ink-ease)}.ink-card-preview-chevron--open{transform:rotate(180deg)}.ink-card-preview-body{display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;border-top:1px solid var(--ink-border-subtle)}.ink-card-preview-section{display:flex;flex-direction:column;gap:4px}.ink-card-preview-label{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-text-muted)}.ink-card-preview-code{margin:0;padding:8px 10px;border-radius:var(--ink-radius-xs);background:var(--ink-bg-subtle);border:1px solid var(--ink-border-subtle);font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word}.ink-card-editor-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--ink-border-subtle)}.ink-card-editor-footer-group{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-lightbox-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:calc(var(--ink-z-modal) + 40);display:flex;flex-direction:column;background:#0c0d12eb;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:#ece8e1;outline:none}.ink-lightbox-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid rgba(255,255,255,.08);background:#121319b8;flex-shrink:0}.ink-lightbox-title-wrap{display:flex;align-items:center;gap:10px;min-width:0;flex:1}.ink-lightbox-counter{padding:3px 9px;border-radius:var(--ink-radius-pill);background:#d4a35929;border:1px solid rgba(212,163,89,.36);color:#e0b26c;font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);flex-shrink:0}.ink-lightbox-quote{font-family:var(--ink-font-serif);font-size:var(--ink-text-sm);color:#ece8e1d6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ink-lightbox-top-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-lightbox-icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;min-width:36px;padding:0 11px;border:1px solid rgba(255,255,255,.14);border-radius:var(--ink-radius-pill);background:#ffffff0f;color:#ece8e1;font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-lightbox-icon-btn:hover:not(:disabled){background:#ffffff24;border-color:#d4a35973;color:#fff}.ink-lightbox-icon-btn--active{background:#d4a35938;border-color:#d4a35985;color:#e0b26c}.ink-lightbox-icon-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-lightbox-main{position:relative;flex:1;min-height:0;display:flex;overflow:hidden}.ink-lightbox-stage{position:relative;flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 56px calc(20px + var(--ink-safe-bottom));touch-action:pan-y}.ink-lightbox-img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px;box-shadow:0 24px 64px #0000009e;user-select:none;-webkit-user-select:none}.ink-lightbox-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.16);background:#16171cb8;color:#ece8e1;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease)}.ink-lightbox-nav:hover{background:#d4a3593d;border-color:#d4a3598f;color:#fff}.ink-lightbox-nav:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-lightbox-nav--prev{left:14px}.ink-lightbox-nav--next{right:14px}.ink-lightbox-drawer{width:380px;max-width:100%;height:100%;display:flex;flex-direction:column;background:var(--ink-bg-base);color:var(--ink-text-primary);border-left:1px solid var(--ink-border-strong);flex-shrink:0}.ink-lightbox-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--ink-border)}.ink-lightbox-drawer-title{margin:0;font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary)}.ink-lightbox-drawer-body{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}.ink-lightbox-meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ink-lightbox-meta-cell{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-elevated);border:1px solid var(--ink-border)}.ink-lightbox-meta-label{font-size:10.5px;color:var(--ink-text-muted);letter-spacing:.03em}.ink-lightbox-meta-value{font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);color:var(--ink-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-lightbox-drawer-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px calc(12px + var(--ink-safe-bottom));border-top:1px solid var(--ink-border);background:var(--ink-bg-elevated)}@media(max-width:768px){.ink-card-editor-grid{grid-template-columns:1fr}.ink-card-custom-dims{grid-template-columns:repeat(2,minmax(0,1fr))}.ink-lightbox-main{flex-direction:column}.ink-lightbox-stage{padding:14px 12px}.ink-lightbox-nav--prev{left:8px}.ink-lightbox-nav--next{right:8px}.ink-lightbox-drawer{width:100%;height:56vh;max-height:60dvh;border-left:none;border-top:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-xl) var(--ink-radius-xl) 0 0}}@media(pointer:coarse),(max-width:768px){.ink-ann-chip-remove{min-width:var(--ink-touch-min);min-height:var(--ink-touch-min);margin:-10px -6px -10px -2px}.ink-ann-bar-anchor-clear{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}.ink-card-tool-btn{min-width:var(--ink-touch-min);min-height:var(--ink-touch-min)}.ink-card-size-pill{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}.ink-card-preview-toggle{min-height:var(--ink-touch-min)}.ink-lightbox-icon-btn{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}}@media(prefers-reduced-motion:reduce){.ink-card-skeleton,.ink-card--flash,.ink-ann-bar-cta--ready{animation:none!important}}", Ip = ".ink-annotating{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}.ink-token{border-radius:3px;cursor:pointer;transition:background-color .15s cubic-bezier(.22,1,.36,1)}.ink-token:hover{background-color:#d4a35924}.ink-highlight-pending{background-color:#d4a35947;border-bottom:1.5px solid rgba(212,163,89,.72);border-radius:3px;padding:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.ink-highlight-saved{background-color:#9b989229;border-bottom:1px dashed rgba(155,152,146,.55);border-radius:3px;padding:0 1px;cursor:pointer;box-decoration-break:clone;-webkit-box-decoration-break:clone;transition:background-color .16s cubic-bezier(.22,1,.36,1),border-color .16s cubic-bezier(.22,1,.36,1)}.ink-highlight-saved:hover,.ink-highlight-active{background-color:#d4a35938;border-bottom-color:#d4a359bf}.ink-floor-actions{display:inline-flex;align-items:center;gap:2px}.ink-floor-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;opacity:.72;cursor:pointer;transition:opacity .15s cubic-bezier(.22,1,.36,1),background-color .15s cubic-bezier(.22,1,.36,1),color .15s cubic-bezier(.22,1,.36,1)}.ink-floor-btn:hover{opacity:1;background-color:#d4a35924;color:#d4a359}.ink-floor-btn.ink-floor-btn--active{opacity:1;background-color:#d4a35933;color:#d4a359}.ink-floor-btn svg{width:15px;height:15px;display:block;pointer-events:none}.ink-card-host,.ink-bar-host{display:block;margin:10px 0}@media(pointer:coarse),(max-width:768px){.ink-floor-btn{min-width:44px;min-height:44px}}@media(prefers-reduced-motion:reduce){.ink-token,.ink-highlight-saved,.ink-floor-btn{transition:none!important}}", Jo = "inkframe-host-styles", Ko = [
+const Sp = ':host,:host([data-theme="dark"]),[data-theme=dark]{--ink-color-scheme: dark;--ink-bg-base: #16171c;--ink-bg-elevated: #1e2028;--ink-bg-subtle: #252832;--ink-bg-hover: #2c303d;--ink-bg-active: #343949;--ink-bg-glass: rgba(24, 26, 34, .86);--ink-bg-scrim: rgba(11, 12, 16, .72);--ink-text-primary: #ece8e1;--ink-text-secondary: #9b9892;--ink-text-muted: #6e6c67;--ink-text-inverse: #171614;--ink-accent: #d4a359;--ink-accent-hover: #e0b26c;--ink-accent-active: #be8e46;--ink-accent-soft: rgba(212, 163, 89, .14);--ink-accent-soft-hover: rgba(212, 163, 89, .22);--ink-accent-border: rgba(212, 163, 89, .36);--ink-success: #79b48a;--ink-success-soft: rgba(121, 180, 138, .14);--ink-success-border: rgba(121, 180, 138, .34);--ink-warning: #d8a256;--ink-warning-soft: rgba(216, 162, 86, .14);--ink-warning-border: rgba(216, 162, 86, .34);--ink-danger: #d4726a;--ink-danger-hover: #e0837b;--ink-danger-active: #bf615a;--ink-danger-soft: rgba(212, 114, 106, .14);--ink-danger-border: rgba(212, 114, 106, .36);--ink-info: #7ea3c4;--ink-info-soft: rgba(126, 163, 196, .14);--ink-info-border: rgba(126, 163, 196, .34);--ink-border: rgba(255, 255, 255, .08);--ink-border-strong: rgba(255, 255, 255, .16);--ink-border-subtle: rgba(255, 255, 255, .045);--ink-focus-ring: 0 0 0 2px rgba(212, 163, 89, .38);--ink-shadow-sm: 0 2px 8px rgba(0, 0, 0, .24), 0 1px 2px rgba(0, 0, 0, .18);--ink-shadow-md: 0 10px 28px rgba(0, 0, 0, .36), 0 2px 6px rgba(0, 0, 0, .22);--ink-shadow-lg: 0 22px 58px rgba(0, 0, 0, .5), 0 4px 16px rgba(0, 0, 0, .28);--ink-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;--ink-font-serif: Georgia, "Songti SC", "Noto Serif SC", STSong, serif;--ink-font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;--ink-text-xs: 12px;--ink-text-sm: 13px;--ink-text-base: 14px;--ink-text-md: 15px;--ink-text-lg: 17px;--ink-text-xl: 20px;--ink-space-1: 4px;--ink-space-2: 8px;--ink-space-3: 12px;--ink-space-4: 16px;--ink-space-5: 20px;--ink-space-6: 24px;--ink-radius-xs: 4px;--ink-radius-sm: 7px;--ink-radius-md: 10px;--ink-radius-lg: 14px;--ink-radius-xl: 18px;--ink-radius-pill: 9999px;--ink-ease: cubic-bezier(.22, 1, .36, 1);--ink-duration-fast: .15s;--ink-duration-normal: .19s;--ink-duration-slow: .22s;--ink-touch-min: 44px;--ink-safe-bottom: env(safe-area-inset-bottom, 0px);--ink-z-dropdown: 100;--ink-z-modal: 25000;--ink-z-confirm: 26000;--ink-z-toast: 27000}:host([data-theme="light"]),[data-theme=light]{--ink-color-scheme: light;--ink-bg-base: #faf8f4;--ink-bg-elevated: #f2ede4;--ink-bg-subtle: #ebe4d8;--ink-bg-hover: #e3dacb;--ink-bg-active: #d9cebc;--ink-bg-glass: rgba(250, 248, 244, .88);--ink-bg-scrim: rgba(34, 29, 25, .42);--ink-text-primary: #2b2623;--ink-text-secondary: #686058;--ink-text-muted: #938a80;--ink-text-inverse: #faf8f4;--ink-accent: #9c6e2c;--ink-accent-hover: #875d22;--ink-accent-active: #724d1a;--ink-accent-soft: rgba(156, 110, 44, .11);--ink-accent-soft-hover: rgba(156, 110, 44, .18);--ink-accent-border: rgba(156, 110, 44, .34);--ink-success: #3e7a52;--ink-success-soft: rgba(62, 122, 82, .11);--ink-success-border: rgba(62, 122, 82, .28);--ink-warning: #a66c1f;--ink-warning-soft: rgba(166, 108, 31, .11);--ink-warning-border: rgba(166, 108, 31, .28);--ink-danger: #b54842;--ink-danger-hover: #9f3c37;--ink-danger-active: #8b332e;--ink-danger-soft: rgba(181, 72, 66, .1);--ink-danger-border: rgba(181, 72, 66, .28);--ink-info: #3d5a6c;--ink-info-soft: rgba(61, 90, 108, .11);--ink-info-border: rgba(61, 90, 108, .28);--ink-border: rgba(43, 38, 35, .1);--ink-border-strong: rgba(43, 38, 35, .19);--ink-border-subtle: rgba(43, 38, 35, .06);--ink-focus-ring: 0 0 0 2px rgba(156, 110, 44, .3);--ink-shadow-sm: 0 2px 8px rgba(43, 38, 35, .06), 0 1px 2px rgba(43, 38, 35, .04);--ink-shadow-md: 0 10px 28px rgba(43, 38, 35, .1), 0 2px 6px rgba(43, 38, 35, .06);--ink-shadow-lg: 0 24px 60px rgba(43, 38, 35, .16), 0 6px 16px rgba(43, 38, 35, .08)}:host{all:initial;display:block;color-scheme:var(--ink-color-scheme);font-family:var(--ink-font-sans);font-size:var(--ink-text-base);line-height:1.5;color:var(--ink-text-primary);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}*,*:before,*:after{box-sizing:border-box}button,input,textarea{font-family:inherit;font-size:inherit;color:inherit}@media(prefers-reduced-motion:reduce){:host,:host([data-theme="dark"]),:host([data-theme="light"]),[data-theme=dark],[data-theme=light]{--ink-duration-fast: .01ms;--ink-duration-normal: .01ms;--ink-duration-slow: .01ms}*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}', _p = '::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--ink-border-strong);border-radius:var(--ink-radius-pill)}::-webkit-scrollbar-thumb:hover{background:var(--ink-text-muted)}.ink-icon{display:inline-block;flex-shrink:0;vertical-align:middle;pointer-events:none}@keyframes ink-spin{to{transform:rotate(360deg)}}.ink-spinner{display:inline-block;width:14px;height:14px;border-radius:50%;border:1.75px solid currentColor;border-right-color:transparent;animation:ink-spin .68s linear infinite;flex-shrink:0}.ink-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid transparent;border-radius:var(--ink-radius-sm);font-weight:500;letter-spacing:.01em;line-height:1;white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;text-decoration:none;background:transparent;color:var(--ink-text-primary);transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-btn:active:not(:disabled){transform:translateY(.5px)}.ink-btn:disabled{opacity:.46;cursor:not-allowed}.ink-btn--sm{height:30px;padding:0 11px;font-size:var(--ink-text-xs);border-radius:var(--ink-radius-sm)}.ink-btn--md{height:36px;padding:0 15px;font-size:var(--ink-text-sm);border-radius:var(--ink-radius-sm)}.ink-btn--icon.ink-btn--sm{width:30px;padding:0}.ink-btn--icon.ink-btn--md{width:36px;padding:0}.ink-btn--primary{background:var(--ink-accent);color:var(--ink-text-inverse);border-color:transparent;box-shadow:0 1px 2px #00000029}.ink-btn--primary:hover:not(:disabled){background:var(--ink-accent-hover)}.ink-btn--primary:active:not(:disabled){background:var(--ink-accent-active)}.ink-btn--secondary{background:var(--ink-bg-subtle);color:var(--ink-text-primary);border-color:var(--ink-border)}.ink-btn--secondary:hover:not(:disabled){background:var(--ink-bg-hover);border-color:var(--ink-border-strong)}.ink-btn--secondary:active:not(:disabled){background:var(--ink-bg-active)}.ink-btn--ghost{background:transparent;color:var(--ink-text-secondary);border-color:transparent}.ink-btn--ghost:hover:not(:disabled){background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-btn--ghost:active:not(:disabled){background:var(--ink-bg-active)}.ink-btn--danger{background:var(--ink-danger-soft);color:var(--ink-danger);border-color:var(--ink-danger-border)}.ink-btn--danger:hover:not(:disabled){background:var(--ink-danger);color:#fff;border-color:var(--ink-danger)}.ink-btn--danger:active:not(:disabled){background:var(--ink-danger-active)}.ink-btn--capsule{border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);color:var(--ink-text-primary);border-color:var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-sm)}.ink-btn--capsule:hover:not(:disabled){background:var(--ink-bg-hover);border-color:var(--ink-accent-border)}.ink-btn--loading{cursor:progress}.ink-field{display:flex;flex-direction:column;gap:6px;width:100%}.ink-field-label{display:inline-flex;align-items:center;gap:6px;font-size:var(--ink-text-xs);font-weight:500;color:var(--ink-text-secondary);letter-spacing:.02em}.ink-field-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-height:16px}.ink-field-hint{font-size:var(--ink-text-xs);color:var(--ink-text-muted);line-height:1.45}.ink-field-error{font-size:var(--ink-text-xs);color:var(--ink-danger);line-height:1.45}.ink-field-count{margin-left:auto;flex-shrink:0;font-size:11px;font-family:var(--ink-font-mono);color:var(--ink-text-muted)}.ink-input-wrap{display:flex;align-items:center;gap:8px;width:100%;background:var(--ink-bg-subtle);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);padding:0 11px;transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-input-wrap--sm{min-height:32px}.ink-input-wrap--md{min-height:38px}.ink-input-wrap:hover:not(.ink-input-wrap--disabled){border-color:var(--ink-border-strong)}.ink-input-wrap:focus-within:not(.ink-input-wrap--disabled){border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-input-wrap--error,.ink-input-wrap--error:focus-within{border-color:var(--ink-danger-border);box-shadow:0 0 0 2px var(--ink-danger-soft)}.ink-input-wrap--disabled{opacity:.52;cursor:not-allowed}.ink-input{flex:1;min-width:0;width:100%;border:none;outline:none;background:transparent;color:var(--ink-text-primary);font-size:var(--ink-text-sm);line-height:1.45;padding:6px 0}.ink-input::placeholder{color:var(--ink-text-muted)}.ink-input:disabled{cursor:not-allowed}.ink-input-affix{display:inline-flex;align-items:center;color:var(--ink-text-muted);flex-shrink:0}.ink-input-toggle{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:-4px;padding:0;border:none;border-radius:var(--ink-radius-xs);background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-input-toggle:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-input-toggle:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-textarea-wrap{display:flex;width:100%;background:var(--ink-bg-subtle);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-textarea-wrap:hover:not(.ink-textarea-wrap--disabled){border-color:var(--ink-border-strong)}.ink-textarea-wrap:focus-within:not(.ink-textarea-wrap--disabled){border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-textarea-wrap--error,.ink-textarea-wrap--error:focus-within{border-color:var(--ink-danger-border);box-shadow:0 0 0 2px var(--ink-danger-soft)}.ink-textarea-wrap--disabled{opacity:.52;cursor:not-allowed}.ink-textarea{width:100%;min-width:0;border:none;outline:none;background:transparent;color:var(--ink-text-primary);font-size:var(--ink-text-sm);line-height:1.55;padding:9px 11px}.ink-textarea::placeholder{color:var(--ink-text-muted)}.ink-textarea--mono{font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);line-height:1.6}.ink-textarea--resize-none{resize:none}.ink-textarea--resize-vertical{resize:vertical}.ink-select{position:relative;width:100%}.ink-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;background:var(--ink-bg-subtle);color:var(--ink-text-primary);border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);padding:0 11px;cursor:pointer;transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-select-trigger--sm{min-height:32px;font-size:var(--ink-text-xs)}.ink-select-trigger--md{min-height:38px;font-size:var(--ink-text-sm)}.ink-select-trigger:hover:not(:disabled){border-color:var(--ink-border-strong);background:var(--ink-bg-hover)}.ink-select-trigger:focus-visible,.ink-select-trigger--open{outline:none;border-color:var(--ink-accent-border);background:var(--ink-bg-elevated);box-shadow:var(--ink-focus-ring)}.ink-select-trigger--error{border-color:var(--ink-danger-border)}.ink-select-trigger:disabled{opacity:.5;cursor:not-allowed}.ink-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-placeholder{color:var(--ink-text-muted)}.ink-select-chevron{color:var(--ink-text-muted);transition:transform var(--ink-duration-normal) var(--ink-ease)}.ink-select-trigger--open .ink-select-chevron{transform:rotate(180deg);color:var(--ink-accent)}.ink-select-menu{position:absolute;top:calc(100% + 5px);left:0;right:0;z-index:var(--ink-z-dropdown);max-height:272px;overflow-y:auto;padding:5px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-md);box-shadow:var(--ink-shadow-md)}.ink-select-group-label{padding:7px 9px 4px;font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-text-muted);-webkit-user-select:none;user-select:none}.ink-select-group-label:not(:first-child){margin-top:4px;padding-top:9px;border-top:1px solid var(--ink-border-subtle)}.ink-select-option{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:8px 9px;border:none;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-primary);text-align:left;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-select-option--active:not(.ink-select-option--disabled),.ink-select-option:hover:not(.ink-select-option--disabled){background:var(--ink-bg-hover)}.ink-select-option--selected{background:var(--ink-accent-soft)}.ink-select-option--selected:hover:not(.ink-select-option--disabled),.ink-select-option--selected.ink-select-option--active:not(.ink-select-option--disabled){background:var(--ink-accent-soft-hover)}.ink-select-option--disabled{opacity:.42;cursor:not-allowed}.ink-select-option-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.ink-select-option-label{font-size:var(--ink-text-sm);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-option--selected .ink-select-option-label{color:var(--ink-accent);font-weight:500}.ink-select-option-subtitle{font-size:var(--ink-text-xs);color:var(--ink-text-muted);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-select-option-check{color:var(--ink-accent);flex-shrink:0}.ink-select-empty{padding:14px 10px;text-align:center;font-size:var(--ink-text-xs);color:var(--ink-text-muted)}.ink-dropdown-enter-active,.ink-dropdown-leave-active{transition:opacity var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease);transform-origin:top center}.ink-dropdown-enter-from,.ink-dropdown-leave-to{opacity:0;transform:translateY(-4px) scale(.985)}.ink-switch{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;width:100%;cursor:pointer;-webkit-user-select:none;user-select:none}.ink-switch--disabled{opacity:.48;cursor:not-allowed}.ink-switch-text{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.ink-switch-label{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary);line-height:1.4}.ink-switch-desc{font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-switch-control{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:0;border:none;background:transparent;cursor:inherit;flex-shrink:0;margin-top:1px}.ink-switch-control:focus-visible .ink-switch-track{box-shadow:var(--ink-focus-ring)}.ink-switch-track{position:relative;display:inline-flex;align-items:center;width:40px;height:22px;padding:2px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border-strong);transition:background-color var(--ink-duration-normal) var(--ink-ease),border-color var(--ink-duration-normal) var(--ink-ease),box-shadow var(--ink-duration-fast) var(--ink-ease)}.ink-switch-track--checked{background:var(--ink-accent);border-color:var(--ink-accent)}.ink-switch-thumb{width:16px;height:16px;border-radius:50%;background:var(--ink-text-secondary);box-shadow:0 1px 3px #00000047;transform:translate(0);transition:transform var(--ink-duration-normal) var(--ink-ease),background-color var(--ink-duration-normal) var(--ink-ease)}.ink-switch-track--checked .ink-switch-thumb{transform:translate(18px);background:var(--ink-text-inverse)}.ink-modal-backdrop{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:var(--ink-z-modal);display:flex;align-items:center;justify-content:center;padding:24px;background:var(--ink-bg-scrim);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}.ink-modal{position:relative;display:flex;flex-direction:column;width:100%;max-height:min(86vh,820px);background:var(--ink-bg-base);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-xl);box-shadow:var(--ink-shadow-lg);overflow:hidden;outline:none}.ink-modal--sm{max-width:440px}.ink-modal--md{max-width:620px}.ink-modal--lg{max-width:860px}.ink-modal--xl{max-width:1040px}.ink-modal-handle{display:none}.ink-modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 24px 16px;border-bottom:1px solid var(--ink-border);flex-shrink:0}.ink-modal-heading{display:flex;flex-direction:column;gap:4px;min-width:0}.ink-modal-title{margin:0;font-size:var(--ink-text-lg);font-weight:600;letter-spacing:-.01em;color:var(--ink-text-primary);line-height:1.3}.ink-modal-subtitle{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-modal-close{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;margin:-4px -6px 0 0;border:none;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-secondary);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-modal-close:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-modal-close:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-modal-body{flex:1;min-height:0;overflow-y:auto;padding:20px 24px}.ink-modal-footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:14px 24px 18px;border-top:1px solid var(--ink-border);background:var(--ink-bg-elevated);flex-shrink:0}.ink-modal-enter-active,.ink-modal-leave-active{transition:opacity var(--ink-duration-normal) var(--ink-ease)}.ink-modal-enter-active .ink-modal,.ink-modal-leave-active .ink-modal,.ink-modal-enter-active .ink-confirm,.ink-modal-leave-active .ink-confirm{transition:transform var(--ink-duration-slow) var(--ink-ease),opacity var(--ink-duration-normal) var(--ink-ease)}.ink-modal-enter-from,.ink-modal-leave-to{opacity:0}.ink-modal-enter-from .ink-modal,.ink-modal-leave-to .ink-modal,.ink-modal-enter-from .ink-confirm,.ink-modal-leave-to .ink-confirm{opacity:0;transform:translateY(10px) scale(.985)}.ink-confirm-backdrop{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:var(--ink-z-confirm);display:flex;align-items:center;justify-content:center;padding:20px;background:var(--ink-bg-scrim);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}.ink-confirm{width:100%;max-width:400px;padding:22px 24px 20px;background:var(--ink-bg-elevated);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-lg);box-shadow:var(--ink-shadow-lg);outline:none}.ink-confirm-header{display:flex;align-items:center;gap:12px;margin-bottom:10px}.ink-confirm-badge{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:var(--ink-radius-md);background:var(--ink-accent-soft);color:var(--ink-accent);flex-shrink:0}.ink-confirm-badge--danger{background:var(--ink-danger-soft);color:var(--ink-danger)}.ink-confirm-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-confirm-message{margin:0 0 20px;font-size:var(--ink-text-sm);color:var(--ink-text-secondary);line-height:1.6;white-space:pre-wrap}.ink-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px}.ink-toast-region{position:fixed;z-index:var(--ink-z-toast);display:flex;flex-direction:column;gap:8px;pointer-events:none;max-width:min(380px,calc(100vw - 28px))}.ink-toast-region--top-right{top:18px;right:18px;align-items:flex-end}.ink-toast-region--bottom-center{bottom:calc(20px + var(--ink-safe-bottom));left:50%;transform:translate(-50%);align-items:center}.ink-toast{pointer-events:auto;display:flex;align-items:center;gap:10px;min-width:220px;max-width:100%;padding:10px 12px 10px 14px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);color:var(--ink-text-primary);border:1px solid var(--ink-border-strong);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:var(--ink-shadow-md)}.ink-toast--info{border-color:var(--ink-info-border)}.ink-toast--success{border-color:var(--ink-success-border)}.ink-toast--warning{border-color:var(--ink-warning-border)}.ink-toast--error{border-color:var(--ink-danger-border)}.ink-toast-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}.ink-toast--info .ink-toast-icon{color:var(--ink-info)}.ink-toast--success .ink-toast-icon{color:var(--ink-success)}.ink-toast--warning .ink-toast-icon{color:var(--ink-warning)}.ink-toast--error .ink-toast-icon{color:var(--ink-danger)}.ink-toast-message{flex:1;min-width:0;font-size:var(--ink-text-sm);line-height:1.4;word-break:break-word}.ink-toast-close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-toast-close:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-toast-enter-active,.ink-toast-leave-active{transition:opacity var(--ink-duration-normal) var(--ink-ease),transform var(--ink-duration-normal) var(--ink-ease)}.ink-toast-enter-from,.ink-toast-leave-to{opacity:0;transform:translateY(-6px) scale(.96)}.ink-tabs{position:relative;display:flex}.ink-tabs--horizontal{flex-direction:row;align-items:center;gap:4px;border-bottom:1px solid var(--ink-border);overflow-x:auto;scrollbar-width:none}.ink-tabs--horizontal::-webkit-scrollbar{display:none}.ink-tabs--vertical{flex-direction:column;align-items:stretch;gap:3px}.ink-tab{position:relative;display:inline-flex;align-items:center;gap:8px;border:none;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-sm);font-weight:500;white-space:nowrap;cursor:pointer;transition:color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--horizontal .ink-tab{padding:10px 14px;border-radius:var(--ink-radius-sm) var(--ink-radius-sm) 0 0}.ink-tabs--vertical .ink-tab{justify-content:flex-start;padding:9px 13px;border-radius:var(--ink-radius-sm);text-align:left}.ink-tab:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-tab--active{color:var(--ink-text-primary)}.ink-tabs--vertical .ink-tab--active{background:var(--ink-accent-soft);color:var(--ink-accent)}.ink-tab--disabled{opacity:.42;cursor:not-allowed}.ink-tab:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-tabs--horizontal .ink-tab:after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--ink-accent);transform:scaleX(0);opacity:0;transition:transform var(--ink-duration-normal) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--horizontal .ink-tab--active:after{transform:scaleX(1);opacity:1}.ink-tabs--vertical .ink-tab:before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2.5px;border-radius:0 2px 2px 0;background:var(--ink-accent);transform:scaleY(0);opacity:0;transition:transform var(--ink-duration-normal) var(--ink-ease),opacity var(--ink-duration-fast) var(--ink-ease)}.ink-tabs--vertical .ink-tab--active:before{transform:scaleY(1);opacity:1}.ink-tab-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.ink-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;padding:0 6px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);color:var(--ink-text-secondary);font-size:11px;font-family:var(--ink-font-mono);line-height:1}.ink-tab--active .ink-tab-badge{background:var(--ink-accent-soft);color:var(--ink-accent)}.ink-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:44px 24px;border:1px dashed var(--ink-border-strong);border-radius:var(--ink-radius-lg);background:var(--ink-bg-elevated)}.ink-empty--compact{padding:26px 18px}.ink-empty-medallion{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;margin-bottom:14px;border-radius:50%;background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent)}.ink-empty--compact .ink-empty-medallion{width:40px;height:40px;margin-bottom:10px}.ink-empty-title{margin:0 0 6px;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-empty-desc{margin:0;max-width:360px;font-size:var(--ink-text-sm);color:var(--ink-text-secondary);line-height:1.55}.ink-empty-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;margin-top:18px}@media(max-width:768px){.ink-modal-backdrop{align-items:flex-end;padding:0}.ink-modal{max-width:100%;width:100%;height:auto;max-height:90vh;max-height:90dvh;border-radius:var(--ink-radius-xl) var(--ink-radius-xl) 0 0;border-bottom:none}.ink-modal-handle{display:block;width:38px;height:4px;margin:10px auto 2px;border-radius:var(--ink-radius-pill);background:var(--ink-border-strong);flex-shrink:0}.ink-modal-header{padding:12px 18px 14px}.ink-modal-body{padding:16px 18px}.ink-modal-footer{padding:12px 18px calc(14px + var(--ink-safe-bottom))}.ink-modal-enter-from .ink-modal,.ink-modal-leave-to .ink-modal{opacity:1;transform:translateY(100%)}.ink-toast-region--top-right{top:calc(12px + env(safe-area-inset-top,0px));right:auto;bottom:auto;left:50%;transform:translate(-50%);align-items:center}.ink-btn--md,.ink-select-trigger--md,.ink-input-wrap--md,.ink-modal-close{min-height:var(--ink-touch-min)}.ink-btn--icon.ink-btn--md,.ink-modal-close{min-width:var(--ink-touch-min)}.ink-select-option{min-height:var(--ink-touch-min)}}@media(pointer:coarse){.ink-btn,.ink-select-trigger,.ink-select-option,.ink-modal-close,.ink-input-toggle,.ink-toast-close,.ink-tab{min-height:var(--ink-touch-min)}.ink-btn--icon,.ink-modal-close,.ink-input-toggle,.ink-toast-close{min-width:var(--ink-touch-min)}}', Cp = "@keyframes ink-shimmer{0%{background-position:-180% 0}to{background-position:180% 0}}@keyframes ink-card-flash{0%{box-shadow:0 0 #d4a3598c}50%{box-shadow:0 0 0 4px #d4a35947}to{box-shadow:0 0 #d4a35900}}@keyframes ink-cta-pulse{0%,to{box-shadow:0 1px 3px #0000002e,0 0 #d4a35947}50%{box-shadow:0 2px 10px #d4a35942,0 0 0 3px #d4a3591f}}.ink-ann-bar{position:relative;display:flex;flex-direction:column;gap:10px;padding:12px 14px calc(12px + var(--ink-safe-bottom));border-radius:var(--ink-radius-xl);background:var(--ink-bg-glass);border:1px solid var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);color:var(--ink-text-primary)}.ink-ann-bar-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.ink-ann-bar-status{display:inline-flex;align-items:center;gap:8px;min-width:0}.ink-ann-bar-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:var(--ink-radius-pill);background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent);font-size:var(--ink-text-xs);font-weight:600;letter-spacing:.01em}.ink-ann-bar-hint{font-size:var(--ink-text-xs);color:var(--ink-text-secondary)}.ink-ann-bar-anchor-tip{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:var(--ink-radius-pill);background:var(--ink-warning-soft);border:1px solid var(--ink-warning-border);color:var(--ink-warning);font-size:var(--ink-text-xs);line-height:1.35}.ink-ann-bar-anchor-clear{display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border:none;border-radius:var(--ink-radius-pill);background:transparent;color:inherit;font-size:11px;font-weight:500;cursor:pointer;text-decoration:underline;text-underline-offset:2px;transition:opacity var(--ink-duration-fast) var(--ink-ease)}.ink-ann-bar-anchor-clear:hover{opacity:.8}.ink-ann-bar-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow-y:auto;padding:2px 0}.ink-ann-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 9px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);font-size:var(--ink-text-xs);color:var(--ink-text-primary);transition:border-color var(--ink-duration-fast) var(--ink-ease),background-color var(--ink-duration-fast) var(--ink-ease)}.ink-ann-chip:hover{border-color:var(--ink-border-strong);background:var(--ink-bg-hover)}.ink-ann-chip-idx{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px;border-radius:50%;background:var(--ink-accent-soft);color:var(--ink-accent);font-size:10px;font-family:var(--ink-font-mono);font-weight:600;flex-shrink:0}.ink-ann-chip-text{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--ink-font-serif);color:var(--ink-text-primary)}.ink-ann-chip-remove{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-muted);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-ann-chip-remove:hover{background:var(--ink-danger-soft);color:var(--ink-danger)}.ink-ann-chip-remove:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-ann-bar-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.ink-ann-bar-secondary{display:inline-flex;align-items:center;gap:6px}.ink-ann-bar-cta{border-radius:var(--ink-radius-pill);padding-left:16px;padding-right:16px}.ink-ann-bar-cta--ready{animation:ink-cta-pulse 2.4s var(--ink-ease) infinite}.ink-ann-bar-cta--ready:hover:not(:disabled){transform:translateY(-1px)}.ink-card{position:relative;width:100%;max-width:680px;margin:0 auto;border-radius:12px;color:var(--ink-text-primary);transition:box-shadow var(--ink-duration-normal) var(--ink-ease)}.ink-card--flash{animation:ink-card-flash 1.1s var(--ink-ease) 1}.ink-card-orphan-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);background:var(--ink-warning-soft);border:1px solid var(--ink-warning-border);color:var(--ink-warning);font-size:11px;font-weight:500;white-space:nowrap;flex-shrink:0}.ink-card-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);color:var(--ink-text-secondary);font-size:11px;font-weight:500;white-space:nowrap;flex-shrink:0}.ink-card-badge--accent{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-card-quote{display:flex;align-items:baseline;gap:8px;min-width:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-card-quote-mark{width:2px;align-self:stretch;min-height:13px;border-radius:2px;background:var(--ink-accent);opacity:.72;flex-shrink:0}.ink-card-quote-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ink-card-error{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:11px 14px;margin-bottom:8px;border-radius:11px;background:var(--ink-danger-soft);border:1px solid var(--ink-danger-border);color:var(--ink-text-primary)}.ink-card-error-body{display:flex;align-items:flex-start;gap:9px;min-width:0;flex:1}.ink-card-error-icon{color:var(--ink-danger);margin-top:2px;flex-shrink:0}.ink-card-error-content{display:flex;flex-direction:column;gap:3px;min-width:0}.ink-card-error-title{font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-danger)}.ink-card-error-message{font-size:var(--ink-text-xs);color:var(--ink-text-primary);line-height:1.5;word-break:break-word}.ink-card-error-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}.ink-card-skeleton{position:relative;display:flex;flex-direction:column;justify-content:space-between;width:100%;max-height:460px;min-height:180px;padding:14px 16px;border-radius:12px;border:1px solid var(--ink-border);background:linear-gradient(110deg,var(--ink-bg-elevated) 24%,var(--ink-bg-subtle) 45%,var(--ink-bg-elevated) 66%);background-size:260% 100%;animation:ink-shimmer 2.1s linear infinite;overflow:hidden;box-shadow:var(--ink-shadow-sm)}.ink-card-skeleton-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.ink-card-skeleton-center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;margin:auto 0;padding:16px 0;text-align:center}.ink-card-skeleton-orb{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:50%;background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent)}.ink-card-skeleton-status{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary);letter-spacing:.01em}.ink-card-skeleton-meta{font-size:var(--ink-text-xs);font-family:var(--ink-font-mono);color:var(--ink-text-muted)}.ink-card-skeleton-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}.ink-card-draft{display:flex;flex-direction:column;gap:10px;padding:13px 15px;border-radius:12px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border);box-shadow:var(--ink-shadow-sm)}.ink-card-draft-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.ink-card-draft-meta{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-card-draft-summary{margin:0;font-size:var(--ink-text-xs);font-family:var(--ink-font-mono);color:var(--ink-text-secondary);line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}.ink-card-draft-summary--empty{font-family:var(--ink-font-sans);font-style:italic;color:var(--ink-text-muted)}.ink-card-draft-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.ink-card-gallery{position:relative;display:flex;justify-content:center;width:100%;border-radius:12px;overflow:hidden;background:var(--ink-bg-elevated);box-shadow:var(--ink-shadow-md)}.ink-card-gallery-figure{position:relative;margin:0;width:100%;display:flex;justify-content:center;align-items:center;background:var(--ink-bg-base)}.ink-card-gallery-img{display:block;width:100%;height:auto;max-height:74vh;object-fit:contain;border-radius:12px;cursor:pointer;user-select:none;-webkit-user-select:none}.ink-card-quote-overlay{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;z-index:2}.ink-card-quote-pill{display:inline-flex;align-items:center;gap:6px;max-width:min(82%,440px);padding:4px 10px;border-radius:var(--ink-radius-pill);background:#1011167a;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.1);color:#f2eee8e6;font-family:var(--ink-font-serif);font-size:11px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-card-counter-pill{position:absolute;right:10px;bottom:10px;z-index:2;padding:3px 9px;border-radius:var(--ink-radius-pill);background:#1011168a;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.12);color:#f2eee8eb;font-family:var(--ink-font-mono);font-size:11px;line-height:1.35;pointer-events:none;transition:opacity var(--ink-duration-fast) var(--ink-ease)}.ink-card-busy-pill{position:absolute;top:42px;left:50%;transform:translate(-50%);z-index:4;display:inline-flex;align-items:center;gap:8px;padding:6px 10px 6px 12px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);border:1px solid var(--ink-accent-border);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);color:var(--ink-text-primary);font-size:var(--ink-text-xs);white-space:nowrap}.ink-card-toolbar{position:absolute;left:50%;bottom:12px;transform:translate(-50%,6px);z-index:3;display:inline-flex;align-items:center;gap:2px;max-width:calc(100% - 20px);padding:4px 6px;border-radius:var(--ink-radius-pill);background:var(--ink-bg-glass);border:1px solid var(--ink-border-strong);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ink-shadow-md);opacity:0;pointer-events:none;transition:opacity var(--ink-duration-normal) var(--ink-ease),transform var(--ink-duration-normal) var(--ink-ease)}.ink-card-gallery:hover .ink-card-toolbar,.ink-card-gallery:focus-within .ink-card-toolbar,.ink-card-gallery--controls-visible .ink-card-toolbar{opacity:1;pointer-events:auto;transform:translate(-50%)}.ink-card-gallery:hover .ink-card-counter-pill,.ink-card-gallery--controls-visible .ink-card-counter-pill{opacity:.35}.ink-card-tool-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--ink-text-primary);cursor:pointer;flex-shrink:0;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-tool-btn:hover:not(:disabled){background:var(--ink-bg-hover);color:var(--ink-accent)}.ink-card-tool-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-card-tool-btn:disabled{opacity:.38;cursor:not-allowed}.ink-card-tool-sep{width:1px;height:16px;margin:0 3px;background:var(--ink-border-strong);flex-shrink:0}.ink-card-tool-count{padding:0 5px;font-family:var(--ink-font-mono);font-size:11px;color:var(--ink-text-secondary);white-space:nowrap;-webkit-user-select:none;user-select:none}.ink-card-hidden{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 13px;border-radius:10px;background:var(--ink-bg-elevated);border:1px dashed var(--ink-border-strong);flex-wrap:wrap}.ink-card-hidden-info{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.ink-card-hidden-meta{font-size:var(--ink-text-xs);color:var(--ink-text-muted);white-space:nowrap;flex-shrink:0}.ink-card-hidden-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-card-editor{margin-top:8px;padding:15px 16px;border-radius:12px;background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong);box-shadow:var(--ink-shadow-sm);display:flex;flex-direction:column;gap:14px}.ink-card-editor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ink-card-size-group{display:flex;flex-direction:column;gap:6px}.ink-card-size-pills{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);width:fit-content;max-width:100%;flex-wrap:wrap}.ink-card-size-pill{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 11px;border:none;border-radius:5px;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-size-pill:hover{color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-card-size-pill--active{background:var(--ink-accent);color:var(--ink-text-inverse)}.ink-card-size-pill--active:hover{background:var(--ink-accent-hover);color:var(--ink-text-inverse)}.ink-card-custom-dims{display:grid;grid-template-columns:repeat(2,minmax(0,140px));gap:10px;margin-top:4px}.ink-card-chars{display:flex;flex-direction:column;gap:8px}.ink-card-char-row{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-base);border:1px solid var(--ink-border)}.ink-card-char-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.ink-card-char-name{display:inline-flex;align-items:center;gap:5px;font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-accent)}.ink-card-char-note{font-size:11px;color:var(--ink-text-muted)}.ink-card-preview-box{border-radius:var(--ink-radius-sm);border:1px solid var(--ink-border);background:var(--ink-bg-base);overflow:hidden}.ink-card-preview-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 12px;border:none;background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;text-align:left;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-card-preview-toggle:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-card-preview-toggle-left{display:inline-flex;align-items:center;gap:7px}.ink-card-preview-chevron{transition:transform var(--ink-duration-normal) var(--ink-ease)}.ink-card-preview-chevron--open{transform:rotate(180deg)}.ink-card-preview-body{display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;border-top:1px solid var(--ink-border-subtle)}.ink-card-preview-section{display:flex;flex-direction:column;gap:4px}.ink-card-preview-label{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-text-muted)}.ink-card-preview-code{margin:0;padding:8px 10px;border-radius:var(--ink-radius-xs);background:var(--ink-bg-subtle);border:1px solid var(--ink-border-subtle);font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word}.ink-card-editor-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--ink-border-subtle)}.ink-card-editor-footer-group{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-lightbox-backdrop{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:calc(var(--ink-z-modal) + 40);display:flex;flex-direction:column;background:#0c0d12eb;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:#ece8e1;outline:none}.ink-lightbox-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid rgba(255,255,255,.08);background:#121319b8;flex-shrink:0}.ink-lightbox-title-wrap{display:flex;align-items:center;gap:10px;min-width:0;flex:1}.ink-lightbox-counter{padding:3px 9px;border-radius:var(--ink-radius-pill);background:#d4a35929;border:1px solid rgba(212,163,89,.36);color:#e0b26c;font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);flex-shrink:0}.ink-lightbox-quote{font-family:var(--ink-font-serif);font-size:var(--ink-text-sm);color:#ece8e1d6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ink-lightbox-top-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}.ink-lightbox-icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;min-width:36px;padding:0 11px;border:1px solid rgba(255,255,255,.14);border-radius:var(--ink-radius-pill);background:#ffffff0f;color:#ece8e1;font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-lightbox-icon-btn:hover:not(:disabled){background:#ffffff24;border-color:#d4a35973;color:#fff}.ink-lightbox-icon-btn--active{background:#d4a35938;border-color:#d4a35985;color:#e0b26c}.ink-lightbox-icon-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-lightbox-main{position:relative;flex:1;min-height:0;display:flex;overflow:hidden}.ink-lightbox-stage{position:relative;flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 56px calc(20px + var(--ink-safe-bottom));touch-action:pan-y}.ink-lightbox-img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px;box-shadow:0 24px 64px #0000009e;user-select:none;-webkit-user-select:none}.ink-lightbox-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.16);background:#16171cb8;color:#ece8e1;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),transform var(--ink-duration-fast) var(--ink-ease)}.ink-lightbox-nav:hover{background:#d4a3593d;border-color:#d4a3598f;color:#fff}.ink-lightbox-nav:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-lightbox-nav--prev{left:14px}.ink-lightbox-nav--next{right:14px}.ink-lightbox-drawer{width:380px;max-width:100%;height:100%;display:flex;flex-direction:column;background:var(--ink-bg-base);color:var(--ink-text-primary);border-left:1px solid var(--ink-border-strong);flex-shrink:0}.ink-lightbox-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--ink-border)}.ink-lightbox-drawer-title{margin:0;font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary)}.ink-lightbox-drawer-body{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}.ink-lightbox-meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ink-lightbox-meta-cell{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-elevated);border:1px solid var(--ink-border)}.ink-lightbox-meta-label{font-size:10.5px;color:var(--ink-text-muted);letter-spacing:.03em}.ink-lightbox-meta-value{font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);color:var(--ink-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-lightbox-drawer-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px calc(12px + var(--ink-safe-bottom));border-top:1px solid var(--ink-border);background:var(--ink-bg-elevated)}@media(max-width:768px){.ink-card-editor-grid{grid-template-columns:1fr}.ink-card-custom-dims{grid-template-columns:repeat(2,minmax(0,1fr))}.ink-lightbox-main{flex-direction:column}.ink-lightbox-stage{padding:14px 12px}.ink-lightbox-nav--prev{left:8px}.ink-lightbox-nav--next{right:8px}.ink-lightbox-drawer{width:100%;height:56vh;max-height:60dvh;border-left:none;border-top:1px solid var(--ink-border-strong);border-radius:var(--ink-radius-xl) var(--ink-radius-xl) 0 0}}@media(pointer:coarse),(max-width:768px){.ink-ann-chip-remove{min-width:var(--ink-touch-min);min-height:var(--ink-touch-min);margin:-10px -6px -10px -2px}.ink-ann-bar-anchor-clear{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}.ink-card-tool-btn{min-width:var(--ink-touch-min);min-height:var(--ink-touch-min)}.ink-card-size-pill{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}.ink-card-preview-toggle{min-height:var(--ink-touch-min)}.ink-lightbox-icon-btn{min-height:var(--ink-touch-min);min-width:var(--ink-touch-min)}}@media(prefers-reduced-motion:reduce){.ink-card-skeleton,.ink-card--flash,.ink-ann-bar-cta--ready{animation:none!important}}", Ip = ".ink-annotating{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}.ink-token{border-radius:3px;cursor:pointer;transition:background-color .15s cubic-bezier(.22,1,.36,1)}.ink-token:hover{background-color:#d4a35924}.ink-highlight-pending{background-color:#d4a35947;border-bottom:1.5px solid rgba(212,163,89,.72);border-radius:3px;padding:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.ink-highlight-saved{background-color:#9b989229;border-bottom:1px dashed rgba(155,152,146,.55);border-radius:3px;padding:0 1px;cursor:pointer;box-decoration-break:clone;-webkit-box-decoration-break:clone;transition:background-color .16s cubic-bezier(.22,1,.36,1),border-color .16s cubic-bezier(.22,1,.36,1)}.ink-highlight-saved:hover,.ink-highlight-active{background-color:#d4a35938;border-bottom-color:#d4a359bf}.ink-floor-actions{display:inline-flex;align-items:center;gap:2px}.ink-floor-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;opacity:.72;cursor:pointer;transition:opacity .15s cubic-bezier(.22,1,.36,1),background-color .15s cubic-bezier(.22,1,.36,1),color .15s cubic-bezier(.22,1,.36,1)}.ink-floor-btn:hover{opacity:1;background-color:#d4a35924;color:#d4a359}.ink-floor-btn.ink-floor-btn--active{opacity:1;background-color:#d4a35933;color:#d4a359}.ink-floor-btn svg{width:15px;height:15px;display:block;pointer-events:none}.ink-card-host,.ink-bar-host{display:block;margin:10px 0}@media(pointer:coarse),(max-width:768px){.ink-floor-btn{min-width:44px;min-height:44px}}@media(prefers-reduced-motion:reduce){.ink-token,.ink-highlight-saved,.ink-floor-btn{transition:none!important}}", Jo = "inkframe-host-styles", Ko = [
   { id: "tokens", css: Sp },
   { id: "components", css: `${_p}
 ${Cp}` }
@@ -6270,7 +6270,7 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
     const t = e, n = le(() => Xp[t.name] ?? []), i = le(
       () => typeof t.size == "number" ? `${t.size}px` : t.size
     );
-    return (a, o) => (C(), P("svg", {
+    return (a, o) => (C(), T("svg", {
       class: "ink-icon",
       viewBox: "0 0 24 24",
       fill: "none",
@@ -6284,16 +6284,16 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
       "aria-label": e.ariaLabel,
       "aria-hidden": e.ariaLabel ? void 0 : "true"
     }, [
-      (C(!0), P(me, null, Le(n.value, (r, s) => (C(), P(me, { key: s }, [
-        r.tag === "path" ? (C(), P("path", {
+      (C(!0), T(me, null, Le(n.value, (r, s) => (C(), T(me, { key: s }, [
+        r.tag === "path" ? (C(), T("path", {
           key: 0,
           d: r.d
-        }, null, 8, Kp)) : r.tag === "circle" ? (C(), P("circle", {
+        }, null, 8, Kp)) : r.tag === "circle" ? (C(), T("circle", {
           key: 1,
           cx: r.cx,
           cy: r.cy,
           r: r.r
-        }, null, 8, Wp)) : r.tag === "rect" ? (C(), P("rect", {
+        }, null, 8, Wp)) : r.tag === "rect" ? (C(), T("rect", {
           key: 2,
           x: r.x,
           y: r.y,
@@ -6301,19 +6301,19 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
           height: r.height,
           rx: r.rx,
           ry: r.ry
-        }, null, 8, Gp)) : r.tag === "line" ? (C(), P("line", {
+        }, null, 8, Gp)) : r.tag === "line" ? (C(), T("line", {
           key: 3,
           x1: r.x1,
           y1: r.y1,
           x2: r.x2,
           y2: r.y2
-        }, null, 8, qp)) : r.tag === "polyline" ? (C(), P("polyline", {
+        }, null, 8, qp)) : r.tag === "polyline" ? (C(), T("polyline", {
           key: 4,
           points: r.points
-        }, null, 8, Yp)) : r.tag === "polygon" ? (C(), P("polygon", {
+        }, null, 8, Yp)) : r.tag === "polygon" ? (C(), T("polygon", {
           key: 5,
           points: r.points
-        }, null, 8, Zp)) : J("", !0)
+        }, null, 8, Zp)) : B("", !0)
       ], 64))), 128))
     ], 8, Jp));
   }
@@ -6321,7 +6321,7 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
   key: 0,
   class: "ink-spinner",
   "aria-hidden": "true"
-}, ie = /* @__PURE__ */ Ve({
+}, ne = /* @__PURE__ */ Ve({
   __name: "InkButton",
   props: {
     variant: { default: "secondary" },
@@ -6343,7 +6343,7 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
       }
       i("click", o);
     }
-    return (o, r) => (C(), P("button", {
+    return (o, r) => (C(), T("button", {
       type: e.type,
       class: de(["ink-btn", [
         `ink-btn--${e.variant}`,
@@ -6359,8 +6359,8 @@ const Jp = ["width", "height", "stroke-width", "role", "aria-label", "aria-hidde
       title: e.title,
       onClick: a
     }, [
-      e.loading ? (C(), P("span", em)) : J("", !0),
-      !e.loading || !e.iconOnly ? kn(o.$slots, "default", {}, void 0, void 0, 1) : J("", !0)
+      e.loading ? (C(), T("span", em)) : B("", !0),
+      !e.loading || !e.iconOnly ? kn(o.$slots, "default", {}, void 0, void 0, 1) : B("", !0)
     ], 10, Qp));
   }
 }), tm = { class: "ink-field" }, nm = ["for"], im = ["id", "disabled", "aria-expanded", "aria-invalid", "aria-activedescendant"], am = {
@@ -6401,25 +6401,25 @@ const kt = /* @__PURE__ */ Ve({
   emits: ["update:modelValue", "change"],
   setup(e, { emit: t }) {
     const n = e, i = t, a = `ink-select-${pm++}`, o = le(() => n.id ?? `${a}-trigger`), r = `${a}-listbox`, s = /* @__PURE__ */ ke(null), c = /* @__PURE__ */ ke(null), u = /* @__PURE__ */ ke(null), d = /* @__PURE__ */ ke(!1), f = /* @__PURE__ */ ke(-1), m = le(() => {
-      const H = [], F = /* @__PURE__ */ new Map(), te = [];
-      for (const B of n.options) {
-        const I = B.group ?? null;
-        let A = F.get(I);
-        A || (A = [], F.set(I, A), te.push(I)), A.push(B);
+      const H = [], F = /* @__PURE__ */ new Map(), ee = [];
+      for (const oe of n.options) {
+        const I = oe.group ?? null;
+        let $ = F.get(I);
+        $ || ($ = [], F.set(I, $), ee.push(I)), $.push(oe);
       }
-      for (const B of te) {
-        const I = F.get(B);
+      for (const oe of ee) {
+        const I = F.get(oe);
         I && H.push(...I);
       }
       return H;
     }), _ = le(() => {
       const H = [];
       let F;
-      return m.value.forEach((te, B) => {
-        const I = te.group ?? null;
+      return m.value.forEach((ee, oe) => {
+        const I = ee.group ?? null;
         (I !== F || H.length === 0) && (F = I, H.push({ group: I, items: [] }));
-        const A = H[H.length - 1];
-        A == null || A.items.push({ option: te, flatIndex: B });
+        const $ = H[H.length - 1];
+        $ == null || $.items.push({ option: ee, flatIndex: oe });
       }), H;
     }), y = le(
       () => m.value.find((H) => H.value === n.modelValue) ?? null
@@ -6435,11 +6435,11 @@ const kt = /* @__PURE__ */ Ve({
     }
     function E(H, F) {
       var I;
-      const te = m.value.length;
-      if (te === 0) return -1;
-      let B = H;
-      for (let A = 0; A < te; A += 1)
-        if (B = (B + F + te) % te, !((I = m.value[B]) != null && I.disabled)) return B;
+      const ee = m.value.length;
+      if (ee === 0) return -1;
+      let oe = H;
+      for (let $ = 0; $ < ee; $ += 1)
+        if (oe = (oe + F + ee) % ee, !((I = m.value[oe]) != null && I.disabled)) return oe;
       return -1;
     }
     function L() {
@@ -6456,7 +6456,7 @@ const kt = /* @__PURE__ */ Ve({
       if (n.disabled) return;
       d.value = !0;
       const F = m.value.findIndex(
-        (te) => te.value === n.modelValue && !te.disabled
+        (ee) => ee.value === n.modelValue && !ee.disabled
       );
       F >= 0 ? f.value = F : H === -1 ? f.value = x() : f.value = b(), L();
     }
@@ -6464,13 +6464,13 @@ const kt = /* @__PURE__ */ Ve({
       var F;
       d.value && (d.value = !1, f.value = -1, H && ((F = c.value) == null || F.focus()));
     }
-    function $() {
+    function P() {
       d.value ? N() : V();
     }
     function R(H) {
       H.disabled || (i("update:modelValue", H.value), i("change", H.value), N(!0));
     }
-    function U(H) {
+    function j(H) {
       if (!n.disabled) {
         if (oa(H)) {
           H.stopPropagation();
@@ -6517,40 +6517,40 @@ const kt = /* @__PURE__ */ Ve({
     function M(H) {
       const F = s.value;
       if (!F) return;
-      const te = typeof H.composedPath == "function" ? H.composedPath() : [];
-      if (te.length > 0) {
-        if (te.includes(F)) return;
+      const ee = typeof H.composedPath == "function" ? H.composedPath() : [];
+      if (ee.length > 0) {
+        if (ee.includes(F)) return;
       } else if (H.target instanceof Node && F.contains(H.target))
         return;
       N(!1);
     }
-    function ne() {
+    function te() {
       D == null || D();
-      const H = s.value, F = H == null ? void 0 : H.getRootNode(), te = /* @__PURE__ */ new Set();
-      F && (F instanceof ShadowRoot || F instanceof Document) && te.add(F), typeof document < "u" && te.add(document);
-      for (const B of te)
-        B.addEventListener("pointerdown", M, !0), B.addEventListener("mousedown", M, !0);
+      const H = s.value, F = H == null ? void 0 : H.getRootNode(), ee = /* @__PURE__ */ new Set();
+      F && (F instanceof ShadowRoot || F instanceof Document) && ee.add(F), typeof document < "u" && ee.add(document);
+      for (const oe of ee)
+        oe.addEventListener("pointerdown", M, !0), oe.addEventListener("mousedown", M, !0);
       D = () => {
-        for (const B of te)
-          B.removeEventListener("pointerdown", M, !0), B.removeEventListener("mousedown", M, !0);
+        for (const oe of ee)
+          oe.removeEventListener("pointerdown", M, !0), oe.removeEventListener("mousedown", M, !0);
         D = null;
       };
     }
     return On(d, (H) => {
-      H ? ne() : D == null || D();
+      H ? te() : D == null || D();
     }), Si(() => {
       D == null || D();
-    }), (H, F) => (C(), P("div", tm, [
-      e.label ? (C(), P("label", {
+    }), (H, F) => (C(), T("div", tm, [
+      e.label ? (C(), T("label", {
         key: 0,
         for: o.value,
         class: "ink-field-label"
-      }, z(e.label), 9, nm)) : J("", !0),
+      }, z(e.label), 9, nm)) : B("", !0),
       l("div", {
         ref_key: "containerRef",
         ref: s,
         class: "ink-select",
-        onKeydown: U
+        onKeydown: j
       }, [
         l("button", {
           id: o.value,
@@ -6571,7 +6571,7 @@ const kt = /* @__PURE__ */ Ve({
           "aria-controls": r,
           "aria-invalid": e.error ? "true" : void 0,
           "aria-activedescendant": d.value && f.value >= 0 ? `${a}-opt-${f.value}` : void 0,
-          onClick: $
+          onClick: P
         }, [
           l("span", {
             class: de(["ink-select-value", { "ink-select-placeholder": !y.value }])
@@ -6584,7 +6584,7 @@ const kt = /* @__PURE__ */ Ve({
         ], 10, im),
         h(gr, { name: "ink-dropdown" }, {
           default: G(() => [
-            d.value ? (C(), P("div", {
+            d.value ? (C(), T("div", {
               key: 0,
               id: r,
               ref_key: "menuRef",
@@ -6592,11 +6592,11 @@ const kt = /* @__PURE__ */ Ve({
               role: "listbox",
               class: "ink-select-menu"
             }, [
-              m.value.length === 0 ? (C(), P("div", am, z(e.emptyText), 1)) : (C(!0), P(me, { key: 1 }, Le(_.value, (te, B) => (C(), P(me, {
-                key: te.group ?? `ungrouped-${B}`
+              m.value.length === 0 ? (C(), T("div", am, z(e.emptyText), 1)) : (C(!0), T(me, { key: 1 }, Le(_.value, (ee, oe) => (C(), T(me, {
+                key: ee.group ?? `ungrouped-${oe}`
               }, [
-                te.group ? (C(), P("div", om, z(te.group), 1)) : J("", !0),
-                (C(!0), P(me, null, Le(te.items, (I) => (C(), P("button", {
+                ee.group ? (C(), T("div", om, z(ee.group), 1)) : B("", !0),
+                (C(!0), T(me, null, Le(ee.items, (I) => (C(), T("button", {
                   id: `${a}-opt-${I.flatIndex}`,
                   key: String(I.option.value),
                   type: "button",
@@ -6610,29 +6610,29 @@ const kt = /* @__PURE__ */ Ve({
                   disabled: I.option.disabled,
                   "aria-selected": I.option.value === e.modelValue ? "true" : "false",
                   "aria-disabled": I.option.disabled ? "true" : void 0,
-                  onMouseenter: (A) => !I.option.disabled && (f.value = I.flatIndex),
-                  onClick: (A) => R(I.option)
+                  onMouseenter: ($) => !I.option.disabled && (f.value = I.flatIndex),
+                  onClick: ($) => R(I.option)
                 }, [
                   l("span", sm, [
                     l("span", lm, z(I.option.label), 1),
-                    I.option.subtitle ? (C(), P("span", dm, z(I.option.subtitle), 1)) : J("", !0)
+                    I.option.subtitle ? (C(), T("span", dm, z(I.option.subtitle), 1)) : B("", !0)
                   ]),
                   I.option.value === e.modelValue ? (C(), $e(q, {
                     key: 0,
                     name: "check",
                     size: 14,
                     class: "ink-select-option-check"
-                  })) : J("", !0)
+                  })) : B("", !0)
                 ], 42, rm))), 128))
               ], 64))), 128))
-            ], 512)) : J("", !0)
+            ], 512)) : B("", !0)
           ]),
           _: 1
         })
       ], 544),
-      e.error || e.hint ? (C(), P("div", cm, [
-        e.error ? (C(), P("span", um, z(e.error), 1)) : e.hint ? (C(), P("span", fm, z(e.hint), 1)) : J("", !0)
-      ])) : J("", !0)
+      e.error || e.hint ? (C(), T("div", cm, [
+        e.error ? (C(), T("span", um, z(e.error), 1)) : e.hint ? (C(), T("span", fm, z(e.hint), 1)) : B("", !0)
+      ])) : B("", !0)
     ]));
   }
 }), mm = {
@@ -6664,14 +6664,14 @@ const kt = /* @__PURE__ */ Ve({
     function o(r) {
       n.disabled || (r.key === " " || r.key === "Enter") && (r.preventDefault(), r.stopPropagation(), a());
     }
-    return (r, s) => (C(), P("div", {
+    return (r, s) => (C(), T("div", {
       class: de(["ink-switch", { "ink-switch--disabled": e.disabled }]),
       onClick: a
     }, [
-      e.label || e.description ? (C(), P("div", mm, [
-        e.label ? (C(), P("span", gm, z(e.label), 1)) : J("", !0),
-        e.description ? (C(), P("span", km, z(e.description), 1)) : J("", !0)
-      ])) : J("", !0),
+      e.label || e.description ? (C(), T("div", mm, [
+        e.label ? (C(), T("span", gm, z(e.label), 1)) : B("", !0),
+        e.description ? (C(), T("span", km, z(e.description), 1)) : B("", !0)
+      ])) : B("", !0),
       l("button", {
         id: e.id,
         type: "button",
@@ -6750,12 +6750,12 @@ const kt = /* @__PURE__ */ Ve({
     function _() {
       i.disabled || (r.value = !r.value);
     }
-    return (y, b) => (C(), P("div", vm, [
-      e.label ? (C(), P("label", {
+    return (y, b) => (C(), T("div", vm, [
+      e.label ? (C(), T("label", {
         key: 0,
         for: e.id,
         class: "ink-field-label"
-      }, z(e.label), 9, bm)) : J("", !0),
+      }, z(e.label), 9, bm)) : B("", !0),
       l("div", {
         class: de(["ink-input-wrap", [
           `ink-input-wrap--${e.size}`,
@@ -6765,9 +6765,9 @@ const kt = /* @__PURE__ */ Ve({
           }
         ]])
       }, [
-        y.$slots.prefix ? (C(), P("span", xm, [
+        y.$slots.prefix ? (C(), T("span", xm, [
           kn(y.$slots, "prefix")
-        ])) : J("", !0),
+        ])) : B("", !0),
         l("input", {
           id: e.id,
           class: "ink-input",
@@ -6789,7 +6789,7 @@ const kt = /* @__PURE__ */ Ve({
           onFocus: b[0] || (b[0] = (x) => a("focus", x)),
           onBlur: b[1] || (b[1] = (x) => a("blur", x))
         }, null, 40, ym),
-        e.type === "password" ? (C(), P("button", {
+        e.type === "password" ? (C(), T("button", {
           key: 1,
           type: "button",
           class: "ink-input-toggle",
@@ -6802,15 +6802,15 @@ const kt = /* @__PURE__ */ Ve({
             name: r.value ? "eye-off" : "eye",
             size: 15
           }, null, 8, ["name"])
-        ], 8, wm)) : J("", !0),
-        y.$slots.suffix ? (C(), P("span", Sm, [
+        ], 8, wm)) : B("", !0),
+        y.$slots.suffix ? (C(), T("span", Sm, [
           kn(y.$slots, "suffix")
-        ])) : J("", !0)
+        ])) : B("", !0)
       ], 2),
-      e.error || e.hint || u.value ? (C(), P("div", _m, [
-        e.error ? (C(), P("span", Cm, z(e.error), 1)) : e.hint ? (C(), P("span", Im, z(e.hint), 1)) : J("", !0),
-        u.value ? (C(), P("span", $m, z(u.value), 1)) : J("", !0)
-      ])) : J("", !0)
+      e.error || e.hint || u.value ? (C(), T("div", _m, [
+        e.error ? (C(), T("span", Cm, z(e.error), 1)) : e.hint ? (C(), T("span", Im, z(e.hint), 1)) : B("", !0),
+        u.value ? (C(), T("span", $m, z(u.value), 1)) : B("", !0)
+      ])) : B("", !0)
     ]));
   }
 }), Pm = { class: "ink-field" }, Tm = ["for"], Am = ["id", "value", "placeholder", "disabled", "readonly", "rows", "maxlength", "aria-invalid"], Em = {
@@ -6863,12 +6863,12 @@ const kt = /* @__PURE__ */ Ve({
     function u(d) {
       Yi(d);
     }
-    return (d, f) => (C(), P("div", Pm, [
-      e.label ? (C(), P("label", {
+    return (d, f) => (C(), T("div", Pm, [
+      e.label ? (C(), T("label", {
         key: 0,
         for: e.id,
         class: "ink-field-label"
-      }, z(e.label), 9, Tm)) : J("", !0),
+      }, z(e.label), 9, Tm)) : B("", !0),
       l("div", {
         class: de(["ink-textarea-wrap", {
           "ink-textarea-wrap--error": !!e.error,
@@ -6896,10 +6896,10 @@ const kt = /* @__PURE__ */ Ve({
           onBlur: f[1] || (f[1] = (m) => a("blur", m))
         }, null, 42, Am)
       ], 2),
-      e.error || e.hint || r.value ? (C(), P("div", Em, [
-        e.error ? (C(), P("span", Mm, z(e.error), 1)) : e.hint ? (C(), P("span", Nm, z(e.hint), 1)) : J("", !0),
-        r.value ? (C(), P("span", Om, z(r.value), 1)) : J("", !0)
-      ])) : J("", !0)
+      e.error || e.hint || r.value ? (C(), T("div", Em, [
+        e.error ? (C(), T("span", Mm, z(e.error), 1)) : e.hint ? (C(), T("span", Nm, z(e.hint), 1)) : B("", !0),
+        r.value ? (C(), T("span", Om, z(r.value), 1)) : B("", !0)
+      ])) : B("", !0)
     ]));
   }
 });
@@ -7011,7 +7011,7 @@ const Rm = ["aria-label"], Dm = {
       d == null || d();
     }), (m, _) => (C(), $e(gr, { name: "ink-modal" }, {
       default: G(() => [
-        e.open ? (C(), P("div", {
+        e.open ? (C(), T("div", {
           key: 0,
           class: "ink-modal-backdrop",
           onClick: c
@@ -7030,14 +7030,14 @@ const Rm = ["aria-label"], Dm = {
               class: "ink-modal-handle",
               "aria-hidden": "true"
             }, null, -1)),
-            m.$slots.header || e.title || e.showClose ? (C(), P("div", Dm, [
+            m.$slots.header || e.title || e.showClose ? (C(), T("div", Dm, [
               kn(m.$slots, "header", {}, () => [
                 l("div", Vm, [
-                  e.title ? (C(), P("h2", Um, z(e.title), 1)) : J("", !0),
-                  e.subtitle ? (C(), P("p", jm, z(e.subtitle), 1)) : J("", !0)
+                  e.title ? (C(), T("h2", Um, z(e.title), 1)) : B("", !0),
+                  e.subtitle ? (C(), T("p", jm, z(e.subtitle), 1)) : B("", !0)
                 ])
               ]),
-              e.showClose ? (C(), P("button", {
+              e.showClose ? (C(), T("button", {
                 key: 0,
                 type: "button",
                 class: "ink-modal-close",
@@ -7048,16 +7048,16 @@ const Rm = ["aria-label"], Dm = {
                   name: "close",
                   size: 17
                 })
-              ])) : J("", !0)
-            ])) : J("", !0),
+              ])) : B("", !0)
+            ])) : B("", !0),
             l("div", Hm, [
               kn(m.$slots, "default")
             ]),
-            m.$slots.footer ? (C(), P("div", Fm, [
+            m.$slots.footer ? (C(), T("div", Fm, [
               kn(m.$slots, "footer")
-            ])) : J("", !0)
+            ])) : B("", !0)
           ], 42, Rm)
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]),
       _: 3
     }));
@@ -7094,7 +7094,7 @@ const Rm = ["aria-label"], Dm = {
       a == null || a();
     }), (r, s) => (C(), $e(gr, { name: "ink-modal" }, {
       default: G(() => [
-        p(ft) ? (C(), P("div", {
+        p(ft) ? (C(), T("div", {
           key: 0,
           class: "ink-confirm-backdrop",
           onClick: n
@@ -7122,7 +7122,7 @@ const Rm = ["aria-label"], Dm = {
             ]),
             l("p", Gm, z(p(ft).message), 1),
             l("div", qm, [
-              h(ie, {
+              h(ne, {
                 variant: "ghost",
                 onClick: s[0] || (s[0] = (c) => p(fa)(!1))
               }, {
@@ -7131,7 +7131,7 @@ const Rm = ["aria-label"], Dm = {
                 ]),
                 _: 1
               }),
-              h(ie, {
+              h(ne, {
                 variant: p(ft).danger ? "danger" : "primary",
                 onClick: s[1] || (s[1] = (c) => p(fa)(!0))
               }, {
@@ -7142,7 +7142,7 @@ const Rm = ["aria-label"], Dm = {
               }, 8, ["variant"])
             ])
           ], 40, Jm)
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]),
       _: 1
     }));
@@ -7205,7 +7205,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
       warning: "alert",
       error: "x-circle"
     };
-    return (n, i) => (C(), P("div", {
+    return (n, i) => (C(), T("div", {
       class: de(["ink-toast-region", `ink-toast-region--${e.position}`]),
       role: "region",
       "aria-label": "通知提示",
@@ -7213,7 +7213,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
     }, [
       h(Qu, { name: "ink-toast" }, {
         default: G(() => [
-          (C(!0), P(me, null, Le(p(Sd), (a) => (C(), P("div", {
+          (C(!0), T(me, null, Le(p(Sd), (a) => (C(), T("div", {
             key: a.id,
             class: de(["ink-toast", `ink-toast--${a.type}`]),
             role: a.type === "error" ? "alert" : "status"
@@ -7296,12 +7296,12 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
         }
       }
     }
-    return (s, c) => (C(), P("div", {
+    return (s, c) => (C(), T("div", {
       role: "tablist",
       class: de(["ink-tabs", `ink-tabs--${e.orientation}`]),
       "aria-orientation": e.orientation
     }, [
-      (C(!0), P(me, null, Le(e.tabs, (u, d) => (C(), P("button", {
+      (C(!0), T(me, null, Le(e.tabs, (u, d) => (C(), T("button", {
         key: u.id,
         ref_for: !0,
         ref: (f) => {
@@ -7323,9 +7323,9 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
           key: 0,
           name: u.icon,
           size: 15
-        }, null, 8, ["name"])) : J("", !0),
+        }, null, 8, ["name"])) : B("", !0),
         l("span", lg, z(u.label), 1),
-        u.badge !== void 0 && u.badge !== null && u.badge !== "" ? (C(), P("span", dg, z(u.badge), 1)) : J("", !0)
+        u.badge !== void 0 && u.badge !== null && u.badge !== "" ? (C(), T("span", dg, z(u.badge), 1)) : B("", !0)
       ], 42, sg))), 128))
     ], 10, rg));
   }
@@ -7347,7 +7347,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
     compact: { type: Boolean, default: !1 }
   },
   setup(e) {
-    return (t, n) => (C(), P("div", {
+    return (t, n) => (C(), T("div", {
       class: de(["ink-empty", { "ink-empty--compact": e.compact }])
     }, [
       l("div", cg, [
@@ -7359,11 +7359,11 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
         ])
       ]),
       l("h3", ug, z(e.title), 1),
-      e.description ? (C(), P("p", fg, z(e.description), 1)) : J("", !0),
-      t.$slots.default || t.$slots.secondary ? (C(), P("div", pg, [
+      e.description ? (C(), T("p", fg, z(e.description), 1)) : B("", !0),
+      t.$slots.default || t.$slots.secondary ? (C(), T("div", pg, [
         kn(t.$slots, "default"),
         kn(t.$slots, "secondary")
-      ])) : J("", !0)
+      ])) : B("", !0)
     ], 2));
   }
 }), mg = ["data-ink-card-id"], gg = {
@@ -7495,13 +7495,13 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
     }), L = le(() => {
       const v = n.annotation.selectedCandidateId;
       return v ? n.annotation.candidates.find((w) => w.id === v) ?? null : null;
-    }), V = le(() => L.value ? n.annotation.candidates.findIndex((v) => v.id === L.value.id) : -1), N = le(() => n.annotation.candidates.length > 0), $ = le(
+    }), V = le(() => L.value ? n.annotation.candidates.findIndex((v) => v.id === L.value.id) : -1), N = le(() => n.annotation.candidates.length > 0), P = le(
       () => n.annotation.selectedCandidateId === null && N.value
     ), R = le(() => {
       var w;
       const v = (w = n.runtime) == null ? void 0 : w.phase;
       return v === "prompting" || v === "queued" || v === "generating" ? v : null;
-    }), U = le(() => R.value !== null), D = le(() => {
+    }), j = le(() => R.value !== null), D = le(() => {
       var v;
       return ((v = n.runtime) == null ? void 0 : v.phase) === "error";
     }), M = le(() => {
@@ -7512,7 +7512,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
         return w !== void 0 && w > 0 ? `排队第 ${w} 位` : "排队中…";
       }
       return R.value === "generating" ? "绘图中…" : "";
-    }), ne = le(
+    }), te = le(
       () => n.profiles.map((v) => {
         var w;
         return {
@@ -7530,35 +7530,35 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
       }))
     ), F = le(
       () => Ya(n.globalCharacters, n.chatCharacters)
-    ), te = le(() => !r.value || !s.value || !u.value ? null : nd(
+    ), ee = le(() => !r.value || !s.value || !u.value ? null : nd(
       n.annotation.draft,
       u.value,
       f.value,
       n.globalCharacters,
       n.chatCharacters
     ));
-    function B(v) {
+    function oe(v) {
       return oi(F.value, v.name, v.cardId);
     }
     function I(v) {
-      var Z, K;
-      const w = B(v);
-      return w != null && w.defaultDynamic ? !!((Z = w.defaultDynamic.tags) != null && Z.trim() || (K = w.defaultDynamic.natural) != null && K.trim()) : !1;
+      var Y, J;
+      const w = oe(v);
+      return w != null && w.defaultDynamic ? !!((Y = w.defaultDynamic.tags) != null && Y.trim() || (J = w.defaultDynamic.natural) != null && J.trim()) : !1;
     }
-    function A(v) {
+    function $(v) {
       const w = n.annotation.candidates;
       if (w.length <= 1 || V.value < 0) return;
-      const Z = (V.value + v + w.length) % w.length, K = w[Z];
-      K && i("select-candidate", K.id);
+      const Y = (V.value + v + w.length) % w.length, J = w[Y];
+      J && i("select-candidate", J.id);
     }
-    function j() {
+    function U() {
       const v = n.annotation.candidates[n.annotation.candidates.length - 1];
       v && i("select-candidate", v.id);
     }
-    function pe() {
+    function fe() {
       c.value = !1, i("select-candidate", null);
     }
-    function Y() {
+    function K() {
       var w;
       const v = (w = n.runtime) == null ? void 0 : w.failedPhase;
       if (v === "prompting") {
@@ -7590,13 +7590,13 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
       const w = document.createElement("a");
       w.href = v.path, w.download = v.path.split("/").pop() || `inkframe-${v.id}.png`, w.rel = "noopener", document.body.appendChild(w), w.click(), w.remove();
     }
-    function T(v) {
+    function A(v) {
       i("update-draft", { profileId: String(v) });
     }
-    function ee(v) {
+    function Q(v) {
       i("update-draft", { stylePresetId: String(v) });
     }
-    function ae(v) {
+    function ie(v) {
       if (v === "custom") {
         i("update-draft", {
           sizePreset: "custom",
@@ -7607,17 +7607,17 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
       }
       i("update-draft", { sizePreset: v });
     }
-    function fe(v) {
+    function pe(v) {
       const w = v.trim();
       if (!w) return;
-      const Z = Number(w);
-      return Number.isFinite(Z) && Z > 0 ? Math.round(Z) : void 0;
+      const Y = Number(w);
+      return Number.isFinite(Y) && Y > 0 ? Math.round(Y) : void 0;
     }
     function Ne(v) {
-      i("update-draft", { customWidth: fe(v) });
+      i("update-draft", { customWidth: pe(v) });
     }
     function Re(v) {
-      i("update-draft", { customHeight: fe(v) });
+      i("update-draft", { customHeight: pe(v) });
     }
     function Ke(v) {
       i("update-draft", { basePrompt: v });
@@ -7628,22 +7628,22 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
     function jn(v) {
       i("update-draft", { negativeOverride: v === "" ? void 0 : v });
     }
-    function S(v, w, Z) {
-      const K = n.annotation.draft.characters.map(
-        (X, W) => W === v ? {
-          ...X,
-          [w]: Z
-        } : { ...X }
+    function S(v, w, Y) {
+      const J = n.annotation.draft.characters.map(
+        (Z, W) => W === v ? {
+          ...Z,
+          [w]: Y
+        } : { ...Z }
       );
-      i("update-draft", { characters: K });
+      i("update-draft", { characters: J });
     }
     return (v, w) => {
-      var Z, K, X;
-      return C(), P("article", {
+      var Y, J, Z;
+      return C(), T("article", {
         class: de(["ink-card", { "ink-card--orphaned": e.isOrphaned }]),
         "data-ink-card-id": e.annotation.id
       }, [
-        D.value ? (C(), P("div", gg, [
+        D.value ? (C(), T("div", gg, [
           l("div", kg, [
             h(p(q), {
               name: "alert",
@@ -7652,15 +7652,15 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
             }),
             l("div", hg, [
               w[16] || (w[16] = l("span", { class: "ink-card-error-title" }, "生成遇到问题", -1)),
-              l("span", vg, z(((Z = e.runtime) == null ? void 0 : Z.errorMessage) || "任务执行失败，请检查连接或稍后重试。"), 1)
+              l("span", vg, z(((Y = e.runtime) == null ? void 0 : Y.errorMessage) || "任务执行失败，请检查连接或稍后重试。"), 1)
             ])
           ]),
           l("div", bg, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               "data-ink-action": "retry",
-              onClick: Y
+              onClick: K
             }, {
               default: G(() => [
                 h(p(q), {
@@ -7671,7 +7671,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "toggle-editor",
@@ -7683,8 +7683,8 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               _: 1
             })
           ])
-        ])) : J("", !0),
-        U.value && !L.value ? (C(), P("div", {
+        ])) : B("", !0),
+        j.value && !L.value ? (C(), T("div", {
           key: 1,
           class: "ink-card-skeleton",
           style: Ua(x.value),
@@ -7703,7 +7703,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 title: e.annotation.anchor.exact
               }, z(e.annotation.anchor.exact), 9, Sg)
             ]),
-            e.isOrphaned ? (C(), P("span", _g, "原文已变动（失锚）")) : J("", !0)
+            e.isOrphaned ? (C(), T("span", _g, "原文已变动（失锚）")) : B("", !0)
           ]),
           l("div", Cg, [
             l("span", Ig, [
@@ -7713,10 +7713,10 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               }, null, 8, ["name"])
             ]),
             l("span", $g, z(M.value), 1),
-            l("span", Pg, z(((K = u.value) == null ? void 0 : K.name) || e.annotation.draft.profileId) + " · " + z(b.value.width) + "×" + z(b.value.height), 1)
+            l("span", Pg, z(((J = u.value) == null ? void 0 : J.name) || e.annotation.draft.profileId) + " · " + z(b.value.width) + "×" + z(b.value.height), 1)
           ]),
           l("div", Tg, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               "data-ink-action": "cancel",
@@ -7732,7 +7732,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               _: 1
             })
           ])
-        ], 12, xg)) : L.value ? (C(), P("div", {
+        ], 12, xg)) : L.value ? (C(), T("div", {
           key: 2,
           class: de(["ink-card-gallery", { "ink-card-gallery--controls-visible": c.value }]),
           "data-ink-state": "ready"
@@ -7750,15 +7750,15 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 class: "ink-card-quote-pill",
                 title: e.annotation.anchor.exact
               }, z(e.annotation.anchor.exact), 9, Ng),
-              e.isOrphaned ? (C(), P("span", Og, "原文已变动（失锚）")) : J("", !0)
+              e.isOrphaned ? (C(), T("span", Og, "原文已变动（失锚）")) : B("", !0)
             ]),
-            U.value ? (C(), P("div", Lg, [
+            j.value ? (C(), T("div", Lg, [
               w[21] || (w[21] = l("span", {
                 class: "ink-spinner",
                 "aria-hidden": "true"
               }, null, -1)),
               l("span", null, z(M.value), 1),
-              h(p(ie), {
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "cancel",
@@ -7769,17 +7769,17 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 ])]),
                 _: 1
               })
-            ])) : J("", !0),
+            ])) : B("", !0),
             l("span", zg, z(V.value + 1) + "/" + z(e.annotation.candidates.length), 1),
             l("div", Rg, [
-              e.annotation.candidates.length > 1 ? (C(), P(me, { key: 0 }, [
+              e.annotation.candidates.length > 1 ? (C(), T(me, { key: 0 }, [
                 l("button", {
                   type: "button",
                   class: "ink-card-tool-btn",
                   "data-ink-action": "prev-candidate",
                   title: "上一张候选",
                   "aria-label": "上一张候选",
-                  onClick: w[4] || (w[4] = rt((W) => A(-1), ["stop"]))
+                  onClick: w[4] || (w[4] = rt((W) => $(-1), ["stop"]))
                 }, [
                   h(p(q), {
                     name: "chevron-left",
@@ -7793,7 +7793,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                   "data-ink-action": "next-candidate",
                   title: "下一张候选",
                   "aria-label": "下一张候选",
-                  onClick: w[5] || (w[5] = rt((W) => A(1), ["stop"]))
+                  onClick: w[5] || (w[5] = rt((W) => $(1), ["stop"]))
                 }, [
                   h(p(q), {
                     name: "chevron-right",
@@ -7804,14 +7804,14 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                   class: "ink-card-tool-sep",
                   "aria-hidden": "true"
                 }, null, -1))
-              ], 64)) : J("", !0),
+              ], 64)) : B("", !0),
               l("button", {
                 type: "button",
                 class: "ink-card-tool-btn",
                 "data-ink-action": "regenerate",
                 title: "再画一张",
                 "aria-label": "再画一张",
-                disabled: U.value,
+                disabled: j.value,
                 onClick: w[6] || (w[6] = rt((W) => i("generate"), ["stop"]))
               }, [
                 h(p(q), {
@@ -7838,7 +7838,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 "data-ink-action": "hide-image",
                 title: "隐藏图片（保留候选）",
                 "aria-label": "隐藏图片",
-                onClick: rt(pe, ["stop"])
+                onClick: rt(fe, ["stop"])
               }, [
                 h(p(q), {
                   name: "eye-off",
@@ -7873,7 +7873,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               ])
             ])
           ])
-        ], 2)) : $.value ? (C(), P("div", jg, [
+        ], 2)) : P.value ? (C(), T("div", jg, [
           l("div", Hg, [
             l("div", Fg, [
               w[23] || (w[23] = l("span", {
@@ -7886,14 +7886,14 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               }, z(e.annotation.anchor.exact), 9, Bg)
             ]),
             l("span", Jg, " 已隐藏 · " + z(e.annotation.candidates.length) + " 张候选 ", 1),
-            e.isOrphaned ? (C(), P("span", Kg, "原文已变动（失锚）")) : J("", !0)
+            e.isOrphaned ? (C(), T("span", Kg, "原文已变动（失锚）")) : B("", !0)
           ]),
           l("div", Wg, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               "data-ink-action": "show-image",
-              onClick: j
+              onClick: U
             }, {
               default: G(() => [
                 h(p(q), {
@@ -7904,7 +7904,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "toggle-editor",
@@ -7916,7 +7916,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               _: 1
             })
           ])
-        ])) : (C(), P("div", Gg, [
+        ])) : (C(), T("div", Gg, [
           l("div", qg, [
             l("div", Yg, [
               w[25] || (w[25] = l("span", {
@@ -7929,8 +7929,8 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               }, z(e.annotation.anchor.exact), 9, Zg)
             ]),
             l("div", Xg, [
-              e.isOrphaned ? (C(), P("span", Qg, "原文已变动（失锚）")) : J("", !0),
-              l("span", ek, z(((X = u.value) == null ? void 0 : X.name) || e.annotation.draft.profileId), 1),
+              e.isOrphaned ? (C(), T("span", Qg, "原文已变动（失锚）")) : B("", !0),
+              l("span", ek, z(((Z = u.value) == null ? void 0 : Z.name) || e.annotation.draft.profileId), 1),
               l("span", tk, z(E.value) + " " + z(b.value.width) + "×" + z(b.value.height), 1)
             ])
           ]),
@@ -7938,7 +7938,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
             class: de(["ink-card-draft-summary", { "ink-card-draft-summary--empty": !e.annotation.draft.basePrompt.trim() }])
           }, z(e.annotation.draft.basePrompt.trim() || "提示词草稿为空，可点击「展开微调」手写或重写提示词。"), 3),
           l("div", nk, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "toggle-editor",
@@ -7953,7 +7953,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "generate",
@@ -7970,27 +7970,27 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
             })
           ])
         ])),
-        r.value ? (C(), P("section", ik, [
+        r.value ? (C(), T("section", ik, [
           l("div", ak, [
             h(p(kt), {
               label: "模型方案",
               size: "sm",
               "model-value": e.annotation.draft.profileId,
-              options: ne.value,
-              "onUpdate:modelValue": T
+              options: te.value,
+              "onUpdate:modelValue": A
             }, null, 8, ["model-value", "options"]),
             h(p(kt), {
               label: "画风预设",
               size: "sm",
               "model-value": d.value,
               options: H.value,
-              "onUpdate:modelValue": ee
+              "onUpdate:modelValue": Q
             }, null, 8, ["model-value", "options"])
           ]),
           l("div", ok, [
             l("span", rk, " 固定画幅（" + z(b.value.width) + " × " + z(b.value.height) + "） ", 1),
             l("div", sk, [
-              (C(), P(me, null, Le(a, (W) => l("button", {
+              (C(), T(me, null, Le(a, (W) => l("button", {
                 key: W.value,
                 type: "button",
                 class: de(["ink-card-size-pill", {
@@ -7998,10 +7998,10 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 }]),
                 "data-ink-size": W.value,
                 "aria-pressed": e.annotation.draft.sizePreset === W.value ? "true" : "false",
-                onClick: (oe) => ae(W.value)
+                onClick: (ae) => ie(W.value)
               }, z(W.label), 11, lk)), 64))
             ]),
-            e.annotation.draft.sizePreset === "custom" ? (C(), P("div", dk, [
+            e.annotation.draft.sizePreset === "custom" ? (C(), T("div", dk, [
               h(p(we), {
                 type: "number",
                 size: "sm",
@@ -8022,7 +8022,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 "model-value": e.annotation.draft.customHeight ?? b.value.height,
                 "onUpdate:modelValue": Re
               }, null, 8, ["model-value"])
-            ])) : J("", !0)
+            ])) : B("", !0)
           ]),
           h(p(Ze), {
             label: "主提示词 (basePrompt)",
@@ -8039,7 +8039,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
             placeholder: "用于混合或 ComfyUI 工作流的自然语言补充描述...",
             "model-value": e.annotation.draft.nlPrompt ?? "",
             "onUpdate:modelValue": dt
-          }, null, 8, ["model-value"])) : J("", !0),
+          }, null, 8, ["model-value"])) : B("", !0),
           h(p(Ze), {
             label: "单张负面词微调 (negativeOverride)",
             rows: 2,
@@ -8050,10 +8050,10 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
             "model-value": e.annotation.draft.negativeOverride ?? "",
             "onUpdate:modelValue": jn
           }, null, 8, ["disabled", "hint", "model-value"]),
-          e.annotation.draft.characters.length > 0 ? (C(), P("div", ck, [
+          e.annotation.draft.characters.length > 0 ? (C(), T("div", ck, [
             w[27] || (w[27] = l("span", { class: "ink-field-label" }, "角色动态覆盖（静态核心外貌自动保底）", -1)),
-            (C(!0), P(me, null, Le(e.annotation.draft.characters, (W, oe) => (C(), P("div", {
-              key: `${W.cardId ?? W.name}-${oe}`,
+            (C(!0), T(me, null, Le(e.annotation.draft.characters, (W, ae) => (C(), T("div", {
+              key: `${W.cardId ?? W.name}-${ae}`,
               class: "ink-card-char-row"
             }, [
               l("div", uk, [
@@ -8070,17 +8070,17 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 size: "sm",
                 placeholder: "本次动态 / 服装 / 表情 / 姿态（非空时覆盖默认动态）",
                 "model-value": W.dynamicOverride ?? "",
-                "onUpdate:modelValue": (re) => S(oe, "dynamicOverride", re)
+                "onUpdate:modelValue": (re) => S(ae, "dynamicOverride", re)
               }, null, 8, ["model-value", "onUpdate:modelValue"]),
               y.value ? (C(), $e(p(we), {
                 key: 0,
                 size: "sm",
                 placeholder: "单角色负面词（可选）",
                 "model-value": W.negative ?? "",
-                "onUpdate:modelValue": (re) => S(oe, "negative", re)
-              }, null, 8, ["model-value", "onUpdate:modelValue"])) : J("", !0)
+                "onUpdate:modelValue": (re) => S(ae, "negative", re)
+              }, null, 8, ["model-value", "onUpdate:modelValue"])) : B("", !0)
             ]))), 128))
-          ])) : J("", !0),
+          ])) : B("", !0),
           l("div", mk, [
             l("button", {
               type: "button",
@@ -8102,35 +8102,35 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 class: de(["ink-card-preview-chevron", { "ink-card-preview-chevron--open": s.value }])
               }, null, 8, ["class"])
             ], 8, gk),
-            s.value && te.value ? (C(), P("div", hk, [
+            s.value && ee.value ? (C(), T("div", hk, [
               l("div", vk, [
                 w[29] || (w[29] = l("span", { class: "ink-card-preview-label" }, "Positive", -1)),
-                l("pre", bk, z(te.value.positive || "（空）"), 1)
+                l("pre", bk, z(ee.value.positive || "（空）"), 1)
               ]),
-              te.value.nl !== void 0 && te.value.nl !== "" ? (C(), P("div", xk, [
+              ee.value.nl !== void 0 && ee.value.nl !== "" ? (C(), T("div", xk, [
                 w[30] || (w[30] = l("span", { class: "ink-card-preview-label" }, "NL", -1)),
-                l("pre", yk, z(te.value.nl), 1)
-              ])) : J("", !0),
+                l("pre", yk, z(ee.value.nl), 1)
+              ])) : B("", !0),
               l("div", wk, [
                 w[31] || (w[31] = l("span", { class: "ink-card-preview-label" }, "Negative", -1)),
-                l("pre", Sk, z(te.value.negative || "（空）"), 1)
+                l("pre", Sk, z(ee.value.negative || "（空）"), 1)
               ]),
-              te.value.charCaptions && te.value.charCaptions.length > 0 ? (C(), P("div", _k, [
-                l("span", Ck, " 角色分栏 (charCaptions · " + z(te.value.charCaptions.length) + ") ", 1),
-                (C(!0), P(me, null, Le(te.value.charCaptions, (W, oe) => (C(), P("pre", {
-                  key: oe,
+              ee.value.charCaptions && ee.value.charCaptions.length > 0 ? (C(), T("div", _k, [
+                l("span", Ck, " 角色分栏 (charCaptions · " + z(ee.value.charCaptions.length) + ") ", 1),
+                (C(!0), T(me, null, Le(ee.value.charCaptions, (W, ae) => (C(), T("pre", {
+                  key: ae,
                   class: "ink-card-preview-code"
-                }, "#" + z(oe + 1) + " + " + z(W.positive || "（空）") + z(W.negative ? `
+                }, "#" + z(ae + 1) + " + " + z(W.positive || "（空）") + z(W.negative ? `
     - ${W.negative}` : ""), 1))), 128))
-              ])) : J("", !0)
-            ])) : J("", !0)
+              ])) : B("", !0)
+            ])) : B("", !0)
           ]),
           l("div", Ik, [
             l("div", $k, [
-              h(p(ie), {
+              h(p(ne), {
                 variant: "secondary",
                 size: "sm",
-                disabled: U.value,
+                disabled: j.value,
                 "data-ink-action": "rerun-prompt",
                 onClick: w[13] || (w[13] = (W) => i("rerun-prompt"))
               }, {
@@ -8143,7 +8143,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 ]),
                 _: 1
               }, 8, ["disabled"]),
-              h(p(ie), {
+              h(p(ne), {
                 variant: "danger",
                 size: "sm",
                 "data-ink-action": "delete",
@@ -8160,7 +8160,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               })
             ]),
             l("div", Pk, [
-              h(p(ie), {
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 onClick: w[14] || (w[14] = (W) => r.value = !1)
@@ -8170,10 +8170,10 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
                 ])]),
                 _: 1
               }),
-              h(p(ie), {
+              h(p(ne), {
                 variant: "primary",
                 size: "sm",
-                disabled: U.value,
+                disabled: j.value,
                 "data-ink-action": "editor-generate",
                 onClick: w[15] || (w[15] = (W) => i("generate"))
               }, {
@@ -8188,7 +8188,7 @@ const tg = ["role"], ng = { class: "ink-toast-icon" }, ig = { class: "ink-toast-
               }, 8, ["disabled"])
             ])
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ], 10, mg);
     };
   }
@@ -8295,10 +8295,8 @@ function Is(e) {
 }
 function $s(e, t) {
   const n = e.querySelectorAll("[data-inkframe-card-id]");
-  for (const i of n) {
-    const a = i.getAttribute("data-inkframe-card-id");
-    (!a || !t.has(a)) && i.remove();
-  }
+  for (const i of n)
+    t.has(i) || i.remove();
 }
 function Lk(e) {
   const t = /* @__PURE__ */ new Map();
@@ -8360,20 +8358,20 @@ function Lk(e) {
             stylePresets: O.stylePresets,
             globalCharacters: O.globalCharacters,
             chatCharacters: Ee.characters,
-            onGenerate: ($) => {
+            onGenerate: (P) => {
               e.onGenerateImage(
                 E.messageId,
                 E.swipeId,
                 E.annotation.id,
-                $
+                P
               );
             },
-            onRerunPrompt: ($) => {
+            onRerunPrompt: (P) => {
               e.onRerunPrompt(
                 E.messageId,
                 E.swipeId,
                 E.annotation.id,
-                $
+                P
               );
             },
             onCancel: () => {
@@ -8383,12 +8381,12 @@ function Lk(e) {
                 E.annotation.id
               );
             },
-            onUpdateDraft: ($) => {
+            onUpdateDraft: (P) => {
               e.onUpdateDraft(
                 E.messageId,
                 E.swipeId,
                 E.annotation.id,
-                $
+                P
               );
             },
             onDelete: () => {
@@ -8403,23 +8401,23 @@ function Lk(e) {
                 E.annotation.id
               );
             },
-            onSelectCandidate: ($) => {
+            onSelectCandidate: (P) => {
               e.onSelectCandidate(
                 E.messageId,
                 E.swipeId,
                 E.annotation.id,
-                $
+                P
               );
             },
-            onOpenLightbox: ($) => {
+            onOpenLightbox: (P) => {
               var M;
               const R = {
                 chatId: E.chatId,
                 messageId: E.messageId,
                 swipeId: E.swipeId,
                 annotationId: E.annotation.id
-              }, U = be.open, D = be.annotation;
-              e.onOpenLightbox(E.annotation, $, R), be.open && be.target === null && (!U || be.annotation !== D) && ((M = be.annotation) == null ? void 0 : M.id) === R.annotationId && (be.target = R);
+              }, j = be.open, D = be.annotation;
+              e.onOpenLightbox(E.annotation, P, R), be.open && be.target === null && (!j || be.annotation !== D) && ((M = be.annotation) == null ? void 0 : M.id) === R.annotationId && (be.target = R);
             }
           });
         };
@@ -8436,9 +8434,9 @@ function Lk(e) {
   function c(d, f, m, _) {
     const y = d.ownerDocument ?? document;
     Cr(y), Bp(d, m, {
-      onAnnotate: (B, I) => e.onEnterAnnotation(B, I),
-      onAutoSelect: (B) => {
-        e.onAutoSelectMessage(B);
+      onAnnotate: (I, $) => e.onEnterAnnotation(I, $),
+      onAutoSelect: (I) => {
+        e.onAutoSelectMessage(I);
       }
     }), n !== null && n !== f && r(), n = f;
     const b = Qt(_), x = en(_, b), E = d.querySelector(".mes_text") ?? d, L = t.get(m);
@@ -8454,70 +8452,73 @@ function Lk(e) {
       mesEl: d,
       cards: /* @__PURE__ */ new Map()
     }, t.set(m, V));
-    const N = new Set(x.annotations.map((B) => B.id));
-    for (const [B, I] of [...V.cards.entries()])
-      N.has(B) || (i(I), V.cards.delete(B), Jn({
+    const N = new Set(x.annotations.map((I) => I.id));
+    for (const [I, $] of [...V.cards.entries()])
+      N.has(I) || (i($), V.cards.delete(I), Jn({
         chatId: V.chatId,
         messageId: V.messageId,
         swipeId: V.swipeId,
-        annotationId: B
+        annotationId: I
       }));
     be.open && be.target && be.target.chatId === f && be.target.messageId === m && be.target.swipeId === b && !N.has(be.target.annotationId) && Jn(be.target);
-    const $ = Nk(E), R = Ql(E).text, U = _.mes ?? "", D = /* @__PURE__ */ new Map(), M = [], ne = [];
-    for (const B of x.annotations) {
-      let I = ai(R, B.anchor);
-      if (I.status === "orphaned" && U !== R && (I = ai(U, B.anchor)), I.status === "orphaned")
-        ne.push(B);
-      else if ($.length > 0) {
-        const A = Math.max(0, Math.min(I.paragraphIndex, $.length - 1));
-        let j = D.get(A);
-        j || (j = [], D.set(A, j)), j.push({ annotation: B, start: I.start });
+    const P = Nk(E), R = Ql(E).text, j = _.mes ?? "", D = /* @__PURE__ */ new Map(), M = [], te = [];
+    for (const I of x.annotations) {
+      let $ = ai(R, I.anchor);
+      if ($.status === "orphaned" && j !== R && ($ = ai(j, I.anchor)), $.status === "orphaned")
+        te.push(I);
+      else if (P.length > 0) {
+        const U = Math.max(0, Math.min($.paragraphIndex, P.length - 1));
+        let fe = D.get(U);
+        fe || (fe = [], D.set(U, fe)), fe.push({ annotation: I, start: $.start });
       } else
-        M.push({ annotation: B, start: I.start });
+        M.push({ annotation: I, start: $.start });
     }
-    const H = (B, I) => B.start - I.start || B.annotation.createdAt - I.annotation.createdAt;
-    for (const B of D.values())
-      B.sort(H);
+    const H = (I, $) => I.start - $.start || I.annotation.createdAt - $.annotation.createdAt;
+    for (const I of D.values())
+      I.sort(H);
     M.sort(H);
-    const F = (B, I) => {
-      const A = {
+    const F = (I, $) => {
+      const U = {
         chatId: f,
         messageId: m,
         swipeId: b,
-        annotationId: B.id
+        annotationId: I.id
       };
-      Ek(A, Io(B));
-      const j = V.cards.get(B.id);
-      if (j)
-        return j.state.annotation = Io(B), j.state.isOrphaned = I, j;
-      const pe = s(y, f, m, b, B, I);
-      return V.cards.set(B.id, pe), pe;
+      Ek(U, Io(I));
+      const fe = V.cards.get(I.id);
+      if (fe)
+        return fe.state.annotation = Io(I), fe.state.isOrphaned = $, fe;
+      const K = s(y, f, m, b, I, $);
+      return V.cards.set(I.id, K), K;
     };
-    for (let B = 0; B < $.length; B += 1) {
-      const I = D.get(B);
-      if (!I || I.length === 0) continue;
-      let A = $[B];
-      for (const j of I) {
-        const pe = F(j.annotation, !1);
-        Cs(E, A, pe.hostHandle.host), A = pe.hostHandle.host;
+    for (let I = 0; I < P.length; I += 1) {
+      const $ = D.get(I);
+      if (!$ || $.length === 0) continue;
+      let U = P[I];
+      for (const fe of $) {
+        const K = F(fe.annotation, !1);
+        Cs(E, U, K.hostHandle.host), U = K.hostHandle.host;
       }
     }
-    let te = Id(E);
-    if (ne.length > 0 ? te ? E.lastElementChild !== te && E.appendChild(te) : (te = y.createElement("div"), te.className = "ink-orphaned-zone", te.setAttribute("data-inkframe-ignore", "true"), E.appendChild(te)) : te && (te.remove(), te = null), M.length > 0) {
-      let B = te;
-      for (let I = M.length - 1; I >= 0; I -= 1) {
-        const A = F(M[I].annotation, !1);
-        Ok(E, B, A.hostHandle.host), B = A.hostHandle.host;
+    let ee = Id(E);
+    if (te.length > 0 ? ee ? E.lastElementChild !== ee && E.appendChild(ee) : (ee = y.createElement("div"), ee.className = "ink-orphaned-zone", ee.setAttribute("data-inkframe-ignore", "true"), E.appendChild(ee)) : ee && (ee.remove(), ee = null), M.length > 0) {
+      let I = ee;
+      for (let $ = M.length - 1; $ >= 0; $ -= 1) {
+        const U = F(M[$].annotation, !1);
+        Ok(E, I, U.hostHandle.host), I = U.hostHandle.host;
       }
     }
-    if (te && ne.length > 0) {
-      let B = null;
-      for (const I of ne) {
-        const A = F(I, !0);
-        B === null ? (A.hostHandle.host.parentNode !== te || te.firstChild !== A.hostHandle.host) && te.insertBefore(A.hostHandle.host, te.firstChild) : Cs(te, B, A.hostHandle.host), B = A.hostHandle.host;
+    if (ee && te.length > 0) {
+      let I = null;
+      for (const $ of te) {
+        const U = F($, !0);
+        I === null ? (U.hostHandle.host.parentNode !== ee || ee.firstChild !== U.hostHandle.host) && ee.insertBefore(U.hostHandle.host, ee.firstChild) : Cs(ee, I, U.hostHandle.host), I = U.hostHandle.host;
       }
     }
-    $s(E, N);
+    const oe = new Set(
+      Array.from(V.cards.values(), (I) => I.hostHandle.host)
+    );
+    $s(E, oe);
   }
   function u(d) {
     for (const f of t.values()) {
@@ -8688,9 +8689,9 @@ async function Uk(e) {
       x = await (await Xt(Ti(t, "/queue"), { headers: o })).json();
     } catch {
     }
-    const E = ($) => {
-      if (!Array.isArray($)) return;
-      const R = $.find((U) => Array.isArray(U) && typeof U[1] == "string" && (u ? U[1] === u : it(U[3]) && U[3].client_id === s));
+    const E = (P) => {
+      if (!Array.isArray(P)) return;
+      const R = P.find((j) => Array.isArray(j) && typeof j[1] == "string" && (u ? j[1] === u : it(j[3]) && j[3].client_id === s));
       return Array.isArray(R) ? R[1] : void 0;
     }, L = it(x) ? E(x.queue_running) : void 0, V = it(x) ? E(x.queue_pending) : void 0, N = L ?? V ?? u;
     N && await Xt(Ti(t, L ? "/interrupt" : "/queue"), {
@@ -8715,12 +8716,12 @@ async function Uk(e) {
         i.signal.throwIfAborted();
         const N = await (await Xt(Ti(t, `/history/${encodeURIComponent(u)}`), { headers: o, signal: i.signal })).json();
         it(N) || Ot("ComfyUI history 格式无效");
-        const $ = N[u];
-        if (it($)) {
-          it($.status) && $.status.status_str === "error" && Ot(`ComfyUI 执行失败：${JSON.stringify($.status)}`), it($.outputs) || Ot("ComfyUI 输出缺失");
-          const U = Object.values($.outputs).flatMap((ne) => it(ne) && Array.isArray(ne.images) ? ne.images : [])[0];
-          (!it(U) || typeof U.filename != "string") && Ot("ComfyUI 未返回有效图片文件");
-          const D = new URLSearchParams({ filename: U.filename, subfolder: typeof U.subfolder == "string" ? U.subfolder : "", type: typeof U.type == "string" ? U.type : "output" }), M = await Xt(Ti(t, `/view?${D}`), { headers: o, signal: i.signal });
+        const P = N[u];
+        if (it(P)) {
+          it(P.status) && P.status.status_str === "error" && Ot(`ComfyUI 执行失败：${JSON.stringify(P.status)}`), it(P.outputs) || Ot("ComfyUI 输出缺失");
+          const j = Object.values(P.outputs).flatMap((te) => it(te) && Array.isArray(te.images) ? te.images : [])[0];
+          (!it(j) || typeof j.filename != "string") && Ot("ComfyUI 未返回有效图片文件");
+          const D = new URLSearchParams({ filename: j.filename, subfolder: typeof j.subfolder == "string" ? j.subfolder : "", type: typeof j.type == "string" ? j.type : "output" }), M = await Xt(Ti(t, `/view?${D}`), { headers: o, signal: i.signal });
           E = await Tn(await M.arrayBuffer(), { signal: i.signal });
           break;
         }
@@ -9223,15 +9224,15 @@ async function Dd(e, t = {}) {
     }
     for (const V of x) {
       const N = V.quote;
-      let $ = n.text.indexOf(N);
-      for (; $ >= 0 && E.some((U) => $ < U.end && $ + N.length > U.start); ) $ = n.text.indexOf(N, $ + 1);
-      if ($ < 0) continue;
-      const R = Od(crypto.randomUUID(), Yl(n.text, $, $ + N.length), i, b);
-      Ld(R, V), d.push(R), E.push({ start: $, end: $ + N.length });
+      let P = n.text.indexOf(N);
+      for (; P >= 0 && E.some((j) => P < j.end && P + N.length > j.start); ) P = n.text.indexOf(N, P + 1);
+      if (P < 0) continue;
+      const R = Od(crypto.randomUUID(), Yl(n.text, P, P + N.length), i, b);
+      Ld(R, V), d.push(R), E.push({ start: P, end: P + N.length });
     }
     for (const V of d) {
-      const N = Xi(n, V.id), $ = Pa(N, "prompting");
-      $ && f.push({ target: N, runToken: $.runToken });
+      const N = Xi(n, V.id), P = Pa(N, "prompting");
+      P && f.push({ target: N, runToken: P.runToken });
     }
     if (await Un(n, () => {
       for (const V of d) ud(n.message, V, n.swipeId);
@@ -9277,11 +9278,11 @@ async function $r(e, t, n, i = {}) {
   let m, _, y = "generating";
   const b = async (N) => {
     if (!u()) throw new DOMException("任务已失效", "AbortError");
-    const $ = tn(a, n), R = $.selectedCandidateId;
+    const P = tn(a, n), R = P.selectedCandidateId;
     await Un(a, () => {
-      Wf($, N), y = "saving", pn(r, c.runToken, { pendingCandidate: N });
+      Wf(P, N), y = "saving", pn(r, c.runToken, { pendingCandidate: N });
     }, () => {
-      $.candidates = $.candidates.filter((U) => U.id !== N.id), $.selectedCandidateId === N.id && ($.selectedCandidateId = R);
+      P.candidates = P.candidates.filter((j) => j.id !== N.id), P.selectedCandidateId === N.id && (P.selectedCandidateId = R);
     }), pn(r, c.runToken, { pendingCandidate: void 0 });
   };
   Rt(e);
@@ -9291,13 +9292,13 @@ async function $r(e, t, n, i = {}) {
       await b(c.pendingCandidate), Ct(r, c.runToken);
       return;
     }
-    const N = JSON.parse(JSON.stringify(o.draft)), $ = JSON.parse(JSON.stringify(ro(N.profileId))), R = O.imageConnections.find((I) => I.id === $.connectionId && I.type === $.backendType);
+    const N = JSON.parse(JSON.stringify(o.draft)), P = JSON.parse(JSON.stringify(ro(N.profileId))), R = O.imageConnections.find((I) => I.id === P.connectionId && I.type === P.backendType);
     if (!R) throw new Error("生图连接不存在或后端类型不匹配");
-    const U = O.stylePresets.find((I) => I.id === (N.stylePresetId ?? $.defaultStylePresetId));
-    if (!U) throw new Error("画风预设不存在");
-    const D = nd(N, $, U, O.globalCharacters, Ee.characters), M = td(N.sizePreset, N.customWidth, N.customHeight), ne = ((E = $.naiParams) == null ? void 0 : E.seed) ?? Dk(), H = $.backendType === "nai" ? ((L = $.naiParams) == null ? void 0 : L.model) ?? "" : ((V = $.comfyParams) == null ? void 0 : V.workflowJson) ?? "";
+    const j = O.stylePresets.find((I) => I.id === (N.stylePresetId ?? P.defaultStylePresetId));
+    if (!j) throw new Error("画风预设不存在");
+    const D = nd(N, P, j, O.globalCharacters, Ee.characters), M = td(N.sizePreset, N.customWidth, N.customHeight), te = ((E = P.naiParams) == null ? void 0 : E.seed) ?? Dk(), H = P.backendType === "nai" ? ((L = P.naiParams) == null ? void 0 : L.model) ?? "" : ((V = P.comfyParams) == null ? void 0 : V.workflowJson) ?? "";
     if (_ = {
-      backendType: $.backendType,
+      backendType: P.backendType,
       endpoint: R.endpoint,
       channel: R.type === "comfyui" ? R.channel : void 0,
       modelOrWorkflow: H,
@@ -9311,47 +9312,47 @@ async function $r(e, t, n, i = {}) {
       annotationIds: [n],
       imageDetail: _
     }), !u()) throw new DOMException("任务已失效", "AbortError");
-    const te = await Hk[$.backendType].enqueue((I) => {
+    const ee = await Hk[P.backendType].enqueue((I) => {
       if (!u()) throw new DOMException("任务已失效", "AbortError");
-      const A = {
-        profile: $,
+      const $ = {
+        profile: P,
         connection: JSON.parse(JSON.stringify(R)),
-        secret: Aa($.backendType === "nai" ? qn(R.id) : Yn(R.id)),
+        secret: Aa(P.backendType === "nai" ? qn(R.id) : Yn(R.id)),
         prompt: D,
         dimensions: M,
-        seed: ne,
+        seed: te,
         signal: I,
-        onPayloadReady: (j, pe) => {
-          _ = { ..._, payload: j, endpoint: pe }, fn(m, { imageDetail: _ });
+        onPayloadReady: (U, fe) => {
+          _ = { ..._, payload: U, endpoint: fe }, fn(m, { imageDetail: _ });
         }
       };
-      return $.backendType === "nai" ? jf(A) : Uk(A);
+      return P.backendType === "nai" ? jf($) : Uk($);
     }, { signal: s.signal, onPosition: (I) => {
       I >= 0 && pn(r, c.runToken, { phase: I === 0 ? "generating" : "queued", queuePosition: I || void 0 }) && Rt(e);
     } }).promise;
-    if (_ = { ..._, endpoint: te.endpoint, payload: te.payloadSent, responseFormat: te.responseFormat }, fn(m, { imageDetail: _ }), !u()) throw new DOMException("任务已失效", "AbortError");
-    const B = await Ff(te, { signal: s.signal });
+    if (_ = { ..._, endpoint: ee.endpoint, payload: ee.payloadSent, responseFormat: ee.responseFormat }, fn(m, { imageDetail: _ }), !u()) throw new DOMException("任务已失效", "AbortError");
+    const oe = await Ff(ee, { signal: s.signal });
     if (!u()) throw new DOMException("任务已失效", "AbortError");
     await b({
       id: crypto.randomUUID(),
-      path: B,
+      path: oe,
       createdAt: Date.now(),
-      profileId: $.id,
-      backendType: $.backendType,
+      profileId: P.id,
+      backendType: P.backendType,
       modelOrWorkflow: H,
-      seed: te.seed,
-      width: te.width,
-      height: te.height,
+      seed: ee.seed,
+      width: ee.width,
+      height: ee.height,
       finalPromptSnapshot: D
-    }), Ct(r, c.runToken), fn(m, { status: "success", durationMs: Date.now() - f, imageDetail: { ..._, savedPath: B } });
+    }), Ct(r, c.runToken), fn(m, { status: "success", durationMs: Date.now() - f, imageDetail: { ..._, savedPath: oe } });
   } catch (N) {
-    const $ = !u(), { errorRaw: R, ...U } = Qi(N);
+    const P = !u(), { errorRaw: R, ...j } = Qi(N);
     m && fn(m, {
-      status: $ ? "cancelled" : "error",
+      status: P ? "cancelled" : "error",
       durationMs: Date.now() - f,
-      ...U,
+      ...j,
       imageDetail: { ..._, errorRaw: R }
-    }), $ ? Ct(r, c.runToken) : pn(r, c.runToken, { phase: "error", failedPhase: y, errorMessage: U.errorSummary });
+    }), P ? Ct(r, c.runToken) : pn(r, c.runToken, { phase: "error", failedPhase: y, errorMessage: j.errorSummary });
   } finally {
     d == null || d(), (!zn(a) || !tn(a, n)) && Ct(r, c.runToken), Rt(e);
   }
@@ -9509,7 +9510,7 @@ const lh = {
     const n = e, i = t, a = le(() => n.session.selections.length), o = le(() => a.value > 0), r = le(() => n.session.rangeAnchorToken !== null), s = le(
       () => n.session.inputMode === "mobile" ? "轻点句子快选，或长按选择起止范围" : "按住左键拖过句子即可涂亮加入队列"
     );
-    return (c, u) => e.session.active ? (C(), P("div", lh, [
+    return (c, u) => e.session.active ? (C(), T("div", lh, [
       l("div", dh, [
         l("div", ch, [
           l("span", uh, [
@@ -9519,9 +9520,9 @@ const lh = {
             }),
             l("span", null, "已选 " + z(a.value) + " 处", 1)
           ]),
-          !o.value && !r.value ? (C(), P("span", fh, z(s.value), 1)) : J("", !0)
+          !o.value && !r.value ? (C(), T("span", fh, z(s.value), 1)) : B("", !0)
         ]),
-        r.value ? (C(), P("div", ph, [
+        r.value ? (C(), T("div", ph, [
           u[4] || (u[4] = l("span", null, "已选起点，请轻点结束位置", -1)),
           l("button", {
             type: "button",
@@ -9529,10 +9530,10 @@ const lh = {
             "data-ink-action": "clear-range-anchor",
             onClick: u[0] || (u[0] = (d) => i("clearRangeAnchor"))
           }, " 取消起点 ")
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]),
-      o.value ? (C(), P("div", mh, [
-        (C(!0), P(me, null, Le(e.session.selections, (d, f) => (C(), P("div", {
+      o.value ? (C(), T("div", mh, [
+        (C(!0), T(me, null, Le(e.session.selections, (d, f) => (C(), T("div", {
           key: d.id,
           class: "ink-ann-chip",
           role: "listitem"
@@ -9556,10 +9557,10 @@ const lh = {
             })
           ], 8, hh)
         ]))), 128))
-      ])) : J("", !0),
+      ])) : B("", !0),
       l("div", vh, [
         l("div", bh, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
             disabled: !o.value,
@@ -9571,7 +9572,7 @@ const lh = {
             ])]),
             _: 1
           }, 8, ["disabled"]),
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "cancel",
@@ -9583,7 +9584,7 @@ const lh = {
             _: 1
           })
         ]),
-        h(p(ie), {
+        h(p(ne), {
           variant: "primary",
           size: "sm",
           class: de(["ink-ann-bar-cta", { "ink-ann-bar-cta--ready": o.value }]),
@@ -9601,7 +9602,7 @@ const lh = {
           _: 1
         }, 8, ["class", "disabled"])
       ])
-    ])) : J("", !0);
+    ])) : B("", !0);
   }
 }), yh = {
   key: 0,
@@ -9632,7 +9633,7 @@ const lh = {
       return ((N = be.annotation) == null ? void 0 : N.candidates) ?? [];
     }), o = le(() => {
       if (a.value.length === 0) return -1;
-      const N = a.value.findIndex(($) => $.id === be.candidateId);
+      const N = a.value.findIndex((P) => P.id === be.candidateId);
       return N >= 0 ? N : 0;
     }), r = le(() => o.value < 0 ? null : a.value[o.value] ?? null), s = le(() => a.value.length > 1), c = le(() => {
       var N;
@@ -9641,23 +9642,23 @@ const lh = {
       const N = r.value;
       return !N || !N.width || !N.height ? "未记录" : `${N.width} × ${N.height}`;
     }), d = le(() => {
-      var $;
-      const N = ($ = r.value) == null ? void 0 : $.seed;
+      var P;
+      const N = (P = r.value) == null ? void 0 : P.seed;
       return N !== void 0 ? String(N) : "未记录";
     });
     function f(N) {
-      const $ = N.finalPromptSnapshot, R = [];
-      if ($.positive && R.push(`[Positive]
-${$.positive}`), $.nl && R.push(`[NL]
-${$.nl}`), $.negative && R.push(`[Negative]
-${$.negative}`), $.charCaptions && $.charCaptions.length > 0) {
-        const U = $.charCaptions.map((D, M) => {
-          const ne = D.negative ? `
+      const P = N.finalPromptSnapshot, R = [];
+      if (P.positive && R.push(`[Positive]
+${P.positive}`), P.nl && R.push(`[NL]
+${P.nl}`), P.negative && R.push(`[Negative]
+${P.negative}`), P.charCaptions && P.charCaptions.length > 0) {
+        const j = P.charCaptions.map((D, M) => {
+          const te = D.negative ? `
   - ${D.negative}` : "";
-          return `#${M + 1} + ${D.positive}${ne}`;
+          return `#${M + 1} + ${D.positive}${te}`;
         });
         R.push(`[CharCaptions]
-${U.join(`
+${j.join(`
 `)}`);
       }
       return R.join(`
@@ -9668,19 +9669,19 @@ ${U.join(`
       var R;
       const N = r.value;
       if (!N) return;
-      const $ = f(N);
-      if (!$) {
+      const P = f(N);
+      if (!P) {
         t.warning("当前候选没有可复制的提示词快照");
         return;
       }
       try {
         if (typeof navigator < "u" && ((R = navigator.clipboard) != null && R.writeText))
-          await navigator.clipboard.writeText($);
+          await navigator.clipboard.writeText(P);
         else if (typeof document < "u") {
-          const U = document.createElement("textarea");
-          U.value = $, U.style.position = "fixed", U.style.opacity = "0", document.body.appendChild(U), U.select();
+          const j = document.createElement("textarea");
+          j.value = P, j.style.position = "fixed", j.style.opacity = "0", document.body.appendChild(j), j.select();
           const D = document.execCommand("copy");
-          if (U.remove(), !D) throw new Error("copy command failed");
+          if (j.remove(), !D) throw new Error("copy command failed");
         } else
           throw new Error("clipboard unavailable");
         t.success("已复制提示词快照");
@@ -9691,28 +9692,28 @@ ${U.join(`
     function _() {
       const N = r.value;
       if (!N || typeof document > "u") return;
-      const $ = document.createElement("a");
-      $.href = N.path, $.download = N.path.split("/").pop() || `inkframe-${N.id}.png`, $.rel = "noopener", document.body.appendChild($), $.click(), $.remove();
+      const P = document.createElement("a");
+      P.href = N.path, P.download = N.path.split("/").pop() || `inkframe-${N.id}.png`, P.rel = "noopener", document.body.appendChild(P), P.click(), P.remove();
     }
     function y(N) {
       N.target === N.currentTarget && Qn();
     }
     function b(N) {
-      const $ = N.touches[0];
-      $ && (i.value = { x: $.clientX, y: $.clientY });
+      const P = N.touches[0];
+      P && (i.value = { x: P.clientX, y: P.clientY });
     }
     function x(N) {
       if (!i.value || !s.value) {
         i.value = null;
         return;
       }
-      const $ = N.changedTouches[0];
-      if (!$) {
+      const P = N.changedTouches[0];
+      if (!P) {
         i.value = null;
         return;
       }
-      const R = $.clientX - i.value.x, U = $.clientY - i.value.y;
-      i.value = null, Math.abs(R) >= 48 && Math.abs(R) > Math.abs(U) * 1.2 && Pi(R < 0 ? 1 : -1);
+      const R = P.clientX - i.value.x, j = P.clientY - i.value.y;
+      i.value = null, Math.abs(R) >= 48 && Math.abs(R) > Math.abs(j) * 1.2 && Pi(R < 0 ? 1 : -1);
     }
     function E(N) {
       be.open && (oa(N) || (N.key === "Escape" ? (N.preventDefault(), N.stopPropagation(), Qn()) : N.key === "ArrowLeft" ? (N.preventDefault(), N.stopPropagation(), Pi(-1)) : N.key === "ArrowRight" && (N.preventDefault(), N.stopPropagation(), Pi(1))));
@@ -9731,15 +9732,15 @@ ${U.join(`
       { immediate: !0 }
     ), Si(() => {
       V();
-    }), (N, $) => p(be).open && r.value ? (C(), P("div", yh, [
+    }), (N, P) => p(be).open && r.value ? (C(), T("div", yh, [
       l("header", wh, [
         l("div", Sh, [
           l("span", _h, z(o.value + 1) + " / " + z(a.value.length), 1),
-          c.value ? (C(), P("span", {
+          c.value ? (C(), T("span", {
             key: 0,
             class: "ink-lightbox-quote",
             title: c.value
-          }, z(c.value), 9, Ch)) : J("", !0)
+          }, z(c.value), 9, Ch)) : B("", !0)
         ]),
         l("div", Ih, [
           l("button", {
@@ -9748,13 +9749,13 @@ ${U.join(`
             "data-ink-action": "toggle-drawer",
             "aria-expanded": n.value ? "true" : "false",
             title: "参数与提示词快照",
-            onClick: $[0] || ($[0] = (R) => n.value = !n.value)
+            onClick: P[0] || (P[0] = (R) => n.value = !n.value)
           }, [
             h(p(q), {
               name: "info",
               size: 15
             }),
-            $[5] || ($[5] = l("span", null, "参数快照", -1))
+            P[5] || (P[5] = l("span", null, "参数快照", -1))
           ], 10, $h),
           l("button", {
             type: "button",
@@ -9775,7 +9776,7 @@ ${U.join(`
             "data-ink-action": "close",
             title: "关闭 (Esc)",
             "aria-label": "关闭灯箱",
-            onClick: $[1] || ($[1] = //@ts-ignore
+            onClick: P[1] || (P[1] = //@ts-ignore
             (...R) => p(Qn) && p(Qn)(...R))
           }, [
             h(p(q), {
@@ -9793,49 +9794,49 @@ ${U.join(`
           onTouchstartPassive: b,
           onTouchendPassive: x
         }, [
-          s.value ? (C(), P("button", {
+          s.value ? (C(), T("button", {
             key: 0,
             type: "button",
             class: "ink-lightbox-nav ink-lightbox-nav--prev",
             "data-ink-action": "prev",
             title: "上一张 (←)",
             "aria-label": "上一张候选",
-            onClick: $[2] || ($[2] = rt((R) => p(Pi)(-1), ["stop"]))
+            onClick: P[2] || (P[2] = rt((R) => p(Pi)(-1), ["stop"]))
           }, [
             h(p(q), {
               name: "chevron-left",
               size: 20
             })
-          ])) : J("", !0),
+          ])) : B("", !0),
           l("img", {
             class: "ink-lightbox-img",
             src: r.value.path,
             alt: c.value || "插图预览"
           }, null, 8, Th),
-          s.value ? (C(), P("button", {
+          s.value ? (C(), T("button", {
             key: 1,
             type: "button",
             class: "ink-lightbox-nav ink-lightbox-nav--next",
             "data-ink-action": "next",
             title: "下一张 (→)",
             "aria-label": "下一张候选",
-            onClick: $[3] || ($[3] = rt((R) => p(Pi)(1), ["stop"]))
+            onClick: P[3] || (P[3] = rt((R) => p(Pi)(1), ["stop"]))
           }, [
             h(p(q), {
               name: "chevron-right",
               size: 20
             })
-          ])) : J("", !0)
+          ])) : B("", !0)
         ], 32),
-        n.value ? (C(), P("aside", Ah, [
+        n.value ? (C(), T("aside", Ah, [
           l("div", Eh, [
-            $[6] || ($[6] = l("h3", { class: "ink-lightbox-drawer-title" }, "参数与提示词快照", -1)),
-            h(p(ie), {
+            P[6] || (P[6] = l("h3", { class: "ink-lightbox-drawer-title" }, "参数与提示词快照", -1)),
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
               "aria-label": "收起快照抽屉",
-              onClick: $[4] || ($[4] = (R) => n.value = !1)
+              onClick: P[4] || (P[4] = (R) => n.value = !1)
             }, {
               default: G(() => [
                 h(p(q), {
@@ -9849,48 +9850,48 @@ ${U.join(`
           l("div", Mh, [
             l("div", Nh, [
               l("div", Oh, [
-                $[7] || ($[7] = l("span", { class: "ink-lightbox-meta-label" }, "后端", -1)),
+                P[7] || (P[7] = l("span", { class: "ink-lightbox-meta-label" }, "后端", -1)),
                 l("span", Lh, z(r.value.backendType === "nai" ? "NovelAI" : "ComfyUI"), 1)
               ]),
               l("div", zh, [
-                $[8] || ($[8] = l("span", { class: "ink-lightbox-meta-label" }, "模型 / 工作流", -1)),
+                P[8] || (P[8] = l("span", { class: "ink-lightbox-meta-label" }, "模型 / 工作流", -1)),
                 l("span", {
                   class: "ink-lightbox-meta-value",
                   title: r.value.modelOrWorkflow
                 }, z(r.value.modelOrWorkflow || "未记录"), 9, Rh)
               ]),
               l("div", Dh, [
-                $[9] || ($[9] = l("span", { class: "ink-lightbox-meta-label" }, "尺寸", -1)),
+                P[9] || (P[9] = l("span", { class: "ink-lightbox-meta-label" }, "尺寸", -1)),
                 l("span", Vh, z(u.value), 1)
               ]),
               l("div", Uh, [
-                $[10] || ($[10] = l("span", { class: "ink-lightbox-meta-label" }, "种子 (Seed)", -1)),
+                P[10] || (P[10] = l("span", { class: "ink-lightbox-meta-label" }, "种子 (Seed)", -1)),
                 l("span", jh, z(d.value), 1)
               ])
             ]),
             l("div", Hh, [
-              $[11] || ($[11] = l("span", { class: "ink-card-preview-label" }, "Positive", -1)),
+              P[11] || (P[11] = l("span", { class: "ink-card-preview-label" }, "Positive", -1)),
               l("pre", Fh, z(r.value.finalPromptSnapshot.positive || "（空）"), 1)
             ]),
-            r.value.finalPromptSnapshot.nl !== void 0 && r.value.finalPromptSnapshot.nl !== "" ? (C(), P("div", Bh, [
-              $[12] || ($[12] = l("span", { class: "ink-card-preview-label" }, "NL", -1)),
+            r.value.finalPromptSnapshot.nl !== void 0 && r.value.finalPromptSnapshot.nl !== "" ? (C(), T("div", Bh, [
+              P[12] || (P[12] = l("span", { class: "ink-card-preview-label" }, "NL", -1)),
               l("pre", Jh, z(r.value.finalPromptSnapshot.nl), 1)
-            ])) : J("", !0),
+            ])) : B("", !0),
             l("div", Kh, [
-              $[13] || ($[13] = l("span", { class: "ink-card-preview-label" }, "Negative", -1)),
+              P[13] || (P[13] = l("span", { class: "ink-card-preview-label" }, "Negative", -1)),
               l("pre", Wh, z(r.value.finalPromptSnapshot.negative || "（空）"), 1)
             ]),
-            r.value.finalPromptSnapshot.charCaptions && r.value.finalPromptSnapshot.charCaptions.length > 0 ? (C(), P("div", Gh, [
+            r.value.finalPromptSnapshot.charCaptions && r.value.finalPromptSnapshot.charCaptions.length > 0 ? (C(), T("div", Gh, [
               l("span", qh, " 角色分栏 (charCaptions · " + z(r.value.finalPromptSnapshot.charCaptions.length) + ") ", 1),
-              (C(!0), P(me, null, Le(r.value.finalPromptSnapshot.charCaptions, (R, U) => (C(), P("pre", {
-                key: U,
+              (C(!0), T(me, null, Le(r.value.finalPromptSnapshot.charCaptions, (R, j) => (C(), T("pre", {
+                key: j,
                 class: "ink-card-preview-code"
-              }, "#" + z(U + 1) + " + " + z(R.positive || "（空）") + z(R.negative ? `
+              }, "#" + z(j + 1) + " + " + z(R.positive || "（空）") + z(R.negative ? `
     - ${R.negative}` : ""), 1))), 128))
-            ])) : J("", !0)
+            ])) : B("", !0)
           ]),
           l("div", Yh, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               "data-ink-action": "copy-prompt",
@@ -9901,11 +9902,11 @@ ${U.join(`
                   name: "copy",
                   size: 13
                 }),
-                $[14] || ($[14] = l("span", null, "复制提示词", -1))
+                P[14] || (P[14] = l("span", null, "复制提示词", -1))
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "drawer-download",
@@ -9916,16 +9917,16 @@ ${U.join(`
                   name: "download",
                   size: 13
                 }),
-                $[15] || ($[15] = l("span", null, "下载原图", -1))
+                P[15] || (P[15] = l("span", null, "下载原图", -1))
               ]),
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ])
-    ])) : J("", !0);
+    ])) : B("", !0);
   }
-}), Xh = ".ink-app-settings-modal .ink-modal{height:min(84vh,780px)}.ink-app-settings-modal .ink-modal-header{padding:16px 24px 14px}.ink-app-settings-modal .ink-modal-body{padding:0;overflow:hidden;display:flex;flex-direction:column}.ink-settings-brand{display:flex;align-items:center;gap:12px;min-width:0}.ink-settings-brand-mark{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:var(--ink-radius-md);background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent);flex-shrink:0}.ink-settings-brand-text{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-settings-brand-title{margin:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-lg);font-weight:600;letter-spacing:.01em;color:var(--ink-text-primary);line-height:1.25}.ink-settings-brand-sub{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.3}.ink-settings-shell{display:flex;flex:1;min-height:0;overflow:hidden}.ink-settings-nav{display:flex;flex-direction:column;justify-content:space-between;width:212px;flex-shrink:0;padding:16px 12px;border-right:1px solid var(--ink-border);background:var(--ink-bg-elevated);overflow-y:auto}.ink-settings-nav-summary{margin-top:20px;padding:12px 10px 4px;border-top:1px solid var(--ink-border);display:flex;flex-direction:column;gap:8px}.ink-settings-nav-meta{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-settings-nav-meta-label{font-size:11px;letter-spacing:.04em;color:var(--ink-text-muted)}.ink-settings-nav-meta-value{font-size:var(--ink-text-xs);font-weight:500;color:var(--ink-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-settings-content{flex:1;min-width:0;min-height:0;overflow-y:auto;padding:24px 28px 32px;background:var(--ink-bg-base)}.ink-page{display:flex;flex-direction:column;gap:24px}.ink-page-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--ink-border)}.ink-page-heading{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ink-page-title{margin:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-lg);font-weight:600;color:var(--ink-text-primary);line-height:1.3}.ink-page-desc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.55}.ink-page-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-section{display:flex;flex-direction:column;gap:14px;padding-top:20px;border-top:1px solid var(--ink-border)}.ink-section:first-of-type,.ink-section--flush{padding-top:0;border-top:none}.ink-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ink-section-heading{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-section-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35;display:inline-flex;align-items:center;gap:8px}.ink-section-desc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-list{display:flex;flex-direction:column;border-top:1px solid var(--ink-border);border-bottom:1px solid var(--ink-border)}.ink-list-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 12px;border-bottom:1px solid var(--ink-border-subtle);transition:background-color var(--ink-duration-fast) var(--ink-ease)}.ink-list-row:last-child{border-bottom:none}.ink-list-row:hover{background:var(--ink-bg-elevated)}.ink-list-row--editing{background:var(--ink-accent-soft)}.ink-list-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ink-list-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-list-title{font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-list-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-list-mono{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-text-muted);word-break:break-all}.ink-list-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;flex-wrap:wrap}.ink-editor{display:flex;flex-direction:column;gap:16px;padding:18px 20px;border-radius:var(--ink-radius-lg);background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong)}.ink-editor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--ink-border)}.ink-editor-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary)}.ink-editor-grid{display:grid;gap:14px}.ink-editor-grid--2{grid-template-columns:repeat(2,minmax(0,1fr))}.ink-editor-grid--3{grid-template-columns:repeat(3,minmax(0,1fr))}.ink-editor-subblock{display:flex;flex-direction:column;gap:12px;padding-top:14px;border-top:1px solid var(--ink-border)}.ink-editor-subhead{display:flex;flex-direction:column;gap:3px}.ink-editor-subtitle{margin:0;font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary);display:inline-flex;align-items:center;gap:8px}.ink-editor-subdesc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-editor-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px;border-top:1px solid var(--ink-border);flex-wrap:wrap}.ink-inline-row{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}.ink-inline-grow{flex:1;min-width:180px}.ink-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);font-size:11px;font-weight:500;line-height:1.5;white-space:nowrap;border:1px solid transparent}.ink-badge--accent{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-badge--success{background:var(--ink-success-soft);border-color:var(--ink-success-border);color:var(--ink-success)}.ink-badge--warning{background:var(--ink-warning-soft);border-color:var(--ink-warning-border);color:var(--ink-warning)}.ink-badge--danger{background:var(--ink-danger-soft);border-color:var(--ink-danger-border);color:var(--ink-danger)}.ink-badge--info{background:var(--ink-info-soft);border-color:var(--ink-info-border);color:var(--ink-info)}.ink-badge--muted{background:var(--ink-bg-subtle);border-color:var(--ink-border);color:var(--ink-text-secondary)}.ink-badge--mono{font-family:var(--ink-font-mono)}.ink-segmented{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:var(--ink-radius-md);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);flex-wrap:wrap}.ink-segmented-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:5px 12px;border:1px solid transparent;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease)}.ink-segmented-btn:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-segmented-btn--active{background:var(--ink-bg-base);color:var(--ink-accent);border-color:var(--ink-accent-border)}.ink-segmented-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-callout{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border-radius:var(--ink-radius-sm);border-left:2.5px solid var(--ink-border-strong);background:var(--ink-bg-subtle);font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.55}.ink-callout-icon{margin-top:2px;flex-shrink:0}.ink-callout-body{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.ink-callout-title{font-weight:600;color:var(--ink-text-primary)}.ink-callout--info{border-left-color:var(--ink-info);background:var(--ink-info-soft)}.ink-callout--info .ink-callout-icon{color:var(--ink-info)}.ink-callout--accent{border-left-color:var(--ink-accent);background:var(--ink-accent-soft)}.ink-callout--accent .ink-callout-icon{color:var(--ink-accent)}.ink-callout--warning{border-left-color:var(--ink-warning);background:var(--ink-warning-soft)}.ink-callout--warning .ink-callout-icon{color:var(--ink-warning)}.ink-callout--danger{border-left-color:var(--ink-danger);background:var(--ink-danger-soft);color:var(--ink-text-primary)}.ink-callout--danger .ink-callout-icon,.ink-callout--danger .ink-callout-title{color:var(--ink-danger)}.ink-endpoint-preview{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);font-size:var(--ink-text-xs);flex-wrap:wrap}.ink-endpoint-preview-label{color:var(--ink-text-muted);flex-shrink:0}.ink-endpoint-preview-url{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-accent);word-break:break-all}.ink-endpoint-preview-err{color:var(--ink-danger)}.ink-placeholder-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.ink-placeholder-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:var(--ink-radius-pill);font-family:var(--ink-font-mono);font-size:11px;border:1px solid var(--ink-border);background:var(--ink-bg-subtle);color:var(--ink-text-muted)}.ink-placeholder-chip--found{border-color:var(--ink-success-border);background:var(--ink-success-soft);color:var(--ink-success)}.ink-placeholder-chip--required-missing{border-color:var(--ink-warning-border);background:var(--ink-warning-soft);color:var(--ink-warning)}.ink-collapse{border-top:1px solid var(--ink-border);padding-top:12px}.ink-collapse-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:8px 10px;border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);color:var(--ink-text-primary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease)}.ink-collapse-trigger:hover{background:var(--ink-bg-hover);border-color:var(--ink-border-strong)}.ink-collapse-trigger:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-collapse-chevron{transition:transform var(--ink-duration-normal) var(--ink-ease);color:var(--ink-text-muted)}.ink-collapse-chevron--open{transform:rotate(180deg);color:var(--ink-accent)}.ink-collapse-body{margin-top:10px;display:flex;flex-direction:column;gap:10px}.ink-code-block{margin:0;padding:11px 13px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-base);border:1px solid var(--ink-border);font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word;max-height:280px;overflow-y:auto}.ink-think-block{display:flex;flex-direction:column;gap:6px;padding:11px 14px;border-radius:var(--ink-radius-sm);border-left:3px solid var(--ink-accent);background:var(--ink-accent-soft)}.ink-think-label{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;letter-spacing:.03em;color:var(--ink-accent)}.ink-think-text{margin:0;font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto}.ink-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ink-filter-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ink-filter-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 12px;border-radius:var(--ink-radius-pill);border:1px solid var(--ink-border);background:var(--ink-bg-subtle);color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-filter-pill:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-filter-pill--active{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-filter-count{font-family:var(--ink-font-mono);font-size:11px;opacity:.85}.ink-log-list{display:flex;flex-direction:column;border-top:1px solid var(--ink-border);border-bottom:1px solid var(--ink-border)}.ink-log-item{border-bottom:1px solid var(--ink-border-subtle)}.ink-log-item:last-child{border-bottom:none}.ink-log-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:12px 10px;border:none;background:transparent;color:inherit;text-align:left;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease)}.ink-log-summary:hover{background:var(--ink-bg-elevated)}.ink-log-summary-main{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}.ink-log-summary-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.ink-log-time{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-text-muted)}.ink-log-error-line{font-size:var(--ink-text-xs);color:var(--ink-danger);line-height:1.4;word-break:break-word}.ink-log-summary-right{display:flex;align-items:center;gap:6px;flex-shrink:0}.ink-log-detail{padding:14px 16px 18px;background:var(--ink-bg-elevated);border-top:1px solid var(--ink-border-subtle);display:flex;flex-direction:column;gap:12px}.ink-kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.ink-kv-item{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-kv-label{font-size:11px;color:var(--ink-text-muted)}.ink-kv-value{font-family:var(--ink-font-mono);font-size:12px;color:var(--ink-text-primary);word-break:break-all}.ink-detail-block{display:flex;flex-direction:column;gap:5px}.ink-detail-label{font-size:11.5px;font-weight:600;color:var(--ink-text-secondary)}.ink-setting-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--ink-border-subtle);flex-wrap:wrap}.ink-setting-row:last-child{border-bottom:none}.ink-setting-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.ink-setting-label{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary)}.ink-setting-desc{font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-range-wrap{display:flex;align-items:center;gap:12px;min-width:200px}.ink-range{flex:1;accent-color:var(--ink-accent);cursor:pointer}.ink-range-value{min-width:44px;text-align:right;font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-accent)}.ink-sr-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}.ink-app-ann-bar-dock{position:fixed;left:0;right:0;bottom:14px;z-index:calc(var(--ink-z-modal) - 50);display:flex;justify-content:center;padding:0 14px;pointer-events:none}.ink-app-ann-bar-dock>*{pointer-events:auto;width:min(640px,100%)}@media(max-width:768px){.ink-app-settings-modal .ink-modal{height:90vh;height:90dvh;max-height:90dvh}.ink-app-settings-modal .ink-modal-header{padding:12px 16px}.ink-settings-shell{flex-direction:column}.ink-settings-nav{position:sticky;top:0;z-index:10;width:100%;padding:4px 10px 0;border-right:none;border-bottom:1px solid var(--ink-border);overflow-x:auto;overflow-y:hidden}.ink-settings-nav .ink-tabs{flex-direction:row;align-items:center;border-bottom:none}.ink-settings-nav .ink-tab{min-height:var(--ink-touch-min);padding:10px 13px}.ink-settings-nav-summary{display:none}.ink-settings-content{padding:16px 16px calc(24px + var(--ink-safe-bottom))}.ink-editor{padding:14px}.ink-editor-grid--2,.ink-editor-grid--3{grid-template-columns:1fr}.ink-list-row{flex-direction:column;align-items:stretch}.ink-list-actions{justify-content:flex-end}.ink-segmented-btn,.ink-filter-pill,.ink-collapse-trigger,.ink-log-summary{min-height:var(--ink-touch-min)}}", Qh = [
+}), Xh = ".ink-app-settings-modal .ink-modal{height:min(84vh,780px)}.ink-app-settings-modal .ink-modal-header{padding:16px 24px 14px}.ink-app-settings-modal .ink-modal-body{padding:0;overflow:hidden;display:flex;flex-direction:column}.ink-settings-brand{display:flex;align-items:center;gap:12px;min-width:0}.ink-settings-brand-mark{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:var(--ink-radius-md);background:var(--ink-accent-soft);border:1px solid var(--ink-accent-border);color:var(--ink-accent);flex-shrink:0}.ink-settings-brand-text{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-settings-brand-title{margin:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-lg);font-weight:600;letter-spacing:.01em;color:var(--ink-text-primary);line-height:1.25}.ink-settings-brand-sub{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.3}.ink-settings-shell{display:flex;flex:1;min-height:0;overflow:hidden}.ink-settings-nav{display:flex;flex-direction:column;justify-content:space-between;width:212px;flex-shrink:0;padding:16px 12px;border-right:1px solid var(--ink-border);background:var(--ink-bg-elevated);overflow-y:auto}.ink-settings-nav-summary{margin-top:20px;padding:12px 10px 4px;border-top:1px solid var(--ink-border);display:flex;flex-direction:column;gap:8px}.ink-settings-nav-meta{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-settings-nav-meta-label{font-size:11px;letter-spacing:.04em;color:var(--ink-text-muted)}.ink-settings-nav-meta-value{font-size:var(--ink-text-xs);font-weight:500;color:var(--ink-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ink-settings-content{flex:1;min-width:0;min-height:0;overflow-y:auto;padding:24px 28px 32px;background:var(--ink-bg-base)}.ink-page{display:flex;flex-direction:column;gap:24px}.ink-page-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--ink-border)}.ink-page-heading{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ink-page-title{margin:0;font-family:var(--ink-font-serif);font-size:var(--ink-text-lg);font-weight:600;color:var(--ink-text-primary);line-height:1.3}.ink-page-desc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.55}.ink-page-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-section{display:flex;flex-direction:column;gap:14px;padding-top:20px;border-top:1px solid var(--ink-border)}.ink-section:first-of-type,.ink-section--flush{padding-top:0;border-top:none}.ink-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ink-section-heading{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-section-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary);line-height:1.35;display:inline-flex;align-items:center;gap:8px}.ink-section-desc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-list{display:flex;flex-direction:column;border-top:1px solid var(--ink-border);border-bottom:1px solid var(--ink-border)}.ink-list-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 12px;border-bottom:1px solid var(--ink-border-subtle);transition:background-color var(--ink-duration-fast) var(--ink-ease)}.ink-list-row:last-child{border-bottom:none}.ink-list-row:hover{background:var(--ink-bg-elevated)}.ink-list-row--editing{background:var(--ink-accent-soft)}.ink-list-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ink-list-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ink-list-title{font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary);line-height:1.35}.ink-list-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.45}.ink-list-mono{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-text-muted);word-break:break-all}.ink-list-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;flex-wrap:wrap}.ink-editor{display:flex;flex-direction:column;gap:16px;padding:18px 20px;border-radius:var(--ink-radius-lg);background:var(--ink-bg-elevated);border:1px solid var(--ink-border-strong)}.ink-editor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--ink-border)}.ink-editor-title{margin:0;font-size:var(--ink-text-md);font-weight:600;color:var(--ink-text-primary)}.ink-editor-grid{display:grid;gap:14px}.ink-editor-grid--2{grid-template-columns:repeat(2,minmax(0,1fr))}.ink-editor-grid--3{grid-template-columns:repeat(3,minmax(0,1fr))}.ink-editor-subblock{display:flex;flex-direction:column;gap:12px;padding-top:14px;border-top:1px solid var(--ink-border)}.ink-editor-subhead{display:flex;flex-direction:column;gap:3px}.ink-editor-subtitle{margin:0;font-size:var(--ink-text-sm);font-weight:600;color:var(--ink-text-primary);display:inline-flex;align-items:center;gap:8px}.ink-editor-subdesc{margin:0;font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-editor-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px;border-top:1px solid var(--ink-border);flex-wrap:wrap}.ink-inline-row{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}.ink-inline-grow{flex:1;min-width:180px}.ink-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--ink-radius-pill);font-size:11px;font-weight:500;line-height:1.5;white-space:nowrap;border:1px solid transparent}.ink-badge--accent{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-badge--success{background:var(--ink-success-soft);border-color:var(--ink-success-border);color:var(--ink-success)}.ink-badge--warning{background:var(--ink-warning-soft);border-color:var(--ink-warning-border);color:var(--ink-warning)}.ink-badge--danger{background:var(--ink-danger-soft);border-color:var(--ink-danger-border);color:var(--ink-danger)}.ink-badge--info{background:var(--ink-info-soft);border-color:var(--ink-info-border);color:var(--ink-info)}.ink-badge--muted{background:var(--ink-bg-subtle);border-color:var(--ink-border);color:var(--ink-text-secondary)}.ink-badge--mono{font-family:var(--ink-font-mono)}.ink-segmented{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:var(--ink-radius-md);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);flex-wrap:wrap}.ink-segmented-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:5px 12px;border:1px solid transparent;border-radius:var(--ink-radius-sm);background:transparent;color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease)}.ink-segmented-btn:hover:not(:disabled){color:var(--ink-text-primary);background:var(--ink-bg-hover)}.ink-segmented-btn--active{background:var(--ink-bg-base);color:var(--ink-accent);border-color:var(--ink-accent-border)}.ink-segmented-btn:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-callout{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border-radius:var(--ink-radius-sm);border-left:2.5px solid var(--ink-border-strong);background:var(--ink-bg-subtle);font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.55}.ink-callout-icon{margin-top:2px;flex-shrink:0}.ink-callout-body{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.ink-callout-title{font-weight:600;color:var(--ink-text-primary)}.ink-callout--info{border-left-color:var(--ink-info);background:var(--ink-info-soft)}.ink-callout--info .ink-callout-icon{color:var(--ink-info)}.ink-callout--accent{border-left-color:var(--ink-accent);background:var(--ink-accent-soft)}.ink-callout--accent .ink-callout-icon{color:var(--ink-accent)}.ink-callout--warning{border-left-color:var(--ink-warning);background:var(--ink-warning-soft)}.ink-callout--warning .ink-callout-icon{color:var(--ink-warning)}.ink-callout--danger{border-left-color:var(--ink-danger);background:var(--ink-danger-soft);color:var(--ink-text-primary)}.ink-callout--danger .ink-callout-icon,.ink-callout--danger .ink-callout-title{color:var(--ink-danger)}.ink-endpoint-preview{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);border:1px solid var(--ink-border);font-size:var(--ink-text-xs);flex-wrap:wrap}.ink-endpoint-preview-label{color:var(--ink-text-muted);flex-shrink:0}.ink-endpoint-preview-url{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-accent);word-break:break-all}.ink-endpoint-preview-err{color:var(--ink-danger)}.ink-placeholder-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.ink-placeholder-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:var(--ink-radius-pill);font-family:var(--ink-font-mono);font-size:11px;border:1px solid var(--ink-border);background:var(--ink-bg-subtle);color:var(--ink-text-muted)}.ink-placeholder-chip--found{border-color:var(--ink-success-border);background:var(--ink-success-soft);color:var(--ink-success)}.ink-placeholder-chip--required-missing{border-color:var(--ink-warning-border);background:var(--ink-warning-soft);color:var(--ink-warning)}.ink-collapse{border-top:1px solid var(--ink-border);padding-top:12px}.ink-collapse-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:8px 10px;border:1px solid var(--ink-border);border-radius:var(--ink-radius-sm);background:var(--ink-bg-subtle);color:var(--ink-text-primary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease)}.ink-collapse-trigger:hover{background:var(--ink-bg-hover);border-color:var(--ink-border-strong)}.ink-collapse-trigger:focus-visible{outline:none;box-shadow:var(--ink-focus-ring)}.ink-collapse-chevron{transition:transform var(--ink-duration-normal) var(--ink-ease);color:var(--ink-text-muted)}.ink-collapse-chevron--open{transform:rotate(180deg);color:var(--ink-accent)}.ink-collapse-body{margin-top:10px;display:flex;flex-direction:column;gap:10px}.ink-code-block{margin:0;padding:11px 13px;border-radius:var(--ink-radius-sm);background:var(--ink-bg-base);border:1px solid var(--ink-border);font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word;max-height:280px;overflow-y:auto}.ink-think-block{display:flex;flex-direction:column;gap:6px;padding:11px 14px;border-radius:var(--ink-radius-sm);border-left:3px solid var(--ink-accent);background:var(--ink-accent-soft)}.ink-think-label{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;letter-spacing:.03em;color:var(--ink-accent)}.ink-think-text{margin:0;font-family:var(--ink-font-mono);font-size:11.5px;line-height:1.55;color:var(--ink-text-primary);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto}.ink-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ink-filter-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ink-filter-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 12px;border-radius:var(--ink-radius-pill);border:1px solid var(--ink-border);background:var(--ink-bg-subtle);color:var(--ink-text-secondary);font-size:var(--ink-text-xs);font-weight:500;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease),border-color var(--ink-duration-fast) var(--ink-ease),color var(--ink-duration-fast) var(--ink-ease)}.ink-filter-pill:hover{background:var(--ink-bg-hover);color:var(--ink-text-primary)}.ink-filter-pill--active{background:var(--ink-accent-soft);border-color:var(--ink-accent-border);color:var(--ink-accent)}.ink-filter-count{font-family:var(--ink-font-mono);font-size:11px;opacity:.85}.ink-log-list{display:flex;flex-direction:column;border-top:1px solid var(--ink-border);border-bottom:1px solid var(--ink-border)}.ink-log-item{border-bottom:1px solid var(--ink-border-subtle)}.ink-log-item:last-child{border-bottom:none}.ink-log-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:12px 10px;border:none;background:transparent;color:inherit;text-align:left;cursor:pointer;transition:background-color var(--ink-duration-fast) var(--ink-ease)}.ink-log-summary:hover{background:var(--ink-bg-elevated)}.ink-log-summary-main{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}.ink-log-summary-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.ink-log-time{font-family:var(--ink-font-mono);font-size:11.5px;color:var(--ink-text-muted)}.ink-log-error-line{font-size:var(--ink-text-xs);color:var(--ink-danger);line-height:1.4;word-break:break-word}.ink-log-summary-right{display:flex;align-items:center;gap:6px;flex-shrink:0}.ink-log-detail{padding:14px 16px 18px;background:var(--ink-bg-elevated);border-top:1px solid var(--ink-border-subtle);display:flex;flex-direction:column;gap:12px}.ink-kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.ink-kv-item{display:flex;flex-direction:column;gap:2px;min-width:0}.ink-kv-label{font-size:11px;color:var(--ink-text-muted)}.ink-kv-value{font-family:var(--ink-font-mono);font-size:12px;color:var(--ink-text-primary);word-break:break-all}.ink-detail-block{display:flex;flex-direction:column;gap:5px}.ink-detail-label{font-size:11.5px;font-weight:600;color:var(--ink-text-secondary)}.ink-setting-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--ink-border-subtle);flex-wrap:wrap}.ink-setting-row:last-child{border-bottom:none}.ink-setting-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.ink-setting-label{font-size:var(--ink-text-sm);font-weight:500;color:var(--ink-text-primary)}.ink-setting-desc{font-size:var(--ink-text-xs);color:var(--ink-text-secondary);line-height:1.5}.ink-range-wrap{display:flex;align-items:center;gap:12px;min-width:200px}.ink-range{flex:1;accent-color:var(--ink-accent);cursor:pointer}.ink-range-value{min-width:44px;text-align:right;font-family:var(--ink-font-mono);font-size:var(--ink-text-xs);font-weight:600;color:var(--ink-accent)}.ink-sr-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}.ink-app-ann-bar-dock{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:calc(var(--ink-z-modal) - 50);display:flex;align-items:flex-end;justify-content:center;padding:0 14px calc(14px + var(--ink-safe-bottom));pointer-events:none;box-sizing:border-box}.ink-app-ann-bar-dock>*{pointer-events:auto;width:min(640px,100%)}@media(max-width:768px){.ink-app-settings-modal .ink-modal{height:90vh;height:90dvh;max-height:90dvh}.ink-app-settings-modal .ink-modal-header{padding:12px 16px}.ink-settings-shell{flex-direction:column}.ink-settings-nav{position:sticky;top:0;z-index:10;width:100%;padding:4px 10px 0;border-right:none;border-bottom:1px solid var(--ink-border);overflow-x:auto;overflow-y:hidden}.ink-settings-nav .ink-tabs{flex-direction:row;align-items:center;border-bottom:none}.ink-settings-nav .ink-tab{min-height:var(--ink-touch-min);padding:10px 13px}.ink-settings-nav-summary{display:none}.ink-settings-content{padding:16px 16px calc(24px + var(--ink-safe-bottom))}.ink-editor{padding:14px}.ink-editor-grid--2,.ink-editor-grid--3{grid-template-columns:1fr}.ink-list-row{flex-direction:column;align-items:stretch}.ink-list-actions{justify-content:flex-end}.ink-segmented-btn,.ink-filter-pill,.ink-collapse-trigger,.ink-log-summary{min-height:var(--ink-touch-min)}}", Qh = [
   { id: "connections", label: "API 连接", icon: "link" },
   { id: "profiles", label: "模型方案", icon: "layers" },
   { id: "presets", label: "预设库", icon: "palette" },
@@ -10102,13 +10103,13 @@ const ev = {
             ...E ? { natural: E } : {}
           }
         } : {}
-      }, $ = y.scope === "global" ? O.globalCharacters : Ee.characters, R = $.findIndex((M) => M.id === N.id), U = R >= 0 ? JSON.parse(JSON.stringify($[R])) : null;
-      if (R >= 0 ? $.splice(R, 1, N) : $.push(N), y.scope === "global") {
+      }, P = y.scope === "global" ? O.globalCharacters : Ee.characters, R = P.findIndex((M) => M.id === N.id), j = R >= 0 ? JSON.parse(JSON.stringify(P[R])) : null;
+      if (R >= 0 ? P.splice(R, 1, N) : P.push(N), y.scope === "global") {
         if (!Ie(t)) {
-          if (U && R >= 0) $.splice(R, 1, U);
+          if (j && R >= 0) P.splice(R, 1, j);
           else if (R === -1) {
-            const M = $.findIndex((ne) => ne.id === N.id);
-            M >= 0 && $.splice(M, 1);
+            const M = P.findIndex((te) => te.id === N.id);
+            M >= 0 && P.splice(M, 1);
           }
           return;
         }
@@ -10129,14 +10130,14 @@ const ev = {
       const E = i.value === "global" ? O.globalCharacters : Ee.characters, L = E.findIndex((N) => N.id === y.id);
       L >= 0 && E.splice(L, 1), ((V = o.value) == null ? void 0 : V.id) === y.id && (o.value = null), i.value === "global" ? Ie(t) && t.success(`已删除全局角色卡「@${y.name}」`) : await La(t) && t.success(`已删除本聊天角色覆盖「@${y.name}」`);
     }
-    return (y, b) => (C(), P("div", ev, [
+    return (y, b) => (C(), T("div", ev, [
       l("header", tv, [
         b[12] || (b[12] = l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "轻量角色卡"),
           l("p", { class: "ink-page-desc" }, " 核心静态外貌由前端确定性保底展开，永不被 LLM 删改；可选默认常服仅作回退，剧情出现换装/动态时由 LLM 覆盖、绝不叠穿。 ")
         ], -1)),
         l("div", nv, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             "data-ink-action": "add-character",
@@ -10186,10 +10187,10 @@ const ev = {
           class: "ink-callout-icon"
         }),
         l("div", cv, [
-          i.value === "global" ? (C(), P("span", uv, [...b[15] || (b[15] = [
+          i.value === "global" ? (C(), T("span", uv, [...b[15] || (b[15] = [
             l("strong", null, "全局角色库（跨聊天复用）", -1),
             he("：存入扩展全局配置，所有聊天自动可用；若本聊天存在同名或同 ID 的角色覆盖卡，将自动优先采用本聊天版本。 ", -1)
-          ])])) : (C(), P("span", fv, [...b[16] || (b[16] = [
+          ])])) : (C(), T("span", fv, [...b[16] || (b[16] = [
             l("strong", null, "本聊天角色覆盖（绑定当前聊天）", -1),
             he("：存入当前聊天元数据，同名或同 ID 时优先覆盖全局角色卡，适合为单条剧情设定限定服装或外貌变化。 ", -1)
           ])]))
@@ -10202,7 +10203,7 @@ const ev = {
         description: i.value === "global" ? "为常驻主角登记发色、瞳色等静态外貌，提示词 LLM 只需引用 @角色名，生图前自动确定性保底展开。" : "若当前聊天需要覆盖某个全局角色的造型，或补充本剧情专属人物，可在此新增。"
       }, {
         default: G(() => [
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             onClick: d
@@ -10218,10 +10219,10 @@ const ev = {
           })
         ]),
         _: 1
-      }, 8, ["title", "description"])) : a.value.length > 0 ? (C(), P("div", pv, [
-        (C(!0), P(me, null, Le(a.value, (x) => {
+      }, 8, ["title", "description"])) : a.value.length > 0 ? (C(), T("div", pv, [
+        (C(!0), T(me, null, Le(a.value, (x) => {
           var E;
-          return C(), P("div", {
+          return C(), T("div", {
             key: x.id,
             class: de(["ink-list-row", { "ink-list-row--editing": ((E = o.value) == null ? void 0 : E.id) === x.id }]),
             "data-ink-char-id": x.id
@@ -10229,7 +10230,7 @@ const ev = {
             l("div", gv, [
               l("div", kv, [
                 l("span", hv, "@" + z(x.name), 1),
-                (C(!0), P(me, null, Le(x.aliases, (L) => (C(), P("span", {
+                (C(!0), T(me, null, Le(x.aliases, (L) => (C(), T("span", {
                   key: L,
                   class: "ink-badge ink-badge--muted"
                 }, z(L), 1))), 128)),
@@ -10238,12 +10239,12 @@ const ev = {
                 }, z(c(x) ? "含默认常服/动态" : "纯静态保底"), 3)
               ]),
               l("div", vv, [
-                x.briefNote ? (C(), P("span", bv, z(x.briefNote), 1)) : J("", !0),
+                x.briefNote ? (C(), T("span", bv, z(x.briefNote), 1)) : B("", !0),
                 l("span", xv, z(x.staticTraits.tags || x.staticTraits.natural || "（未填静态外貌）"), 1)
               ])
             ]),
             l("div", yv, [
-              h(p(ie), {
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "edit-character",
@@ -10258,7 +10259,7 @@ const ev = {
                 ]),
                 _: 1
               }, 8, ["onClick"]),
-              h(p(ie), {
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "delete-character",
@@ -10276,11 +10277,11 @@ const ev = {
             ])
           ], 10, mv);
         }), 128))
-      ])) : J("", !0),
-      o.value ? (C(), P("div", wv, [
+      ])) : B("", !0),
+      o.value ? (C(), T("div", wv, [
         l("div", Sv, [
           l("h4", _v, z(o.value.isNew ? "新建" : "编辑") + z(o.value.scope === "global" ? "全局角色卡" : "本聊天角色覆盖"), 1),
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
             "icon-only": "",
@@ -10379,7 +10380,7 @@ const ev = {
           ])
         ]),
         l("div", Av, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
             onClick: b[10] || (b[10] = (x) => o.value = null)
@@ -10389,7 +10390,7 @@ const ev = {
             ])]),
             _: 1
           }),
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             "data-ink-action": "save-character",
@@ -10401,7 +10402,7 @@ const ev = {
             _: 1
           })
         ])
-      ])) : J("", !0)
+      ])) : B("", !0)
     ]));
   }
 }), Mv = {
@@ -10493,12 +10494,12 @@ const ev = {
       }
     }
     function u(g) {
-      var ee;
-      const k = O.profiles.find((ae) => ae.id === O.activeProfileId);
+      var Q;
+      const k = O.profiles.find((ie) => ie.id === O.activeProfileId);
       if (k && k.backendType === g && k.connectionId)
         return k.connectionId;
-      const T = O.profiles.find((ae) => ae.backendType === g && ae.connectionId);
-      return T ? T.connectionId : ((ee = O.imageConnections.find((ae) => ae.type === g)) == null ? void 0 : ee.id) ?? "";
+      const A = O.profiles.find((ie) => ie.backendType === g && ie.connectionId);
+      return A ? A.connectionId : ((Q = O.imageConnections.find((ie) => ie.type === g)) == null ? void 0 : Q.id) ?? "";
     }
     const d = /* @__PURE__ */ ke(null), f = /* @__PURE__ */ ke([]), m = /* @__PURE__ */ ke(!1), _ = /* @__PURE__ */ ke(!1), y = /* @__PURE__ */ ke(null), b = le(
       () => f.value.map((g) => ({ value: g, label: g }))
@@ -10537,7 +10538,7 @@ const ev = {
       d.value = null, f.value = [], y.value = null;
     }
     function V(g) {
-      const k = Math.max(0, Math.min(2, Number(g.temperature) || 0)), T = Math.max(1, Math.min(1e6, Math.round(Number(g.maxTokens) || 2048))), ee = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120)));
+      const k = Math.max(0, Math.min(2, Number(g.temperature) || 0)), A = Math.max(1, Math.min(1e6, Math.round(Number(g.maxTokens) || 2048))), Q = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120)));
       return {
         id: g.id,
         name: g.name.trim() || "未命名 LLM 渠道",
@@ -10546,40 +10547,40 @@ const ev = {
         model: g.model.trim(),
         stream: g.stream,
         temperature: k,
-        maxTokens: T,
-        timeoutMs: ee * 1e3
+        maxTokens: A,
+        timeoutMs: Q * 1e3
       };
     }
     function N() {
       const g = d.value;
       if (!g) return;
-      const k = V(g), T = O.llmConnections.findIndex((ae) => ae.id === k.id), ee = T >= 0 ? { ...O.llmConnections[T] } : null;
-      if (T >= 0 ? O.llmConnections.splice(T, 1, k) : O.llmConnections.push(k), O.activeLlmConnectionId || (O.activeLlmConnectionId = k.id), !Ie(t)) {
-        if (ee && T >= 0)
-          O.llmConnections.splice(T, 1, ee);
-        else if (T === -1) {
-          const ae = O.llmConnections.findIndex((fe) => fe.id === k.id);
-          ae >= 0 && O.llmConnections.splice(ae, 1);
+      const k = V(g), A = O.llmConnections.findIndex((ie) => ie.id === k.id), Q = A >= 0 ? { ...O.llmConnections[A] } : null;
+      if (A >= 0 ? O.llmConnections.splice(A, 1, k) : O.llmConnections.push(k), O.activeLlmConnectionId || (O.activeLlmConnectionId = k.id), !Ie(t)) {
+        if (Q && A >= 0)
+          O.llmConnections.splice(A, 1, Q);
+        else if (A === -1) {
+          const ie = O.llmConnections.findIndex((pe) => pe.id === k.id);
+          ie >= 0 && O.llmConnections.splice(ie, 1);
         }
         return;
       }
       Co(Gn(k.id), g.secret), i.value += 1, t.success(`已保存提示词渠道「${k.name}」`), L();
     }
-    function $(g) {
+    function P(g) {
       O.activeLlmConnectionId = g.id, Ie(t) && t.success(`已将「${g.name}」设为默认提示词 LLM`);
     }
     async function R(g) {
-      var ee, ae;
+      var Q, ie;
       if (!await n({
         title: "删除提示词 LLM 渠道",
         message: `确定删除「${g.name}」吗？同时会清理本机保存的对应 API 密钥。`,
         confirmText: "确认删除",
         danger: !0
       })) return;
-      const T = O.llmConnections.findIndex((fe) => fe.id === g.id);
-      T >= 0 && O.llmConnections.splice(T, 1), xs(Gn(g.id)), i.value += 1, O.activeLlmConnectionId === g.id && (O.activeLlmConnectionId = ((ee = O.llmConnections[0]) == null ? void 0 : ee.id) ?? ""), ((ae = d.value) == null ? void 0 : ae.id) === g.id && L(), Ie(t) && t.success(`已删除提示词渠道「${g.name}」并清理本机密钥`);
+      const A = O.llmConnections.findIndex((pe) => pe.id === g.id);
+      A >= 0 && O.llmConnections.splice(A, 1), xs(Gn(g.id)), i.value += 1, O.activeLlmConnectionId === g.id && (O.activeLlmConnectionId = ((Q = O.llmConnections[0]) == null ? void 0 : Q.id) ?? ""), ((ie = d.value) == null ? void 0 : ie.id) === g.id && L(), Ie(t) && t.success(`已删除提示词渠道「${g.name}」并清理本机密钥`);
     }
-    async function U() {
+    async function j() {
       const g = d.value;
       if (g) {
         m.value = !0, y.value = null;
@@ -10590,8 +10591,8 @@ const ev = {
           });
           f.value = k, k.length > 0 && !g.model.trim() && (g.model = k[0]), t.success(`已拉取 ${k.length} 个可用模型`);
         } catch (k) {
-          const T = k instanceof Error ? k.message : String(k);
-          t.error(`拉取模型失败：${T}`);
+          const A = k instanceof Error ? k.message : String(k);
+          t.error(`拉取模型失败：${A}`);
         } finally {
           m.value = !1;
         }
@@ -10607,17 +10608,17 @@ const ev = {
             secret: g.secret.trim()
           });
           f.value = k.models;
-          const T = `连通正常（发现 ${k.models.length} 个模型）`;
-          y.value = { ok: !0, message: T }, t.success(T);
+          const A = `连通正常（发现 ${k.models.length} 个模型）`;
+          y.value = { ok: !0, message: A }, t.success(A);
         } catch (k) {
-          const T = k instanceof Error ? k.message : String(k);
-          y.value = { ok: !1, message: T }, t.error(`连通性测试失败：${T}`);
+          const A = k instanceof Error ? k.message : String(k);
+          y.value = { ok: !1, message: A }, t.error(`连通性测试失败：${A}`);
         } finally {
           _.value = !1;
         }
       }
     }
-    const M = /* @__PURE__ */ ke(null), ne = le(() => {
+    const M = /* @__PURE__ */ ke(null), te = le(() => {
       const g = M.value;
       if (!g) return { ok: !0, text: "" };
       if (!g.endpoint.trim())
@@ -10657,31 +10658,31 @@ const ev = {
         timeoutSec: String(Math.max(1, Math.round(g.timeoutMs / 1e3)))
       };
     }
-    function te() {
+    function ee() {
       const g = M.value;
       if (!g) return;
-      const k = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120))), T = {
+      const k = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120))), A = {
         id: g.id,
         type: "nai",
         name: g.name.trim() || "未命名 NovelAI 站点",
         endpoint: g.endpoint.trim(),
         autoAppendPath: g.autoAppendPath,
         timeoutMs: k * 1e3
-      }, ee = O.imageConnections.findIndex((fe) => fe.id === T.id), ae = ee >= 0 ? { ...O.imageConnections[ee] } : null;
-      if (ee >= 0 ? O.imageConnections.splice(ee, 1, T) : O.imageConnections.push(T), !Ie(t)) {
-        if (ae && ee >= 0)
-          O.imageConnections.splice(ee, 1, ae);
-        else if (ee === -1) {
-          const fe = O.imageConnections.findIndex((Ne) => Ne.id === T.id);
-          fe >= 0 && O.imageConnections.splice(fe, 1);
+      }, Q = O.imageConnections.findIndex((pe) => pe.id === A.id), ie = Q >= 0 ? { ...O.imageConnections[Q] } : null;
+      if (Q >= 0 ? O.imageConnections.splice(Q, 1, A) : O.imageConnections.push(A), !Ie(t)) {
+        if (ie && Q >= 0)
+          O.imageConnections.splice(Q, 1, ie);
+        else if (Q === -1) {
+          const pe = O.imageConnections.findIndex((Ne) => Ne.id === A.id);
+          pe >= 0 && O.imageConnections.splice(pe, 1);
         }
         return;
       }
-      Co(qn(T.id), g.secret), i.value += 1, t.success(`已保存 NovelAI 站点「${T.name}」`), M.value = null;
+      Co(qn(A.id), g.secret), i.value += 1, t.success(`已保存 NovelAI 站点「${A.name}」`), M.value = null;
     }
-    const B = /* @__PURE__ */ ke(null);
+    const oe = /* @__PURE__ */ ke(null);
     function I() {
-      B.value = {
+      oe.value = {
         id: gt("comfy"),
         isNew: !0,
         name: `ComfyUI 服务器 ${r.value.length + 1}`,
@@ -10692,8 +10693,8 @@ const ev = {
         timeoutSec: "120"
       };
     }
-    function A(g) {
-      B.value = {
+    function $(g) {
+      oe.value = {
         id: g.id,
         isNew: !1,
         name: g.name,
@@ -10704,46 +10705,46 @@ const ev = {
         timeoutSec: String(Math.max(1, Math.round(g.timeoutMs / 1e3)))
       };
     }
-    function j() {
-      const g = B.value;
+    function U() {
+      const g = oe.value;
       if (!g) return;
-      const k = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120))), T = g.channel === "direct" ? g.authHeaderName.trim() : "", ee = {
+      const k = Math.max(1, Math.min(3600, Math.round(Number(g.timeoutSec) || 120))), A = g.channel === "direct" ? g.authHeaderName.trim() : "", Q = {
         id: g.id,
         type: "comfyui",
         name: g.name.trim() || "未命名 ComfyUI 服务器",
         channel: g.channel,
         endpoint: g.endpoint.trim(),
-        ...T ? { authHeaderName: T } : {},
+        ...A ? { authHeaderName: A } : {},
         timeoutMs: k * 1e3
-      }, ae = O.imageConnections.findIndex((Ne) => Ne.id === ee.id), fe = ae >= 0 ? { ...O.imageConnections[ae] } : null;
-      if (ae >= 0 ? O.imageConnections.splice(ae, 1, ee) : O.imageConnections.push(ee), !Ie(t)) {
-        if (fe && ae >= 0)
-          O.imageConnections.splice(ae, 1, fe);
-        else if (ae === -1) {
-          const Ne = O.imageConnections.findIndex((Re) => Re.id === ee.id);
+      }, ie = O.imageConnections.findIndex((Ne) => Ne.id === Q.id), pe = ie >= 0 ? { ...O.imageConnections[ie] } : null;
+      if (ie >= 0 ? O.imageConnections.splice(ie, 1, Q) : O.imageConnections.push(Q), !Ie(t)) {
+        if (pe && ie >= 0)
+          O.imageConnections.splice(ie, 1, pe);
+        else if (ie === -1) {
+          const Ne = O.imageConnections.findIndex((Re) => Re.id === Q.id);
           Ne >= 0 && O.imageConnections.splice(Ne, 1);
         }
         return;
       }
-      Co(Yn(ee.id), g.channel === "direct" ? g.secret : ""), i.value += 1, t.success(`已保存 ComfyUI 连接「${ee.name}」`), B.value = null;
+      Co(Yn(Q.id), g.channel === "direct" ? g.secret : ""), i.value += 1, t.success(`已保存 ComfyUI 连接「${Q.name}」`), oe.value = null;
     }
-    function pe(g) {
-      const k = O.profiles.find((ee) => ee.id === O.activeProfileId), T = k && k.backendType === g.type ? k : O.profiles.find((ee) => ee.backendType === g.type);
-      if (T)
-        T.connectionId = g.id;
+    function fe(g) {
+      const k = O.profiles.find((Q) => Q.id === O.activeProfileId), A = k && k.backendType === g.type ? k : O.profiles.find((Q) => Q.backendType === g.type);
+      if (A)
+        A.connectionId = g.id;
       else {
-        const ee = O.imageConnections.findIndex((ae) => ae.id === g.id);
-        if (ee > 0) {
-          const [ae] = O.imageConnections.splice(ee, 1);
-          ae && O.imageConnections.unshift(ae);
+        const Q = O.imageConnections.findIndex((ie) => ie.id === g.id);
+        if (Q > 0) {
+          const [ie] = O.imageConnections.splice(Q, 1);
+          ie && O.imageConnections.unshift(ie);
         }
       }
       Ie(t) && t.success(
-        T ? `已将「${g.name}」设为默认，并绑定至方案「${T.name}」` : `已将「${g.name}」设为默认连接`
+        A ? `已将「${g.name}」设为默认，并绑定至方案「${A.name}」` : `已将「${g.name}」设为默认连接`
       );
     }
-    async function Y(g) {
-      var fe, Ne, Re;
+    async function K(g) {
+      var pe, Ne, Re;
       const k = g.type === "nai" ? "NovelAI 站点" : "ComfyUI 服务器";
       if (!await n({
         title: `删除${k}`,
@@ -10751,14 +10752,14 @@ const ev = {
         confirmText: "确认删除",
         danger: !0
       })) return;
-      const ee = O.imageConnections.findIndex((Ke) => Ke.id === g.id);
-      ee >= 0 && O.imageConnections.splice(ee, 1), xs(g.type === "nai" ? qn(g.id) : Yn(g.id)), i.value += 1;
-      const ae = ((fe = O.imageConnections.find((Ke) => Ke.type === g.type)) == null ? void 0 : fe.id) ?? "";
+      const Q = O.imageConnections.findIndex((Ke) => Ke.id === g.id);
+      Q >= 0 && O.imageConnections.splice(Q, 1), xs(g.type === "nai" ? qn(g.id) : Yn(g.id)), i.value += 1;
+      const ie = ((pe = O.imageConnections.find((Ke) => Ke.type === g.type)) == null ? void 0 : pe.id) ?? "";
       for (const Ke of O.profiles)
-        Ke.backendType === g.type && Ke.connectionId === g.id && (Ke.connectionId = ae);
-      g.type === "nai" && ((Ne = M.value) == null ? void 0 : Ne.id) === g.id && (M.value = null), g.type === "comfyui" && ((Re = B.value) == null ? void 0 : Re.id) === g.id && (B.value = null), Ie(t) && t.success(`已删除「${g.name}」并清理本机密钥`);
+        Ke.backendType === g.type && Ke.connectionId === g.id && (Ke.connectionId = ie);
+      g.type === "nai" && ((Ne = M.value) == null ? void 0 : Ne.id) === g.id && (M.value = null), g.type === "comfyui" && ((Re = oe.value) == null ? void 0 : Re.id) === g.id && (oe.value = null), Ie(t) && t.success(`已删除「${g.name}」并清理本机密钥`);
     }
-    return (g, k) => (C(), P("div", Mv, [
+    return (g, k) => (C(), T("div", Mv, [
       k[61] || (k[61] = l("header", { class: "ink-page-header" }, [
         l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "API 连接库"),
@@ -10777,7 +10778,7 @@ const ev = {
             ]),
             k[28] || (k[28] = l("p", { class: "ink-section-desc" }, " 用于阶段一选句与画面提示词撰写，经酒馆代理转发，不污染主聊天上下文。 ", -1))
           ]),
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "add-llm",
@@ -10801,7 +10802,7 @@ const ev = {
           description: "添加一个 OpenAI 兼容反代或跟随酒馆主 API，即可开始划句写词。"
         }, {
           default: G(() => [
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               onClick: x
@@ -10817,52 +10818,52 @@ const ev = {
             })
           ]),
           _: 1
-        })) : a.value.length > 0 ? (C(), P("div", Rv, [
-          (C(!0), P(me, null, Le(a.value, (T) => {
-            var ee;
-            return C(), P("div", {
-              key: T.id,
-              class: de(["ink-list-row", { "ink-list-row--editing": ((ee = d.value) == null ? void 0 : ee.id) === T.id }]),
-              "data-ink-llm-id": T.id
+        })) : a.value.length > 0 ? (C(), T("div", Rv, [
+          (C(!0), T(me, null, Le(a.value, (A) => {
+            var Q;
+            return C(), T("div", {
+              key: A.id,
+              class: de(["ink-list-row", { "ink-list-row--editing": ((Q = d.value) == null ? void 0 : Q.id) === A.id }]),
+              "data-ink-llm-id": A.id
             }, [
               l("div", Vv, [
                 l("div", Uv, [
-                  l("span", jv, z(T.name), 1),
-                  p(O).activeLlmConnectionId === T.id ? (C(), P("span", Hv, " 当前默认 ")) : J("", !0),
-                  l("span", Fv, z(T.mode === "st_main" ? "跟随酒馆主 API" : "自定义反代"), 1),
-                  T.mode === "custom" ? (C(), P("span", {
+                  l("span", jv, z(A.name), 1),
+                  p(O).activeLlmConnectionId === A.id ? (C(), T("span", Hv, " 当前默认 ")) : B("", !0),
+                  l("span", Fv, z(A.mode === "st_main" ? "跟随酒馆主 API" : "自定义反代"), 1),
+                  A.mode === "custom" ? (C(), T("span", {
                     key: 1,
                     class: de([
                       "ink-badge",
-                      s(p(Gn)(T.id)) ? "ink-badge--success" : "ink-badge--warning"
+                      s(p(Gn)(A.id)) ? "ink-badge--success" : "ink-badge--warning"
                     ])
-                  }, z(s(p(Gn)(T.id)) ? "已存本机密钥" : "未填密钥"), 3)) : J("", !0)
+                  }, z(s(p(Gn)(A.id)) ? "已存本机密钥" : "未填密钥"), 3)) : B("", !0)
                 ]),
                 l("div", Bv, [
-                  T.mode === "custom" ? (C(), P("span", Jv, z(T.baseUrl || "未填 Base URL"), 1)) : J("", !0),
-                  T.model ? (C(), P("span", Kv, "模型：" + z(T.model), 1)) : J("", !0),
-                  l("span", null, z(T.stream ? "流式收齐" : "非流式"), 1),
-                  l("span", null, "超时 " + z(Math.round(T.timeoutMs / 1e3)) + "s", 1)
+                  A.mode === "custom" ? (C(), T("span", Jv, z(A.baseUrl || "未填 Base URL"), 1)) : B("", !0),
+                  A.model ? (C(), T("span", Kv, "模型：" + z(A.model), 1)) : B("", !0),
+                  l("span", null, z(A.stream ? "流式收齐" : "非流式"), 1),
+                  l("span", null, "超时 " + z(Math.round(A.timeoutMs / 1e3)) + "s", 1)
                 ])
               ]),
               l("div", Wv, [
-                p(O).activeLlmConnectionId !== T.id ? (C(), $e(p(ie), {
+                p(O).activeLlmConnectionId !== A.id ? (C(), $e(p(ne), {
                   key: 0,
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "set-default-llm",
-                  onClick: (ae) => $(T)
+                  onClick: (ie) => P(A)
                 }, {
                   default: G(() => [...k[31] || (k[31] = [
                     he(" 设为默认 ", -1)
                   ])]),
                   _: 1
-                }, 8, ["onClick"])) : J("", !0),
-                h(p(ie), {
+                }, 8, ["onClick"])) : B("", !0),
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "edit-llm",
-                  onClick: (ae) => E(T)
+                  onClick: (ie) => E(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -10873,11 +10874,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "delete-llm",
-                  onClick: (ae) => R(T)
+                  onClick: (ie) => R(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -10891,11 +10892,11 @@ const ev = {
               ])
             ], 10, Dv);
           }), 128))
-        ])) : J("", !0),
-        d.value ? (C(), P("div", Gv, [
+        ])) : B("", !0),
+        d.value ? (C(), T("div", Gv, [
           l("div", qv, [
             l("h4", Yv, z(d.value.isNew ? "新建提示词 LLM 渠道" : "编辑提示词 LLM 渠道"), 1),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
@@ -10914,7 +10915,7 @@ const ev = {
           l("div", Zv, [
             h(p(we), {
               modelValue: d.value.name,
-              "onUpdate:modelValue": k[0] || (k[0] = (T) => d.value.name = T),
+              "onUpdate:modelValue": k[0] || (k[0] = (A) => d.value.name = A),
               label: "渠道名称",
               placeholder: "例如：DeepSeek / Claude 反代"
             }, null, 8, ["modelValue"]),
@@ -10925,18 +10926,18 @@ const ev = {
                   type: "button",
                   class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.mode === "custom" }]),
                   "data-ink-llm-mode": "custom",
-                  onClick: k[1] || (k[1] = (T) => d.value.mode = "custom")
+                  onClick: k[1] || (k[1] = (A) => d.value.mode = "custom")
                 }, " 自定义 OpenAI 兼容反代 ", 2),
                 l("button", {
                   type: "button",
                   class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.mode === "st_main" }]),
                   "data-ink-llm-mode": "st_main",
-                  onClick: k[2] || (k[2] = (T) => d.value.mode = "st_main")
+                  onClick: k[2] || (k[2] = (A) => d.value.mode = "st_main")
                 }, " 跟随酒馆主 API ", 2)
               ])
             ])
           ]),
-          d.value.mode === "st_main" ? (C(), P("div", eb, [
+          d.value.mode === "st_main" ? (C(), T("div", eb, [
             h(p(q), {
               name: "info",
               size: 15,
@@ -10946,10 +10947,10 @@ const ev = {
               l("span", { class: "ink-callout-title" }, "跟随酒馆主 API 模式说明"),
               l("span", null, " 仅复用酒馆当前主聊天补全 API 的连接地址与鉴权，绝不携带主聊天历史记录与主提示词预设，仍保持独立的低 Token 写词上下文。 ")
             ], -1))
-          ])) : (C(), P("div", tb, [
+          ])) : (C(), T("div", tb, [
             h(p(we), {
               modelValue: d.value.baseUrl,
-              "onUpdate:modelValue": k[3] || (k[3] = (T) => d.value.baseUrl = T),
+              "onUpdate:modelValue": k[3] || (k[3] = (A) => d.value.baseUrl = A),
               type: "url",
               label: "Base URL（OpenAI 兼容地址）",
               placeholder: "https://api.example.com/v1",
@@ -10957,7 +10958,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: d.value.secret,
-              "onUpdate:modelValue": k[4] || (k[4] = (T) => d.value.secret = T),
+              "onUpdate:modelValue": k[4] || (k[4] = (A) => d.value.secret = A),
               type: "password",
               label: "API Key（本机保存）",
               placeholder: "sk-...",
@@ -10970,18 +10971,18 @@ const ev = {
             l("div", ib, [
               h(p(we), {
                 modelValue: d.value.model,
-                "onUpdate:modelValue": k[5] || (k[5] = (T) => d.value.model = T),
+                "onUpdate:modelValue": k[5] || (k[5] = (A) => d.value.model = A),
                 label: "模型名称",
                 placeholder: "例如：gpt-4o-mini / claude-sonnet-4-5",
                 "data-ink-input": "llm-model"
               }, null, 8, ["modelValue"])
             ]),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "md",
               loading: m.value,
               "data-ink-action": "fetch-llm-models",
-              onClick: U
+              onClick: j
             }, {
               default: G(() => [
                 h(p(q), {
@@ -10992,7 +10993,7 @@ const ev = {
               ]),
               _: 1
             }, 8, ["loading"]),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "md",
               loading: _.value,
@@ -11015,11 +11016,11 @@ const ev = {
             options: b.value,
             label: "从已拉取列表快速选择模型",
             placeholder: "选择一个模型...",
-            "onUpdate:modelValue": k[6] || (k[6] = (T) => {
-              d.value && (d.value.model = String(T));
+            "onUpdate:modelValue": k[6] || (k[6] = (A) => {
+              d.value && (d.value.model = String(A));
             })
-          }, null, 8, ["model-value", "options"])) : J("", !0),
-          y.value ? (C(), P("div", {
+          }, null, 8, ["model-value", "options"])) : B("", !0),
+          y.value ? (C(), T("div", {
             key: 3,
             class: de(["ink-callout", y.value.ok ? "ink-callout--accent" : "ink-callout--danger"]),
             "data-ink-llm-test-result": ""
@@ -11032,17 +11033,17 @@ const ev = {
             l("div", ab, [
               l("span", null, z(y.value.message), 1)
             ])
-          ], 2)) : J("", !0),
+          ], 2)) : B("", !0),
           h(p(gi), {
             modelValue: d.value.stream,
-            "onUpdate:modelValue": k[7] || (k[7] = (T) => d.value.stream = T),
+            "onUpdate:modelValue": k[7] || (k[7] = (A) => d.value.stream = A),
             label: "流式收齐响应",
             description: "推荐，防 524 超时：中转站非流式生成思考模型或长回复时容易触发网关超时。"
           }, null, 8, ["modelValue"]),
           l("div", ob, [
             h(p(we), {
               modelValue: d.value.temperature,
-              "onUpdate:modelValue": k[8] || (k[8] = (T) => d.value.temperature = T),
+              "onUpdate:modelValue": k[8] || (k[8] = (A) => d.value.temperature = A),
               type: "number",
               label: "温度 (Temperature)",
               min: 0,
@@ -11051,7 +11052,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: d.value.maxTokens,
-              "onUpdate:modelValue": k[9] || (k[9] = (T) => d.value.maxTokens = T),
+              "onUpdate:modelValue": k[9] || (k[9] = (A) => d.value.maxTokens = A),
               type: "number",
               label: "最大输出 Token",
               min: 1,
@@ -11060,7 +11061,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: d.value.timeoutSec,
-              "onUpdate:modelValue": k[10] || (k[10] = (T) => d.value.timeoutSec = T),
+              "onUpdate:modelValue": k[10] || (k[10] = (A) => d.value.timeoutSec = A),
               type: "number",
               label: "超时时间（秒）",
               min: 1,
@@ -11069,7 +11070,7 @@ const ev = {
             }, null, 8, ["modelValue"])
           ]),
           l("div", rb, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               onClick: L
@@ -11079,7 +11080,7 @@ const ev = {
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "save-llm",
@@ -11091,7 +11092,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]),
       l("section", sb, [
         l("div", lb, [
@@ -11105,7 +11106,7 @@ const ev = {
             ]),
             k[41] || (k[41] = l("p", { class: "ink-section-desc" }, " 支持官方与第三方兼容站点，自动解包 ZIP / PNG / WebP / Base64 / JSON 响应。 ", -1))
           ]),
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "add-nai",
@@ -11129,7 +11130,7 @@ const ev = {
           description: "添加官方或第三方兼容 NAI 站点，站点波动时可随时一键切换。"
         }, {
           default: G(() => [
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               onClick: H
@@ -11145,49 +11146,49 @@ const ev = {
             })
           ]),
           _: 1
-        })) : o.value.length > 0 ? (C(), P("div", ub, [
-          (C(!0), P(me, null, Le(o.value, (T) => {
-            var ee;
-            return C(), P("div", {
-              key: T.id,
-              class: de(["ink-list-row", { "ink-list-row--editing": ((ee = M.value) == null ? void 0 : ee.id) === T.id }]),
-              "data-ink-nai-id": T.id
+        })) : o.value.length > 0 ? (C(), T("div", ub, [
+          (C(!0), T(me, null, Le(o.value, (A) => {
+            var Q;
+            return C(), T("div", {
+              key: A.id,
+              class: de(["ink-list-row", { "ink-list-row--editing": ((Q = M.value) == null ? void 0 : Q.id) === A.id }]),
+              "data-ink-nai-id": A.id
             }, [
               l("div", pb, [
                 l("div", mb, [
-                  l("span", gb, z(T.name), 1),
-                  u("nai") === T.id ? (C(), P("span", kb, " 默认 ")) : J("", !0),
+                  l("span", gb, z(A.name), 1),
+                  u("nai") === A.id ? (C(), T("span", kb, " 默认 ")) : B("", !0),
                   l("span", {
                     class: de([
                       "ink-badge",
-                      s(p(qn)(T.id)) ? "ink-badge--success" : "ink-badge--warning"
+                      s(p(qn)(A.id)) ? "ink-badge--success" : "ink-badge--warning"
                     ])
-                  }, z(s(p(qn)(T.id)) ? "已存本机密钥" : "未填密钥"), 3)
+                  }, z(s(p(qn)(A.id)) ? "已存本机密钥" : "未填密钥"), 3)
                 ]),
                 l("div", hb, [
-                  l("span", vb, z(T.endpoint), 1),
-                  l("span", null, z(T.autoAppendPath ? "自动补全路径" : "使用完整路径"), 1),
-                  l("span", null, "超时 " + z(Math.round(T.timeoutMs / 1e3)) + "s", 1)
+                  l("span", vb, z(A.endpoint), 1),
+                  l("span", null, z(A.autoAppendPath ? "自动补全路径" : "使用完整路径"), 1),
+                  l("span", null, "超时 " + z(Math.round(A.timeoutMs / 1e3)) + "s", 1)
                 ])
               ]),
               l("div", bb, [
-                u("nai") !== T.id ? (C(), $e(p(ie), {
+                u("nai") !== A.id ? (C(), $e(p(ne), {
                   key: 0,
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "set-default-nai",
-                  onClick: (ae) => pe(T)
+                  onClick: (ie) => fe(A)
                 }, {
                   default: G(() => [...k[44] || (k[44] = [
                     he(" 设为默认 ", -1)
                   ])]),
                   _: 1
-                }, 8, ["onClick"])) : J("", !0),
-                h(p(ie), {
+                }, 8, ["onClick"])) : B("", !0),
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "edit-nai",
-                  onClick: (ae) => F(T)
+                  onClick: (ie) => F(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -11198,11 +11199,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "delete-nai",
-                  onClick: (ae) => Y(T)
+                  onClick: (ie) => K(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -11216,16 +11217,16 @@ const ev = {
               ])
             ], 10, fb);
           }), 128))
-        ])) : J("", !0),
-        M.value ? (C(), P("div", xb, [
+        ])) : B("", !0),
+        M.value ? (C(), T("div", xb, [
           l("div", yb, [
             l("h4", wb, z(M.value.isNew ? "新建 NovelAI 站点" : "编辑 NovelAI 站点"), 1),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
               "aria-label": "取消编辑",
-              onClick: k[11] || (k[11] = (T) => M.value = null)
+              onClick: k[11] || (k[11] = (A) => M.value = null)
             }, {
               default: G(() => [
                 h(p(q), {
@@ -11239,13 +11240,13 @@ const ev = {
           l("div", Sb, [
             h(p(we), {
               modelValue: M.value.name,
-              "onUpdate:modelValue": k[12] || (k[12] = (T) => M.value.name = T),
+              "onUpdate:modelValue": k[12] || (k[12] = (A) => M.value.name = A),
               label: "站点名称",
               placeholder: "例如：NovelAI 官方 / 第三方反代站"
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: M.value.endpoint,
-              "onUpdate:modelValue": k[13] || (k[13] = (T) => M.value.endpoint = T),
+              "onUpdate:modelValue": k[13] || (k[13] = (A) => M.value.endpoint = A),
               type: "url",
               label: "站点地址",
               placeholder: "https://image.novelai.net",
@@ -11254,7 +11255,7 @@ const ev = {
           ]),
           h(p(gi), {
             modelValue: M.value.autoAppendPath,
-            "onUpdate:modelValue": k[14] || (k[14] = (T) => M.value.autoAppendPath = T),
+            "onUpdate:modelValue": k[14] || (k[14] = (A) => M.value.autoAppendPath = A),
             label: "自动补全生图路径 (/ai/generate-image)",
             description: "开启时只填域名或前缀会自动拼接 /ai/generate-image；已填完整路径则原样保留。"
           }, null, 8, ["modelValue"]),
@@ -11262,14 +11263,14 @@ const ev = {
             k[47] || (k[47] = l("span", { class: "ink-endpoint-preview-label" }, "实际请求地址预览", -1)),
             l("span", {
               class: de(
-                ne.value.ok ? "ink-endpoint-preview-url" : "ink-endpoint-preview-err"
+                te.value.ok ? "ink-endpoint-preview-url" : "ink-endpoint-preview-err"
               )
-            }, z(ne.value.text), 3)
+            }, z(te.value.text), 3)
           ]),
           l("div", Cb, [
             h(p(we), {
               modelValue: M.value.secret,
-              "onUpdate:modelValue": k[15] || (k[15] = (T) => M.value.secret = T),
+              "onUpdate:modelValue": k[15] || (k[15] = (A) => M.value.secret = A),
               type: "password",
               label: "NovelAI API Key / Persistent Token",
               placeholder: "pst-...",
@@ -11279,7 +11280,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: M.value.timeoutSec,
-              "onUpdate:modelValue": k[16] || (k[16] = (T) => M.value.timeoutSec = T),
+              "onUpdate:modelValue": k[16] || (k[16] = (A) => M.value.timeoutSec = A),
               type: "number",
               label: "超时时间（秒）",
               min: 1,
@@ -11299,21 +11300,21 @@ const ev = {
             ], -1))
           ]),
           l("div", $b, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
-              onClick: k[17] || (k[17] = (T) => M.value = null)
+              onClick: k[17] || (k[17] = (A) => M.value = null)
             }, {
               default: G(() => [...k[49] || (k[49] = [
                 he("取消", -1)
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "save-nai",
-              onClick: te
+              onClick: ee
             }, {
               default: G(() => [...k[50] || (k[50] = [
                 he(" 保存站点 ", -1)
@@ -11321,7 +11322,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]),
       l("section", Pb, [
         l("div", Tb, [
@@ -11335,7 +11336,7 @@ const ev = {
             ]),
             k[52] || (k[52] = l("p", { class: "ink-section-desc" }, " 支持 Anima、Moss 等自定义 API 工作流，提供酒馆代理与浏览器直连双通道。 ", -1))
           ]),
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "add-comfy",
@@ -11351,7 +11352,7 @@ const ev = {
             _: 1
           })
         ]),
-        r.value.length === 0 && !B.value ? (C(), $e(p(Mn), {
+        r.value.length === 0 && !oe.value ? (C(), $e(p(Mn), {
           key: 0,
           compact: "",
           icon: "sliders",
@@ -11359,7 +11360,7 @@ const ev = {
           description: "默认推荐使用酒馆服务端代理通道，免配置 ComfyUI 跨域参数。"
         }, {
           default: G(() => [
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               onClick: I
@@ -11375,50 +11376,50 @@ const ev = {
             })
           ]),
           _: 1
-        })) : r.value.length > 0 ? (C(), P("div", Mb, [
-          (C(!0), P(me, null, Le(r.value, (T) => {
-            var ee;
-            return C(), P("div", {
-              key: T.id,
-              class: de(["ink-list-row", { "ink-list-row--editing": ((ee = B.value) == null ? void 0 : ee.id) === T.id }]),
-              "data-ink-comfy-id": T.id
+        })) : r.value.length > 0 ? (C(), T("div", Mb, [
+          (C(!0), T(me, null, Le(r.value, (A) => {
+            var Q;
+            return C(), T("div", {
+              key: A.id,
+              class: de(["ink-list-row", { "ink-list-row--editing": ((Q = oe.value) == null ? void 0 : Q.id) === A.id }]),
+              "data-ink-comfy-id": A.id
             }, [
               l("div", Ob, [
                 l("div", Lb, [
-                  l("span", zb, z(T.name), 1),
-                  u("comfyui") === T.id ? (C(), P("span", Rb, " 默认 ")) : J("", !0),
-                  l("span", Db, z(T.channel === "st_proxy" ? "酒馆代理（免 CORS）" : "浏览器直连"), 1),
-                  T.channel === "direct" && T.authHeaderName ? (C(), P("span", {
+                  l("span", zb, z(A.name), 1),
+                  u("comfyui") === A.id ? (C(), T("span", Rb, " 默认 ")) : B("", !0),
+                  l("span", Db, z(A.channel === "st_proxy" ? "酒馆代理（免 CORS）" : "浏览器直连"), 1),
+                  A.channel === "direct" && A.authHeaderName ? (C(), T("span", {
                     key: 1,
                     class: de([
                       "ink-badge",
-                      s(p(Yn)(T.id)) ? "ink-badge--success" : "ink-badge--muted"
+                      s(p(Yn)(A.id)) ? "ink-badge--success" : "ink-badge--muted"
                     ])
-                  }, z(s(p(Yn)(T.id)) ? `鉴权头 ${T.authHeaderName}` : "未填鉴权值"), 3)) : J("", !0)
+                  }, z(s(p(Yn)(A.id)) ? `鉴权头 ${A.authHeaderName}` : "未填鉴权值"), 3)) : B("", !0)
                 ]),
                 l("div", Vb, [
-                  l("span", Ub, z(T.endpoint), 1),
-                  l("span", null, "超时 " + z(Math.round(T.timeoutMs / 1e3)) + "s", 1)
+                  l("span", Ub, z(A.endpoint), 1),
+                  l("span", null, "超时 " + z(Math.round(A.timeoutMs / 1e3)) + "s", 1)
                 ])
               ]),
               l("div", jb, [
-                u("comfyui") !== T.id ? (C(), $e(p(ie), {
+                u("comfyui") !== A.id ? (C(), $e(p(ne), {
                   key: 0,
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "set-default-comfy",
-                  onClick: (ae) => pe(T)
+                  onClick: (ie) => fe(A)
                 }, {
                   default: G(() => [...k[55] || (k[55] = [
                     he(" 设为默认 ", -1)
                   ])]),
                   _: 1
-                }, 8, ["onClick"])) : J("", !0),
-                h(p(ie), {
+                }, 8, ["onClick"])) : B("", !0),
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "edit-comfy",
-                  onClick: (ae) => A(T)
+                  onClick: (ie) => $(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -11429,11 +11430,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "delete-comfy",
-                  onClick: (ae) => Y(T)
+                  onClick: (ie) => K(A)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -11447,16 +11448,16 @@ const ev = {
               ])
             ], 10, Nb);
           }), 128))
-        ])) : J("", !0),
-        B.value ? (C(), P("div", Hb, [
+        ])) : B("", !0),
+        oe.value ? (C(), T("div", Hb, [
           l("div", Fb, [
-            l("h4", Bb, z(B.value.isNew ? "新建 ComfyUI 服务器" : "编辑 ComfyUI 服务器"), 1),
-            h(p(ie), {
+            l("h4", Bb, z(oe.value.isNew ? "新建 ComfyUI 服务器" : "编辑 ComfyUI 服务器"), 1),
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
               "aria-label": "取消编辑",
-              onClick: k[18] || (k[18] = (T) => B.value = null)
+              onClick: k[18] || (k[18] = (A) => oe.value = null)
             }, {
               default: G(() => [
                 h(p(q), {
@@ -11469,8 +11470,8 @@ const ev = {
           ]),
           l("div", Jb, [
             h(p(we), {
-              modelValue: B.value.name,
-              "onUpdate:modelValue": k[19] || (k[19] = (T) => B.value.name = T),
+              modelValue: oe.value.name,
+              "onUpdate:modelValue": k[19] || (k[19] = (A) => oe.value.name = A),
               label: "连接名称",
               placeholder: "例如：本机 ComfyUI / 远端租卡机"
             }, null, 8, ["modelValue"]),
@@ -11479,44 +11480,44 @@ const ev = {
               l("div", Wb, [
                 l("button", {
                   type: "button",
-                  class: de(["ink-segmented-btn", { "ink-segmented-btn--active": B.value.channel === "st_proxy" }]),
+                  class: de(["ink-segmented-btn", { "ink-segmented-btn--active": oe.value.channel === "st_proxy" }]),
                   "data-ink-comfy-channel": "st_proxy",
-                  onClick: k[20] || (k[20] = (T) => B.value.channel = "st_proxy")
+                  onClick: k[20] || (k[20] = (A) => oe.value.channel = "st_proxy")
                 }, " 酒馆代理（默认推荐） ", 2),
                 l("button", {
                   type: "button",
-                  class: de(["ink-segmented-btn", { "ink-segmented-btn--active": B.value.channel === "direct" }]),
+                  class: de(["ink-segmented-btn", { "ink-segmented-btn--active": oe.value.channel === "direct" }]),
                   "data-ink-comfy-channel": "direct",
-                  onClick: k[21] || (k[21] = (T) => B.value.channel = "direct")
+                  onClick: k[21] || (k[21] = (A) => oe.value.channel = "direct")
                 }, " 浏览器直连 ", 2)
               ])
             ])
           ]),
           l("div", {
-            class: de(["ink-callout", B.value.channel === "st_proxy" ? "ink-callout--info" : "ink-callout--warning"])
+            class: de(["ink-callout", oe.value.channel === "st_proxy" ? "ink-callout--info" : "ink-callout--warning"])
           }, [
             h(p(q), {
-              name: B.value.channel === "st_proxy" ? "info" : "alert",
+              name: oe.value.channel === "st_proxy" ? "info" : "alert",
               size: 15,
               class: "ink-callout-icon"
             }, null, 8, ["name"]),
             l("div", Gb, [
-              l("span", qb, z(B.value.channel === "st_proxy" ? "酒馆服务端代理通道（免 CORS）" : "浏览器直连通道（多人共享队列精准删队）"), 1),
-              B.value.channel === "st_proxy" ? (C(), P("span", Yb, " 经酒馆内置 /api/sd/comfy/* 转发，无需在 ComfyUI 启动参数中添加 --enable-cors-header。 ")) : (C(), P("span", Zb, " 需 ComfyUI 开启 --enable-cors-header。多人共享同一 ComfyUI 队列时，取消任务会精准匹配当前请求的 prompt_id / client_id，仅中断或从队列删除本任务，绝不误删他人任务。 "))
+              l("span", qb, z(oe.value.channel === "st_proxy" ? "酒馆服务端代理通道（免 CORS）" : "浏览器直连通道（多人共享队列精准删队）"), 1),
+              oe.value.channel === "st_proxy" ? (C(), T("span", Yb, " 经酒馆内置 /api/sd/comfy/* 转发，无需在 ComfyUI 启动参数中添加 --enable-cors-header。 ")) : (C(), T("span", Zb, " 需 ComfyUI 开启 --enable-cors-header。多人共享同一 ComfyUI 队列时，取消任务会精准匹配当前请求的 prompt_id / client_id，仅中断或从队列删除本任务，绝不误删他人任务。 "))
             ])
           ], 2),
           l("div", Xb, [
             h(p(we), {
-              modelValue: B.value.endpoint,
-              "onUpdate:modelValue": k[22] || (k[22] = (T) => B.value.endpoint = T),
+              modelValue: oe.value.endpoint,
+              "onUpdate:modelValue": k[22] || (k[22] = (A) => oe.value.endpoint = A),
               type: "url",
               label: "ComfyUI 服务器地址",
               placeholder: "http://127.0.0.1:8188",
               "data-ink-input": "comfy-endpoint"
             }, null, 8, ["modelValue"]),
             h(p(we), {
-              modelValue: B.value.timeoutSec,
-              "onUpdate:modelValue": k[23] || (k[23] = (T) => B.value.timeoutSec = T),
+              modelValue: oe.value.timeoutSec,
+              "onUpdate:modelValue": k[23] || (k[23] = (A) => oe.value.timeoutSec = A),
               type: "number",
               label: "超时时间（秒）",
               min: 1,
@@ -11524,17 +11525,17 @@ const ev = {
               step: "10"
             }, null, 8, ["modelValue"])
           ]),
-          B.value.channel === "direct" ? (C(), P("div", Qb, [
+          oe.value.channel === "direct" ? (C(), T("div", Qb, [
             h(p(we), {
-              modelValue: B.value.authHeaderName,
-              "onUpdate:modelValue": k[24] || (k[24] = (T) => B.value.authHeaderName = T),
+              modelValue: oe.value.authHeaderName,
+              "onUpdate:modelValue": k[24] || (k[24] = (A) => oe.value.authHeaderName = A),
               label: "自定义鉴权请求头名称（可选）",
               placeholder: "例如：Authorization 或 X-API-Key",
               "data-ink-input": "comfy-auth-header"
             }, null, 8, ["modelValue"]),
             h(p(we), {
-              modelValue: B.value.secret,
-              "onUpdate:modelValue": k[25] || (k[25] = (T) => B.value.secret = T),
+              modelValue: oe.value.secret,
+              "onUpdate:modelValue": k[25] || (k[25] = (A) => oe.value.secret = A),
               type: "password",
               label: "本机鉴权值（可选）",
               placeholder: "Bearer xxx 或密钥值",
@@ -11542,23 +11543,23 @@ const ev = {
               hint: "仅存本机浏览器，不随设置导出",
               "data-ink-input": "comfy-secret"
             }, null, 8, ["modelValue"])
-          ])) : J("", !0),
+          ])) : B("", !0),
           l("div", e1, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
-              onClick: k[26] || (k[26] = (T) => B.value = null)
+              onClick: k[26] || (k[26] = (A) => oe.value = null)
             }, {
               default: G(() => [...k[59] || (k[59] = [
                 he("取消", -1)
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "save-comfy",
-              onClick: j
+              onClick: U
             }, {
               default: G(() => [...k[60] || (k[60] = [
                 he(" 保存连接 ", -1)
@@ -11566,7 +11567,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ])
     ]));
   }
@@ -11677,7 +11678,7 @@ const ev = {
       cancelled: "ink-badge--muted",
       error: "ink-badge--danger"
     };
-    return (y, b) => (C(), P("div", n1, [
+    return (y, b) => (C(), T("div", n1, [
       b[18] || (b[18] = l("header", { class: "ink-page-header" }, [
         l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "排错调试日志中心"),
@@ -11686,7 +11687,7 @@ const ev = {
       ], -1)),
       l("div", i1, [
         l("div", a1, [
-          (C(!0), P(me, null, Le(o.value, (x) => (C(), P("button", {
+          (C(!0), T(me, null, Le(o.value, (x) => (C(), T("button", {
             key: x.id,
             type: "button",
             role: "tab",
@@ -11699,7 +11700,7 @@ const ev = {
             l("span", r1, z(x.count), 1)
           ], 10, o1))), 128))
         ]),
-        h(p(ie), {
+        h(p(ne), {
           variant: "ghost",
           size: "sm",
           disabled: p(et).length === 0,
@@ -11721,8 +11722,8 @@ const ev = {
         icon: "terminal",
         title: p(et).length === 0 ? "暂无调用记录" : "当前筛选条件下没有日志",
         description: p(et).length === 0 ? "执行一次划句写词或生图后，这里会完整记录脱敏后的请求入参、思考块与响应详情。" : "切换上方筛选胶囊查看其他阶段的调用日志。"
-      }, null, 8, ["title", "description"])) : (C(), P("div", s1, [
-        (C(!0), P(me, null, Le(r.value, (x) => (C(), P("div", {
+      }, null, 8, ["title", "description"])) : (C(), T("div", s1, [
+        (C(!0), T(me, null, Le(r.value, (x) => (C(), T("div", {
           key: x.id,
           class: "ink-log-item",
           "data-ink-log-id": x.id,
@@ -11750,21 +11751,21 @@ const ev = {
                 l("span", {
                   class: de(["ink-badge", _[x.status]])
                 }, z(m[x.status]), 3),
-                x.messageId !== void 0 ? (C(), P("span", p1, " #" + z(x.messageId) + z(x.swipeId !== void 0 ? ` · swipe ${x.swipeId}` : ""), 1)) : J("", !0),
-                x.durationMs !== void 0 ? (C(), P("span", m1, z(x.durationMs) + "ms ", 1)) : J("", !0),
-                x.httpStatus !== void 0 ? (C(), P("span", {
+                x.messageId !== void 0 ? (C(), T("span", p1, " #" + z(x.messageId) + z(x.swipeId !== void 0 ? ` · swipe ${x.swipeId}` : ""), 1)) : B("", !0),
+                x.durationMs !== void 0 ? (C(), T("span", m1, z(x.durationMs) + "ms ", 1)) : B("", !0),
+                x.httpStatus !== void 0 ? (C(), T("span", {
                   key: 2,
                   class: de(["ink-badge ink-badge--mono", x.httpStatus >= 400 ? "ink-badge--danger" : "ink-badge--muted"])
-                }, " HTTP " + z(x.httpStatus), 3)) : J("", !0)
+                }, " HTTP " + z(x.httpStatus), 3)) : B("", !0)
               ]),
-              x.errorSummary ? (C(), P("div", g1, z(x.errorSummary), 1)) : J("", !0)
+              x.errorSummary ? (C(), T("div", g1, z(x.errorSummary), 1)) : B("", !0)
             ]),
             l("div", {
               class: "ink-log-summary-right",
               onClick: b[0] || (b[0] = rt(() => {
               }, ["stop"]))
             }, [
-              h(p(ie), {
+              h(p(ne), {
                 variant: "secondary",
                 size: "sm",
                 "data-ink-action": "copy-log-json",
@@ -11786,8 +11787,8 @@ const ev = {
               }, null, 8, ["class"])
             ])
           ], 40, d1),
-          i[x.id] ? (C(), P("div", k1, [
-            x.kind === "llm" && x.llmDetail ? (C(), P(me, { key: 0 }, [
+          i[x.id] ? (C(), T("div", k1, [
+            x.kind === "llm" && x.llmDetail ? (C(), T(me, { key: 0 }, [
               l("div", h1, [
                 l("div", v1, [
                   b[3] || (b[3] = l("span", { class: "ink-kv-label" }, "请求 URL", -1)),
@@ -11802,7 +11803,7 @@ const ev = {
                   l("span", S1, z(x.llmDetail.stream ? "流式 (SSE)" : "非流式"), 1)
                 ])
               ]),
-              x.llmDetail.thinkContent ? (C(), P("div", _1, [
+              x.llmDetail.thinkContent ? (C(), T("div", _1, [
                 l("span", C1, [
                   h(p(q), {
                     name: "sparkles",
@@ -11811,24 +11812,24 @@ const ev = {
                   b[6] || (b[6] = l("span", null, "思考模型 <think> 原文（已自动剥离，不影响草稿解析）", -1))
                 ]),
                 l("pre", I1, z(x.llmDetail.thinkContent), 1)
-              ])) : J("", !0),
+              ])) : B("", !0),
               l("div", $1, [
                 b[7] || (b[7] = l("span", { class: "ink-detail-label" }, "发送消息 (messages)", -1)),
                 l("pre", P1, z(f(x.llmDetail.messages)), 1)
               ]),
-              x.llmDetail.rawResponse !== void 0 ? (C(), P("div", T1, [
+              x.llmDetail.rawResponse !== void 0 ? (C(), T("div", T1, [
                 b[8] || (b[8] = l("span", { class: "ink-detail-label" }, "模型原始回复 (rawResponse)", -1)),
                 l("pre", A1, z(x.llmDetail.rawResponse), 1)
-              ])) : J("", !0),
-              x.llmDetail.parsedDraft !== void 0 ? (C(), P("div", E1, [
+              ])) : B("", !0),
+              x.llmDetail.parsedDraft !== void 0 ? (C(), T("div", E1, [
                 b[9] || (b[9] = l("span", { class: "ink-detail-label" }, "解析后的结构化草稿 (parsedDraft)", -1)),
                 l("pre", M1, z(f(x.llmDetail.parsedDraft)), 1)
-              ])) : J("", !0),
-              x.llmDetail.errorRaw ? (C(), P("div", N1, [
+              ])) : B("", !0),
+              x.llmDetail.errorRaw ? (C(), T("div", N1, [
                 b[10] || (b[10] = l("span", { class: "ink-detail-label" }, "报错原文 (errorRaw)", -1)),
                 l("pre", O1, z(x.llmDetail.errorRaw), 1)
-              ])) : J("", !0)
-            ], 64)) : x.kind === "image" && x.imageDetail ? (C(), P(me, { key: 1 }, [
+              ])) : B("", !0)
+            ], 64)) : x.kind === "image" && x.imageDetail ? (C(), T(me, { key: 1 }, [
               l("div", L1, [
                 l("div", z1, [
                   b[11] || (b[11] = l("span", { class: "ink-kv-label" }, "后端", -1)),
@@ -11838,34 +11839,34 @@ const ev = {
                   b[12] || (b[12] = l("span", { class: "ink-kv-label" }, "地址与通道", -1)),
                   l("span", V1, [
                     he(z(x.imageDetail.endpoint) + " ", 1),
-                    x.imageDetail.channel ? (C(), P(me, { key: 0 }, [
+                    x.imageDetail.channel ? (C(), T(me, { key: 0 }, [
                       he(" (" + z(x.imageDetail.channel === "st_proxy" ? "酒馆代理" : "浏览器直连") + ") ", 1)
-                    ], 64)) : J("", !0)
+                    ], 64)) : B("", !0)
                   ])
                 ]),
                 l("div", U1, [
                   b[13] || (b[13] = l("span", { class: "ink-kv-label" }, "模型 / 工作流", -1)),
                   l("span", j1, z(x.imageDetail.modelOrWorkflow || "未记录"), 1)
                 ]),
-                x.imageDetail.responseFormat ? (C(), P("div", H1, [
+                x.imageDetail.responseFormat ? (C(), T("div", H1, [
                   b[14] || (b[14] = l("span", { class: "ink-kv-label" }, "响应格式", -1)),
                   l("span", F1, z(x.imageDetail.responseFormat), 1)
-                ])) : J("", !0),
-                x.imageDetail.savedPath ? (C(), P("div", B1, [
+                ])) : B("", !0),
+                x.imageDetail.savedPath ? (C(), T("div", B1, [
                   b[15] || (b[15] = l("span", { class: "ink-kv-label" }, "落盘路径", -1)),
                   l("span", J1, z(x.imageDetail.savedPath), 1)
-                ])) : J("", !0)
+                ])) : B("", !0)
               ]),
-              x.imageDetail.payload !== void 0 ? (C(), P("div", K1, [
+              x.imageDetail.payload !== void 0 ? (C(), T("div", K1, [
                 b[16] || (b[16] = l("span", { class: "ink-detail-label" }, "实际发送 Payload（已脱敏）", -1)),
                 l("pre", W1, z(f(x.imageDetail.payload)), 1)
-              ])) : J("", !0),
-              x.imageDetail.errorRaw ? (C(), P("div", G1, [
+              ])) : B("", !0),
+              x.imageDetail.errorRaw ? (C(), T("div", G1, [
                 b[17] || (b[17] = l("span", { class: "ink-detail-label" }, "报错原文 (errorRaw)", -1)),
                 l("pre", q1, z(x.imageDetail.errorRaw), 1)
-              ])) : J("", !0)
-            ], 64)) : J("", !0)
-          ])) : J("", !0)
+              ])) : B("", !0)
+            ], 64)) : B("", !0)
+          ])) : B("", !0)
         ], 8, l1))), 128))
       ]))
     ]));
@@ -11947,97 +11948,97 @@ const ev = {
         contextTemplate: "阅读本楼正文与有限前文；只为选定原句生成画面。角色使用 @角色名 引用，动态变化放入 dynamicOverride；不要复述静态外貌。"
       };
     }
-    function y(Y) {
+    function y(K) {
       r.value = {
-        id: Y.id,
+        id: K.id,
         isNew: !1,
-        builtin: Y.builtin,
-        name: Y.name,
-        targetHint: Y.targetHint,
-        systemRules: Y.systemRules,
-        extraRules: Y.extraRules,
-        contextTemplate: Y.contextTemplate
+        builtin: K.builtin,
+        name: K.name,
+        targetHint: K.targetHint,
+        systemRules: K.systemRules,
+        extraRules: K.extraRules,
+        contextTemplate: K.contextTemplate
       };
     }
-    function b(Y) {
+    function b(K) {
       const g = {
         id: gt("llm-preset"),
-        name: `${Y.name}（副本）`,
-        targetHint: Y.targetHint,
-        systemRules: Y.systemRules,
-        extraRules: Y.extraRules,
-        contextTemplate: Y.contextTemplate
+        name: `${K.name}（副本）`,
+        targetHint: K.targetHint,
+        systemRules: K.systemRules,
+        extraRules: K.extraRules,
+        contextTemplate: K.contextTemplate
       };
       O.llmPresets.push(g), Ie(t) && t.success(`已复制预设「${g.name}」`);
     }
     function x() {
-      const Y = r.value;
-      if (!Y) return;
+      const K = r.value;
+      if (!K) return;
       const g = {
-        id: Y.id,
-        name: Y.name.trim() || "未命名提示词预设",
-        ...Y.builtin ? { builtin: !0 } : {},
-        targetHint: Y.targetHint,
-        systemRules: Y.systemRules,
-        extraRules: Y.extraRules,
-        contextTemplate: Y.contextTemplate
-      }, k = O.llmPresets.findIndex((ee) => ee.id === g.id), T = k >= 0 ? { ...O.llmPresets[k] } : null;
+        id: K.id,
+        name: K.name.trim() || "未命名提示词预设",
+        ...K.builtin ? { builtin: !0 } : {},
+        targetHint: K.targetHint,
+        systemRules: K.systemRules,
+        extraRules: K.extraRules,
+        contextTemplate: K.contextTemplate
+      }, k = O.llmPresets.findIndex((Q) => Q.id === g.id), A = k >= 0 ? { ...O.llmPresets[k] } : null;
       if (k >= 0 ? O.llmPresets.splice(k, 1, g) : O.llmPresets.push(g), !Ie(t)) {
-        if (T && k >= 0)
-          O.llmPresets.splice(k, 1, T);
+        if (A && k >= 0)
+          O.llmPresets.splice(k, 1, A);
         else if (k === -1) {
-          const ee = O.llmPresets.findIndex((ae) => ae.id === g.id);
-          ee >= 0 && O.llmPresets.splice(ee, 1);
+          const Q = O.llmPresets.findIndex((ie) => ie.id === g.id);
+          Q >= 0 && O.llmPresets.splice(Q, 1);
         }
         return;
       }
       t.success(`已保存提示词预设「${g.name}」`), r.value = null;
     }
-    async function E(Y) {
-      var ee, ae;
+    async function E(K) {
+      var Q, ie;
       if (!await n({
         title: "删除提示词 LLM 预设",
-        message: `确定删除预设「${Y.name}」吗？`,
+        message: `确定删除预设「${K.name}」吗？`,
         confirmText: "确认删除",
         danger: !0
       })) return;
-      const k = O.llmPresets.findIndex((fe) => fe.id === Y.id);
+      const k = O.llmPresets.findIndex((pe) => pe.id === K.id);
       k >= 0 && O.llmPresets.splice(k, 1);
-      const T = ((ee = O.llmPresets[0]) == null ? void 0 : ee.id) ?? "";
-      for (const fe of O.profiles)
-        fe.llmPresetId === Y.id && (fe.llmPresetId = T);
-      ((ae = r.value) == null ? void 0 : ae.id) === Y.id && (r.value = null), Ie(t) && t.success(`已删除提示词预设「${Y.name}」`);
+      const A = ((Q = O.llmPresets[0]) == null ? void 0 : Q.id) ?? "";
+      for (const pe of O.profiles)
+        pe.llmPresetId === K.id && (pe.llmPresetId = A);
+      ((ie = r.value) == null ? void 0 : ie.id) === K.id && (r.value = null), Ie(t) && t.success(`已删除提示词预设「${K.name}」`);
     }
-    async function L(Y) {
-      const g = Y || O.llmPresets, k = JSON.stringify(g, null, 2), T = Y ? `inkframe-llm-preset-${Y.id}.json` : "inkframe-llm-presets.json";
-      qo(T, k) ? t.success(Y ? `已导出预设「${Y.name}」` : "已导出全部提示词预设 JSON") : await ea(k) ? t.success("已复制提示词预设 JSON 到剪贴板") : t.error("导出失败");
+    async function L(K) {
+      const g = K || O.llmPresets, k = JSON.stringify(g, null, 2), A = K ? `inkframe-llm-preset-${K.id}.json` : "inkframe-llm-presets.json";
+      qo(A, k) ? t.success(K ? `已导出预设「${K.name}」` : "已导出全部提示词预设 JSON") : await ea(k) ? t.success("已复制提示词预设 JSON 到剪贴板") : t.error("导出失败");
     }
-    function V(Y) {
-      if (ri(Y))
+    function V(K) {
+      if (ri(K))
         throw new Error("导入内容疑似包含密钥字段，已拒绝导入");
-      const g = JSON.parse(Y), k = Array.isArray(g) ? g : [g];
+      const g = JSON.parse(K), k = Array.isArray(g) ? g : [g];
       if (k.length === 0) throw new Error("导入 JSON 为空");
-      const T = new Set(O.llmPresets.map((ee) => ee.id));
-      return k.map((ee) => {
-        if (!ee || typeof ee != "object" || Array.isArray(ee))
+      const A = new Set(O.llmPresets.map((Q) => Q.id));
+      return k.map((Q) => {
+        if (!Q || typeof Q != "object" || Array.isArray(Q))
           throw new Error("预设条目必须为 JSON 对象");
-        const ae = ee;
-        if (typeof ae.name != "string" || typeof ae.systemRules != "string" || typeof ae.contextTemplate != "string")
+        const ie = Q;
+        if (typeof ie.name != "string" || typeof ie.systemRules != "string" || typeof ie.contextTemplate != "string")
           throw new Error("缺少必要字段（name / systemRules / contextTemplate）");
-        const fe = ae.targetHint, Ne = fe === "nai" || fe === "anima" || fe === "moss" || fe === "custom" ? fe : "custom";
-        let Re = typeof ae.id == "string" && ae.id.trim() ? ae.id.trim() : gt("llm-preset");
-        return T.has(Re) && (Re = gt("llm-preset")), T.add(Re), {
+        const pe = ie.targetHint, Ne = pe === "nai" || pe === "anima" || pe === "moss" || pe === "custom" ? pe : "custom";
+        let Re = typeof ie.id == "string" && ie.id.trim() ? ie.id.trim() : gt("llm-preset");
+        return A.has(Re) && (Re = gt("llm-preset")), A.add(Re), {
           id: Re,
-          name: ae.name.trim() || "导入提示词预设",
+          name: ie.name.trim() || "导入提示词预设",
           targetHint: Ne,
-          systemRules: ae.systemRules,
-          extraRules: typeof ae.extraRules == "string" ? ae.extraRules : "",
-          contextTemplate: ae.contextTemplate
+          systemRules: ie.systemRules,
+          extraRules: typeof ie.extraRules == "string" ? ie.extraRules : "",
+          contextTemplate: ie.contextTemplate
         };
       });
     }
-    function N(Y) {
-      const g = (Y ?? d.value).trim();
+    function N(K) {
+      const g = (K ?? d.value).trim();
       if (!g) {
         t.warning("请先粘贴或选择提示词预设 JSON");
         return;
@@ -12049,9 +12050,9 @@ const ev = {
         t.error(`导入失败：${k instanceof Error ? k.message : String(k)}`);
       }
     }
-    async function $(Y) {
-      var T;
-      const g = Y.target, k = (T = g.files) == null ? void 0 : T[0];
+    async function P(K) {
+      var A;
+      const g = K.target, k = (A = g.files) == null ? void 0 : A[0];
       if (g.value = "", !!k)
         try {
           N(await k.text());
@@ -12059,8 +12060,8 @@ const ev = {
           t.error("读取文件失败");
         }
     }
-    const R = /* @__PURE__ */ ke(null), U = /* @__PURE__ */ ke(!1), D = /* @__PURE__ */ ke(""), M = /* @__PURE__ */ ke(null);
-    function ne() {
+    const R = /* @__PURE__ */ ke(null), j = /* @__PURE__ */ ke(!1), D = /* @__PURE__ */ ke(""), M = /* @__PURE__ */ ke(null);
+    function te() {
       R.value = {
         id: gt("style"),
         isNew: !0,
@@ -12070,114 +12071,114 @@ const ev = {
         negativePrompt: ""
       };
     }
-    function H(Y) {
+    function H(K) {
       R.value = {
-        id: Y.id,
+        id: K.id,
         isNew: !1,
-        builtin: Y.builtin,
-        name: Y.name,
-        positivePrefix: Y.positivePrefix,
-        positiveSuffix: Y.positiveSuffix,
-        negativePrompt: Y.negativePrompt
+        builtin: K.builtin,
+        name: K.name,
+        positivePrefix: K.positivePrefix,
+        positiveSuffix: K.positiveSuffix,
+        negativePrompt: K.negativePrompt
       };
     }
-    function F(Y) {
+    function F(K) {
       const g = {
         id: gt("style"),
-        name: `${Y.name}（副本）`,
-        positivePrefix: Y.positivePrefix,
-        positiveSuffix: Y.positiveSuffix,
-        negativePrompt: Y.negativePrompt
+        name: `${K.name}（副本）`,
+        positivePrefix: K.positivePrefix,
+        positiveSuffix: K.positiveSuffix,
+        negativePrompt: K.negativePrompt
       };
       O.stylePresets.push(g), Ie(t) && t.success(`已复制画风预设「${g.name}」`);
     }
-    function te() {
-      const Y = R.value;
-      if (!Y) return;
+    function ee() {
+      const K = R.value;
+      if (!K) return;
       const g = {
-        id: Y.id,
-        name: Y.name.trim() || "未命名画风预设",
-        ...Y.builtin ? { builtin: !0 } : {},
-        positivePrefix: Y.positivePrefix,
-        positiveSuffix: Y.positiveSuffix,
-        negativePrompt: Y.negativePrompt
-      }, k = O.stylePresets.findIndex((ee) => ee.id === g.id), T = k >= 0 ? { ...O.stylePresets[k] } : null;
+        id: K.id,
+        name: K.name.trim() || "未命名画风预设",
+        ...K.builtin ? { builtin: !0 } : {},
+        positivePrefix: K.positivePrefix,
+        positiveSuffix: K.positiveSuffix,
+        negativePrompt: K.negativePrompt
+      }, k = O.stylePresets.findIndex((Q) => Q.id === g.id), A = k >= 0 ? { ...O.stylePresets[k] } : null;
       if (k >= 0 ? O.stylePresets.splice(k, 1, g) : O.stylePresets.push(g), !Ie(t)) {
-        if (T && k >= 0)
-          O.stylePresets.splice(k, 1, T);
+        if (A && k >= 0)
+          O.stylePresets.splice(k, 1, A);
         else if (k === -1) {
-          const ee = O.stylePresets.findIndex((ae) => ae.id === g.id);
-          ee >= 0 && O.stylePresets.splice(ee, 1);
+          const Q = O.stylePresets.findIndex((ie) => ie.id === g.id);
+          Q >= 0 && O.stylePresets.splice(Q, 1);
         }
         return;
       }
       t.success(`已保存画风预设「${g.name}」`), R.value = null;
     }
-    async function B(Y) {
-      var ee, ae;
+    async function oe(K) {
+      var Q, ie;
       if (!await n({
         title: "删除画风预设",
-        message: `确定删除画风预设「${Y.name}」吗？`,
+        message: `确定删除画风预设「${K.name}」吗？`,
         confirmText: "确认删除",
         danger: !0
       })) return;
-      const k = O.stylePresets.findIndex((fe) => fe.id === Y.id);
+      const k = O.stylePresets.findIndex((pe) => pe.id === K.id);
       k >= 0 && O.stylePresets.splice(k, 1);
-      const T = ((ee = O.stylePresets[0]) == null ? void 0 : ee.id) ?? "";
-      for (const fe of O.profiles)
-        fe.defaultStylePresetId === Y.id && (fe.defaultStylePresetId = T);
-      ((ae = R.value) == null ? void 0 : ae.id) === Y.id && (R.value = null), Ie(t) && t.success(`已删除画风预设「${Y.name}」`);
+      const A = ((Q = O.stylePresets[0]) == null ? void 0 : Q.id) ?? "";
+      for (const pe of O.profiles)
+        pe.defaultStylePresetId === K.id && (pe.defaultStylePresetId = A);
+      ((ie = R.value) == null ? void 0 : ie.id) === K.id && (R.value = null), Ie(t) && t.success(`已删除画风预设「${K.name}」`);
     }
-    async function I(Y) {
-      const g = Y || O.stylePresets, k = JSON.stringify(g, null, 2), T = Y ? `inkframe-style-preset-${Y.id}.json` : "inkframe-style-presets.json";
-      qo(T, k) ? t.success(Y ? `已导出画风「${Y.name}」` : "已导出全部画风预设 JSON") : await ea(k) ? t.success("已复制画风预设 JSON 到剪贴板") : t.error("导出失败");
+    async function I(K) {
+      const g = K || O.stylePresets, k = JSON.stringify(g, null, 2), A = K ? `inkframe-style-preset-${K.id}.json` : "inkframe-style-presets.json";
+      qo(A, k) ? t.success(K ? `已导出画风「${K.name}」` : "已导出全部画风预设 JSON") : await ea(k) ? t.success("已复制画风预设 JSON 到剪贴板") : t.error("导出失败");
     }
-    function A(Y) {
-      if (ri(Y))
+    function $(K) {
+      if (ri(K))
         throw new Error("导入内容疑似包含密钥字段，已拒绝导入");
-      const g = JSON.parse(Y), k = Array.isArray(g) ? g : [g];
+      const g = JSON.parse(K), k = Array.isArray(g) ? g : [g];
       if (k.length === 0) throw new Error("导入 JSON 为空");
-      const T = new Set(O.stylePresets.map((ee) => ee.id));
-      return k.map((ee) => {
-        if (!ee || typeof ee != "object" || Array.isArray(ee))
+      const A = new Set(O.stylePresets.map((Q) => Q.id));
+      return k.map((Q) => {
+        if (!Q || typeof Q != "object" || Array.isArray(Q))
           throw new Error("画风条目必须为 JSON 对象");
-        const ae = ee;
-        if (typeof ae.name != "string" || typeof ae.positivePrefix != "string" || typeof ae.negativePrompt != "string")
+        const ie = Q;
+        if (typeof ie.name != "string" || typeof ie.positivePrefix != "string" || typeof ie.negativePrompt != "string")
           throw new Error("缺少必要字段（name / positivePrefix / negativePrompt）");
-        let fe = typeof ae.id == "string" && ae.id.trim() ? ae.id.trim() : gt("style");
-        return T.has(fe) && (fe = gt("style")), T.add(fe), {
-          id: fe,
-          name: ae.name.trim() || "导入画风预设",
-          positivePrefix: ae.positivePrefix,
-          positiveSuffix: typeof ae.positiveSuffix == "string" ? ae.positiveSuffix : "",
-          negativePrompt: ae.negativePrompt
+        let pe = typeof ie.id == "string" && ie.id.trim() ? ie.id.trim() : gt("style");
+        return A.has(pe) && (pe = gt("style")), A.add(pe), {
+          id: pe,
+          name: ie.name.trim() || "导入画风预设",
+          positivePrefix: ie.positivePrefix,
+          positiveSuffix: typeof ie.positiveSuffix == "string" ? ie.positiveSuffix : "",
+          negativePrompt: ie.negativePrompt
         };
       });
     }
-    function j(Y) {
-      const g = (Y ?? D.value).trim();
+    function U(K) {
+      const g = (K ?? D.value).trim();
       if (!g) {
         t.warning("请先粘贴或选择画风预设 JSON");
         return;
       }
       try {
-        const k = A(g);
-        O.stylePresets.push(...k), Ie(t) && (t.success(`已导入 ${k.length} 套画风预设`), D.value = "", U.value = !1);
+        const k = $(g);
+        O.stylePresets.push(...k), Ie(t) && (t.success(`已导入 ${k.length} 套画风预设`), D.value = "", j.value = !1);
       } catch (k) {
         t.error(`导入失败：${k instanceof Error ? k.message : String(k)}`);
       }
     }
-    async function pe(Y) {
-      var T;
-      const g = Y.target, k = (T = g.files) == null ? void 0 : T[0];
+    async function fe(K) {
+      var A;
+      const g = K.target, k = (A = g.files) == null ? void 0 : A[0];
       if (g.value = "", !!k)
         try {
-          j(await k.text());
+          U(await k.text());
         } catch {
           t.error("读取文件失败");
         }
     }
-    return (Y, g) => (C(), P("div", Z1, [
+    return (K, g) => (C(), T("div", Z1, [
       g[62] || (g[62] = l("header", { class: "ink-page-header" }, [
         l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "预设库"),
@@ -12192,14 +12193,14 @@ const ev = {
           i.value = k;
         })
       }, null, 8, ["model-value", "tabs"]),
-      i.value === "llm" ? (C(), P("section", X1, [
+      i.value === "llm" ? (C(), T("section", X1, [
         l("div", Q1, [
           g[32] || (g[32] = l("div", { class: "ink-section-heading" }, [
             l("h3", { class: "ink-section-title" }, "提示词 LLM 预设"),
             l("p", { class: "ink-section-desc" }, " 简洁三段式规则编辑；严格的 JSON 输出协议由插件在末尾自动附加，改写规则不会破坏解析。 ")
           ], -1)),
           l("div", ex, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "toggle-llm-import",
@@ -12214,7 +12215,7 @@ const ev = {
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "export-all-llm-presets",
@@ -12229,7 +12230,7 @@ const ev = {
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "add-llm-preset",
@@ -12246,15 +12247,15 @@ const ev = {
             })
           ])
         ]),
-        u.value ? (C(), P("div", tx, [
+        u.value ? (C(), T("div", tx, [
           l("div", nx, [
             g[34] || (g[34] = l("h4", { class: "ink-editor-title" }, "导入提示词 LLM 预设 JSON", -1)),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               onClick: g[3] || (g[3] = (k) => {
-                var T;
-                return (T = f.value) == null ? void 0 : T.click();
+                var A;
+                return (A = f.value) == null ? void 0 : A.click();
               })
             }, {
               default: G(() => [
@@ -12272,7 +12273,7 @@ const ev = {
               type: "file",
               accept: ".json,application/json",
               class: "ink-sr-file-input",
-              onChange: $
+              onChange: P
             }, null, 544)
           ]),
           h(p(Ze), {
@@ -12284,7 +12285,7 @@ const ev = {
             placeholder: '{"name": "我的预设", "targetHint": "nai", "systemRules": "...", "extraRules": "", "contextTemplate": "..."}'
           }, null, 8, ["modelValue"]),
           l("div", ix, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               onClick: g[5] || (g[5] = (k) => u.value = !1)
@@ -12294,7 +12295,7 @@ const ev = {
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               onClick: g[6] || (g[6] = (k) => N())
@@ -12305,7 +12306,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0),
+        ])) : B("", !0),
         p(O).llmPresets.length === 0 && !r.value ? (C(), $e(p(Mn), {
           key: 1,
           compact: "",
@@ -12314,7 +12315,7 @@ const ev = {
           description: "新建或导入一套提示词预设，指导独立 LLM 按目标后端语法撰写画面词。"
         }, {
           default: G(() => [
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               onClick: _
@@ -12330,30 +12331,30 @@ const ev = {
             })
           ]),
           _: 1
-        })) : p(O).llmPresets.length > 0 ? (C(), P("div", ax, [
-          (C(!0), P(me, null, Le(p(O).llmPresets, (k) => {
-            var T;
-            return C(), P("div", {
+        })) : p(O).llmPresets.length > 0 ? (C(), T("div", ax, [
+          (C(!0), T(me, null, Le(p(O).llmPresets, (k) => {
+            var A;
+            return C(), T("div", {
               key: k.id,
-              class: de(["ink-list-row", { "ink-list-row--editing": ((T = r.value) == null ? void 0 : T.id) === k.id }]),
+              class: de(["ink-list-row", { "ink-list-row--editing": ((A = r.value) == null ? void 0 : A.id) === k.id }]),
               "data-ink-llm-preset-id": k.id
             }, [
               l("div", rx, [
                 l("div", sx, [
                   l("span", lx, z(k.name), 1),
                   l("span", dx, z(k.targetHint), 1),
-                  k.builtin ? (C(), P("span", cx, "内置")) : J("", !0)
+                  k.builtin ? (C(), T("span", cx, "内置")) : B("", !0)
                 ]),
                 l("div", ux, [
                   l("span", null, z(k.systemRules.slice(0, 72) || "未填写系统规则"), 1)
                 ])
               ]),
               l("div", fx, [
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "copy-llm-preset",
-                  onClick: (ee) => b(k)
+                  onClick: (Q) => b(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12364,10 +12365,10 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
-                  onClick: (ee) => L(k)
+                  onClick: (Q) => L(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12378,11 +12379,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "edit-llm-preset",
-                  onClick: (ee) => y(k)
+                  onClick: (Q) => y(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12393,11 +12394,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "delete-llm-preset",
-                  onClick: (ee) => E(k)
+                  onClick: (Q) => E(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12411,11 +12412,11 @@ const ev = {
               ])
             ], 10, ox);
           }), 128))
-        ])) : J("", !0),
-        r.value ? (C(), P("div", px, [
+        ])) : B("", !0),
+        r.value ? (C(), T("div", px, [
           l("div", mx, [
             l("h4", gx, z(r.value.isNew ? "新建提示词 LLM 预设" : "编辑提示词 LLM 预设"), 1),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
@@ -12469,7 +12470,7 @@ const ev = {
             placeholder: "说明如何结合本楼正文、前文与角色名录引用 @角色名..."
           }, null, 8, ["modelValue"]),
           l("div", hx, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               onClick: g[13] || (g[13] = (k) => r.value = null)
@@ -12479,7 +12480,7 @@ const ev = {
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "save-llm-preset",
@@ -12491,7 +12492,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0),
+        ])) : B("", !0),
         l("div", vx, [
           l("button", {
             type: "button",
@@ -12507,7 +12508,7 @@ const ev = {
               class: de(["ink-collapse-chevron", { "ink-collapse-chevron--open": s.value }])
             }, null, 8, ["class"])
           ], 8, bx),
-          s.value ? (C(), P("div", xx, [
+          s.value ? (C(), T("div", xx, [
             l("div", yx, [
               l("div", wx, [
                 l("button", {
@@ -12526,20 +12527,20 @@ const ev = {
               g[45] || (g[45] = l("span", { class: "ink-field-hint" }, "此段由插件自动附加，无需手写进预设", -1))
             ]),
             l("pre", Sx, z(m.value), 1)
-          ])) : J("", !0)
+          ])) : B("", !0)
         ])
-      ])) : (C(), P("section", _x, [
+      ])) : (C(), T("section", _x, [
         l("div", Cx, [
           g[49] || (g[49] = l("div", { class: "ink-section-heading" }, [
             l("h3", { class: "ink-section-title" }, "画风与正负面预设"),
             l("p", { class: "ink-section-desc" }, " 独立管理画师串、质量词与负面词（UC），换画风无需复制整套模型方案。 ")
           ], -1)),
           l("div", Ix, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "toggle-style-import",
-              onClick: g[17] || (g[17] = (k) => U.value = !U.value)
+              onClick: g[17] || (g[17] = (k) => j.value = !j.value)
             }, {
               default: G(() => [
                 h(p(q), {
@@ -12550,7 +12551,7 @@ const ev = {
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "data-ink-action": "export-all-style-presets",
@@ -12565,11 +12566,11 @@ const ev = {
               ]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "add-style-preset",
-              onClick: ne
+              onClick: te
             }, {
               default: G(() => [
                 h(p(q), {
@@ -12601,15 +12602,15 @@ const ev = {
             ])
           ], -1))
         ]),
-        U.value ? (C(), P("div", Px, [
+        j.value ? (C(), T("div", Px, [
           l("div", Tx, [
             g[52] || (g[52] = l("h4", { class: "ink-editor-title" }, "导入画风预设 JSON", -1)),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               onClick: g[19] || (g[19] = (k) => {
-                var T;
-                return (T = M.value) == null ? void 0 : T.click();
+                var A;
+                return (A = M.value) == null ? void 0 : A.click();
               })
             }, {
               default: G(() => [
@@ -12627,7 +12628,7 @@ const ev = {
               type: "file",
               accept: ".json,application/json",
               class: "ink-sr-file-input",
-              onChange: pe
+              onChange: fe
             }, null, 544)
           ]),
           h(p(Ze), {
@@ -12639,20 +12640,20 @@ const ev = {
             placeholder: '{"name": "水彩插画", "positivePrefix": "watercolor, masterpiece", "positiveSuffix": "", "negativePrompt": "lowres, worst quality"}'
           }, null, 8, ["modelValue"]),
           l("div", Ax, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
-              onClick: g[21] || (g[21] = (k) => U.value = !1)
+              onClick: g[21] || (g[21] = (k) => j.value = !1)
             }, {
               default: G(() => [...g[53] || (g[53] = [
                 he("取消", -1)
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
-              onClick: g[22] || (g[22] = (k) => j())
+              onClick: g[22] || (g[22] = (k) => U())
             }, {
               default: G(() => [...g[54] || (g[54] = [
                 he("确认导入", -1)
@@ -12660,7 +12661,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0),
+        ])) : B("", !0),
         p(O).stylePresets.length === 0 && !R.value ? (C(), $e(p(Mn), {
           key: 1,
           compact: "",
@@ -12669,10 +12670,10 @@ const ev = {
           description: "添加一套画师串与负面词预设，可在任意插图草稿卡片上一键换画风重画。"
         }, {
           default: G(() => [
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
-              onClick: ne
+              onClick: te
             }, {
               default: G(() => [
                 h(p(q), {
@@ -12685,29 +12686,29 @@ const ev = {
             })
           ]),
           _: 1
-        })) : p(O).stylePresets.length > 0 ? (C(), P("div", Ex, [
-          (C(!0), P(me, null, Le(p(O).stylePresets, (k) => {
-            var T;
-            return C(), P("div", {
+        })) : p(O).stylePresets.length > 0 ? (C(), T("div", Ex, [
+          (C(!0), T(me, null, Le(p(O).stylePresets, (k) => {
+            var A;
+            return C(), T("div", {
               key: k.id,
-              class: de(["ink-list-row", { "ink-list-row--editing": ((T = R.value) == null ? void 0 : T.id) === k.id }]),
+              class: de(["ink-list-row", { "ink-list-row--editing": ((A = R.value) == null ? void 0 : A.id) === k.id }]),
               "data-ink-style-preset-id": k.id
             }, [
               l("div", Nx, [
                 l("div", Ox, [
                   l("span", Lx, z(k.name), 1),
-                  k.builtin ? (C(), P("span", zx, "内置")) : J("", !0)
+                  k.builtin ? (C(), T("span", zx, "内置")) : B("", !0)
                 ]),
                 l("div", Rx, [
                   l("span", Dx, " + " + z(k.positivePrefix || "（无前置词）"), 1)
                 ])
               ]),
               l("div", Vx, [
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "copy-style-preset",
-                  onClick: (ee) => F(k)
+                  onClick: (Q) => F(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12718,10 +12719,10 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
-                  onClick: (ee) => I(k)
+                  onClick: (Q) => I(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12732,11 +12733,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "edit-style-preset",
-                  onClick: (ee) => H(k)
+                  onClick: (Q) => H(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12747,11 +12748,11 @@ const ev = {
                   ]),
                   _: 1
                 }, 8, ["onClick"]),
-                h(p(ie), {
+                h(p(ne), {
                   variant: "ghost",
                   size: "sm",
                   "data-ink-action": "delete-style-preset",
-                  onClick: (ee) => B(k)
+                  onClick: (Q) => oe(k)
                 }, {
                   default: G(() => [
                     h(p(q), {
@@ -12765,11 +12766,11 @@ const ev = {
               ])
             ], 10, Mx);
           }), 128))
-        ])) : J("", !0),
-        R.value ? (C(), P("div", Ux, [
+        ])) : B("", !0),
+        R.value ? (C(), T("div", Ux, [
           l("div", jx, [
             l("h4", Hx, z(R.value.isNew ? "新建画风预设" : "编辑画风预设"), 1),
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               "icon-only": "",
@@ -12819,7 +12820,7 @@ const ev = {
             hint: "注意：NAI V5 Full Medium 性能版会强制覆盖为官方重度 UC"
           }, null, 8, ["modelValue"]),
           l("div", Fx, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
               onClick: g[28] || (g[28] = (k) => R.value = null)
@@ -12829,11 +12830,11 @@ const ev = {
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "save-style-preset",
-              onClick: te
+              onClick: ee
             }, {
               default: G(() => [...g[61] || (g[61] = [
                 he(" 保存画风 ", -1)
@@ -12841,7 +12842,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ]))
     ]));
   }
@@ -12978,12 +12979,12 @@ const ev = {
         return ((I = d.value) == null ? void 0 : I.naiModel) === "nai-diffusion-5-full-medium";
       }
     ), y = le(() => {
-      var A;
-      const I = (A = d.value) == null ? void 0 : A.backendType;
-      return I ? O.imageConnections.filter((j) => j.type === I).map((j) => ({
-        value: j.id,
-        label: j.name,
-        subtitle: j.endpoint
+      var $;
+      const I = ($ = d.value) == null ? void 0 : $.backendType;
+      return I ? O.imageConnections.filter((U) => U.type === I).map((U) => ({
+        value: U.id,
+        label: U.name,
+        subtitle: U.endpoint
       })) : [];
     }), b = le(
       () => O.llmPresets.map((I) => ({
@@ -12998,27 +12999,27 @@ const ev = {
         subtitle: I.positivePrefix ? I.positivePrefix.slice(0, 48) : "未设前置词"
       }))
     ), E = le(() => {
-      var A;
-      const I = ((A = d.value) == null ? void 0 : A.workflowJson) ?? "";
+      var $;
+      const I = (($ = d.value) == null ? void 0 : $.workflowJson) ?? "";
       return I.trim().length > 0 && ri(I);
     }), L = le(() => {
-      var j;
-      const I = ((j = d.value) == null ? void 0 : j.workflowJson) ?? "", A = I.includes("%prompt%") || I.includes("%nl%");
-      return u.map((pe) => ({
-        ...pe,
-        found: I.includes(pe.token),
-        requiredMissing: I.trim().length > 0 && !A && (pe.token === "%prompt%" || pe.token === "%nl%")
+      var U;
+      const I = ((U = d.value) == null ? void 0 : U.workflowJson) ?? "", $ = I.includes("%prompt%") || I.includes("%nl%");
+      return u.map((fe) => ({
+        ...fe,
+        found: I.includes(fe.token),
+        requiredMissing: I.trim().length > 0 && !$ && (fe.token === "%prompt%" || fe.token === "%nl%")
       }));
     }), V = le(() => {
-      var A;
-      const I = ((A = d.value) == null ? void 0 : A.workflowJson) ?? "";
+      var $;
+      const I = (($ = d.value) == null ? void 0 : $.workflowJson) ?? "";
       if (!I.trim())
         return {
           status: "empty",
           message: "请粘贴或导入从 ComfyUI 导出的 API 格式 JSON（需含 %prompt% 或 %nl%）"
         };
       try {
-        const j = Td(
+        const U = Td(
           I,
           { positive: "preview", nl: "preview", negative: "" },
           { width: 1024, height: 1024 },
@@ -13026,38 +13027,38 @@ const ev = {
         );
         return {
           status: "ok",
-          message: `已识别 ${Object.keys(j).length} 个有效工作流节点`
+          message: `已识别 ${Object.keys(U).length} 个有效工作流节点`
         };
-      } catch (j) {
+      } catch (U) {
         return {
           status: "error",
-          message: j instanceof Error ? j.message : "工作流 JSON 校验失败"
+          message: U instanceof Error ? U.message : "工作流 JSON 校验失败"
         };
       }
     });
     function N(I) {
-      var A;
-      return ((A = O.imageConnections.find((j) => j.id === I)) == null ? void 0 : A.name) ?? "未绑定连接";
+      var $;
+      return (($ = O.imageConnections.find((U) => U.id === I)) == null ? void 0 : $.name) ?? "未绑定连接";
     }
-    function $(I) {
+    function P(I) {
       if (I.defaultSize === "custom")
         return `自定义 ${I.defaultCustomWidth ?? 1024}×${I.defaultCustomHeight ?? 1024}`;
-      const A = _n[I.defaultSize];
-      return `${I.defaultSize === "portrait" ? "竖图" : I.defaultSize === "landscape" ? "横图" : "方图"} ${A.width}×${A.height}`;
+      const $ = _n[I.defaultSize];
+      return `${I.defaultSize === "portrait" ? "竖图" : I.defaultSize === "landscape" ? "横图" : "方图"} ${$.width}×${$.height}`;
     }
-    function R(I, A) {
-      I.naiModel = A, A.startsWith("nai-diffusion-5-") && (I.naiNoiseSchedule = "karras"), A === "nai-diffusion-5-full-medium" && (I.naiSteps = "14", I.naiSampler = "k_euler_ancestral", I.naiCfgRescale = "0", I.naiNoiseSchedule = "karras");
+    function R(I, $) {
+      I.naiModel = $, $.startsWith("nai-diffusion-5-") && (I.naiNoiseSchedule = "karras"), $ === "nai-diffusion-5-full-medium" && (I.naiSteps = "14", I.naiSampler = "k_euler_ancestral", I.naiCfgRescale = "0", I.naiNoiseSchedule = "karras");
     }
-    function U(I) {
-      const A = d.value;
-      if (!A || A.backendType === I) return;
-      A.backendType = I;
-      const j = O.imageConnections.find((pe) => pe.type === I);
-      A.connectionId = (j == null ? void 0 : j.id) ?? "", I === "nai" && (A.promptMode = "tags", R(A, A.naiModel));
+    function j(I) {
+      const $ = d.value;
+      if (!$ || $.backendType === I) return;
+      $.backendType = I;
+      const U = O.imageConnections.find((fe) => fe.type === I);
+      $.connectionId = (U == null ? void 0 : U.id) ?? "", I === "nai" && ($.promptMode = "tags", R($, $.naiModel));
     }
     function D() {
-      var A, j;
-      const I = O.imageConnections.find((pe) => pe.type === "nai");
+      var $, U;
+      const I = O.imageConnections.find((fe) => fe.type === "nai");
       d.value = {
         id: gt("profile"),
         isNew: !0,
@@ -13065,8 +13066,8 @@ const ev = {
         backendType: "nai",
         connectionId: (I == null ? void 0 : I.id) ?? "",
         promptMode: "tags",
-        llmPresetId: ((A = O.llmPresets[0]) == null ? void 0 : A.id) ?? "",
-        defaultStylePresetId: ((j = O.stylePresets[0]) == null ? void 0 : j.id) ?? "",
+        llmPresetId: (($ = O.llmPresets[0]) == null ? void 0 : $.id) ?? "",
+        defaultStylePresetId: ((U = O.stylePresets[0]) == null ? void 0 : U.id) ?? "",
         defaultSize: "portrait",
         defaultCustomWidth: "832",
         defaultCustomHeight: "1216",
@@ -13081,8 +13082,8 @@ const ev = {
       };
     }
     function M(I) {
-      var pe;
-      const A = I.naiParams, j = {
+      var fe;
+      const $ = I.naiParams, U = {
         id: I.id,
         isNew: !1,
         name: I.name,
@@ -13094,20 +13095,20 @@ const ev = {
         defaultSize: I.defaultSize,
         defaultCustomWidth: String(I.defaultCustomWidth ?? 1024),
         defaultCustomHeight: String(I.defaultCustomHeight ?? 1024),
-        naiModel: (A == null ? void 0 : A.model) ?? "nai-diffusion-5-full",
-        naiSteps: String((A == null ? void 0 : A.steps) ?? 23),
-        naiScale: String((A == null ? void 0 : A.scale) ?? 5),
-        naiCfgRescale: String((A == null ? void 0 : A.cfgRescale) ?? 0),
-        naiSampler: (A == null ? void 0 : A.sampler) ?? "k_euler_ancestral",
-        naiNoiseSchedule: (A == null ? void 0 : A.noiseSchedule) ?? "karras",
-        naiUseCharCaptions: (A == null ? void 0 : A.useCharCaptions) ?? !0,
-        naiSeed: A == null ? void 0 : A.seed,
-        naiVarietyBoost: A == null ? void 0 : A.varietyBoost,
-        workflowJson: ((pe = I.comfyParams) == null ? void 0 : pe.workflowJson) ?? ""
+        naiModel: ($ == null ? void 0 : $.model) ?? "nai-diffusion-5-full",
+        naiSteps: String(($ == null ? void 0 : $.steps) ?? 23),
+        naiScale: String(($ == null ? void 0 : $.scale) ?? 5),
+        naiCfgRescale: String(($ == null ? void 0 : $.cfgRescale) ?? 0),
+        naiSampler: ($ == null ? void 0 : $.sampler) ?? "k_euler_ancestral",
+        naiNoiseSchedule: ($ == null ? void 0 : $.noiseSchedule) ?? "karras",
+        naiUseCharCaptions: ($ == null ? void 0 : $.useCharCaptions) ?? !0,
+        naiSeed: $ == null ? void 0 : $.seed,
+        naiVarietyBoost: $ == null ? void 0 : $.varietyBoost,
+        workflowJson: ((fe = I.comfyParams) == null ? void 0 : fe.workflowJson) ?? ""
       };
-      R(j, j.naiModel), d.value = j;
+      R(U, U.naiModel), d.value = U;
     }
-    function ne() {
+    function te() {
       const I = d.value;
       if (!I) return;
       if (I.backendType === "comfyui" && E.value) {
@@ -13118,14 +13119,14 @@ const ev = {
         t.error(V.value.message || "工作流格式有误，请修正后再保存");
         return;
       }
-      const A = (ee) => Math.max(64, Math.min(2048, Math.round(Number(ee) || 1024))), j = (ee, ae, fe, Ne, Re = !1) => {
-        const Ke = ee.trim();
-        if (!Ke) return ae;
+      const $ = (Q) => Math.max(64, Math.min(2048, Math.round(Number(Q) || 1024))), U = (Q, ie, pe, Ne, Re = !1) => {
+        const Ke = Q.trim();
+        if (!Ke) return ie;
         const dt = Number(Ke);
-        if (!Number.isFinite(dt)) return ae;
-        const jn = Math.max(fe, Math.min(Ne, dt));
+        if (!Number.isFinite(dt)) return ie;
+        const jn = Math.max(pe, Math.min(Ne, dt));
         return Re ? Math.round(jn) : jn;
-      }, pe = I.naiModel === "nai-diffusion-5-full-medium", Y = I.naiModel.startsWith("nai-diffusion-5-"), g = {
+      }, fe = I.naiModel === "nai-diffusion-5-full-medium", K = I.naiModel.startsWith("nai-diffusion-5-"), g = {
         id: I.id,
         name: I.name.trim() || "未命名方案",
         backendType: I.backendType,
@@ -13135,17 +13136,17 @@ const ev = {
         defaultStylePresetId: I.defaultStylePresetId,
         defaultSize: I.defaultSize,
         ...I.defaultSize === "custom" ? {
-          defaultCustomWidth: A(I.defaultCustomWidth),
-          defaultCustomHeight: A(I.defaultCustomHeight)
+          defaultCustomWidth: $(I.defaultCustomWidth),
+          defaultCustomHeight: $(I.defaultCustomHeight)
         } : {},
         ...I.backendType === "nai" ? {
           naiParams: {
             model: I.naiModel,
-            steps: pe ? 14 : j(I.naiSteps, 23, 1, 50, !0),
-            scale: j(I.naiScale, 5, 0, 100),
-            cfgRescale: pe ? 0 : j(I.naiCfgRescale, 0, 0, 1),
-            sampler: pe ? "k_euler_ancestral" : I.naiSampler,
-            noiseSchedule: Y ? "karras" : I.naiNoiseSchedule,
+            steps: fe ? 14 : U(I.naiSteps, 23, 1, 50, !0),
+            scale: U(I.naiScale, 5, 0, 100),
+            cfgRescale: fe ? 0 : U(I.naiCfgRescale, 0, 0, 1),
+            sampler: fe ? "k_euler_ancestral" : I.naiSampler,
+            noiseSchedule: K ? "karras" : I.naiNoiseSchedule,
             useCharCaptions: I.naiUseCharCaptions,
             ...I.naiVarietyBoost !== void 0 ? { varietyBoost: I.naiVarietyBoost } : {},
             ...I.naiSeed !== void 0 ? { seed: I.naiSeed } : {}
@@ -13155,13 +13156,13 @@ const ev = {
             workflowJson: I.workflowJson
           }
         }
-      }, k = O.profiles.findIndex((ee) => ee.id === g.id), T = k >= 0 ? JSON.parse(JSON.stringify(O.profiles[k])) : null;
+      }, k = O.profiles.findIndex((Q) => Q.id === g.id), A = k >= 0 ? JSON.parse(JSON.stringify(O.profiles[k])) : null;
       if (k >= 0 ? O.profiles.splice(k, 1, g) : O.profiles.push(g), O.activeProfileId || (O.activeProfileId = g.id), !Ie(t)) {
-        if (T && k >= 0)
-          O.profiles.splice(k, 1, T);
+        if (A && k >= 0)
+          O.profiles.splice(k, 1, A);
         else if (k === -1) {
-          const ee = O.profiles.findIndex((ae) => ae.id === g.id);
-          ee >= 0 && O.profiles.splice(ee, 1);
+          const Q = O.profiles.findIndex((ie) => ie.id === g.id);
+          Q >= 0 && O.profiles.splice(Q, 1);
         }
         return;
       }
@@ -13171,39 +13172,39 @@ const ev = {
       O.activeProfileId = I.id, Ie(t) && t.success(`已将「${I.name}」设为当前默认方案`);
     }
     async function F(I) {
-      var pe, Y;
+      var fe, K;
       if (!await n({
         title: "删除模型方案",
         message: `确定删除方案「${I.name}」吗？已有插图记录不会受影响。`,
         confirmText: "确认删除",
         danger: !0
       })) return;
-      const j = O.profiles.findIndex((g) => g.id === I.id);
-      j >= 0 && O.profiles.splice(j, 1), O.activeProfileId === I.id && (O.activeProfileId = ((pe = O.profiles[0]) == null ? void 0 : pe.id) ?? ""), ((Y = d.value) == null ? void 0 : Y.id) === I.id && (d.value = null), Ie(t) && t.success(`已删除模型方案「${I.name}」`);
+      const U = O.profiles.findIndex((g) => g.id === I.id);
+      U >= 0 && O.profiles.splice(U, 1), O.activeProfileId === I.id && (O.activeProfileId = ((fe = O.profiles[0]) == null ? void 0 : fe.id) ?? ""), ((K = d.value) == null ? void 0 : K.id) === I.id && (d.value = null), Ie(t) && t.success(`已删除模型方案「${I.name}」`);
     }
-    function te() {
+    function ee() {
       var I;
       (I = f.value) == null || I.click();
     }
-    async function B(I) {
-      var pe;
-      const A = I.target, j = (pe = A.files) == null ? void 0 : pe[0];
-      if (A.value = "", !(!j || !d.value))
+    async function oe(I) {
+      var fe;
+      const $ = I.target, U = (fe = $.files) == null ? void 0 : fe[0];
+      if ($.value = "", !(!U || !d.value))
         try {
-          const Y = await j.text();
-          d.value.workflowJson = Y, ri(Y) ? t.warning("已导入工作流，但检测到疑似密钥字段，请清理后再保存") : t.success(`已导入工作流文件「${j.name}」`);
+          const K = await U.text();
+          d.value.workflowJson = K, ri(K) ? t.warning("已导入工作流，但检测到疑似密钥字段，请清理后再保存") : t.success(`已导入工作流文件「${U.name}」`);
         } catch {
           t.error("读取工作流文件失败");
         }
     }
-    return (I, A) => (C(), P("div", Jx, [
+    return (I, $) => (C(), T("div", Jx, [
       l("header", Kx, [
-        A[20] || (A[20] = l("div", { class: "ink-page-heading" }, [
+        $[20] || ($[20] = l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "模型方案 (Profile)"),
           l("p", { class: "ink-page-desc" }, " 日常切换的核心单元：绑定生图后端连接、提示词格式、LLM 预设、默认画风与固定画幅。 ")
         ], -1)),
         l("div", Wx, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             "data-ink-action": "add-profile",
@@ -13214,7 +13215,7 @@ const ev = {
                 name: "plus",
                 size: 14
               }),
-              A[19] || (A[19] = l("span", null, "新建方案", -1))
+              $[19] || ($[19] = l("span", null, "新建方案", -1))
             ]),
             _: 1
           })
@@ -13227,7 +13228,7 @@ const ev = {
         description: "创建一个 NovelAI V5 或 ComfyUI 工作流方案，即可在楼层卡片中快速切换生成。"
       }, {
         default: G(() => [
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             onClick: D
@@ -13237,90 +13238,90 @@ const ev = {
                 name: "plus",
                 size: 14
               }),
-              A[21] || (A[21] = l("span", null, "新建第一个方案", -1))
+              $[21] || ($[21] = l("span", null, "新建第一个方案", -1))
             ]),
             _: 1
           })
         ]),
         _: 1
-      })) : p(O).profiles.length > 0 ? (C(), P("div", Gx, [
-        (C(!0), P(me, null, Le(p(O).profiles, (j) => {
-          var pe, Y;
-          return C(), P("div", {
-            key: j.id,
-            class: de(["ink-list-row", { "ink-list-row--editing": ((pe = d.value) == null ? void 0 : pe.id) === j.id }]),
-            "data-ink-profile-id": j.id
+      })) : p(O).profiles.length > 0 ? (C(), T("div", Gx, [
+        (C(!0), T(me, null, Le(p(O).profiles, (U) => {
+          var fe, K;
+          return C(), T("div", {
+            key: U.id,
+            class: de(["ink-list-row", { "ink-list-row--editing": ((fe = d.value) == null ? void 0 : fe.id) === U.id }]),
+            "data-ink-profile-id": U.id
           }, [
             l("div", Yx, [
               l("div", Zx, [
-                l("span", Xx, z(j.name), 1),
-                p(O).activeProfileId === j.id ? (C(), P("span", Qx, " 当前默认 ")) : J("", !0),
-                l("span", ey, z(j.backendType === "nai" ? "NovelAI" : "ComfyUI"), 1),
-                j.backendType === "nai" && ((Y = j.naiParams) == null ? void 0 : Y.model) === "nai-diffusion-5-full-medium" ? (C(), P("span", ty, " 性能版锁定参数 ")) : J("", !0)
+                l("span", Xx, z(U.name), 1),
+                p(O).activeProfileId === U.id ? (C(), T("span", Qx, " 当前默认 ")) : B("", !0),
+                l("span", ey, z(U.backendType === "nai" ? "NovelAI" : "ComfyUI"), 1),
+                U.backendType === "nai" && ((K = U.naiParams) == null ? void 0 : K.model) === "nai-diffusion-5-full-medium" ? (C(), T("span", ty, " 性能版锁定参数 ")) : B("", !0)
               ]),
               l("div", ny, [
-                l("span", null, "连接：" + z(N(j.connectionId)), 1),
-                j.backendType === "nai" && j.naiParams ? (C(), P("span", iy, z(j.naiParams.model), 1)) : J("", !0),
-                l("span", null, "格式：" + z(j.promptMode), 1),
-                l("span", null, "画幅：" + z($(j)), 1)
+                l("span", null, "连接：" + z(N(U.connectionId)), 1),
+                U.backendType === "nai" && U.naiParams ? (C(), T("span", iy, z(U.naiParams.model), 1)) : B("", !0),
+                l("span", null, "格式：" + z(U.promptMode), 1),
+                l("span", null, "画幅：" + z(P(U)), 1)
               ])
             ]),
             l("div", ay, [
-              p(O).activeProfileId !== j.id ? (C(), $e(p(ie), {
+              p(O).activeProfileId !== U.id ? (C(), $e(p(ne), {
                 key: 0,
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "set-default-profile",
-                onClick: (g) => H(j)
+                onClick: (g) => H(U)
               }, {
-                default: G(() => [...A[22] || (A[22] = [
+                default: G(() => [...$[22] || ($[22] = [
                   he(" 设为默认 ", -1)
                 ])]),
                 _: 1
-              }, 8, ["onClick"])) : J("", !0),
-              h(p(ie), {
+              }, 8, ["onClick"])) : B("", !0),
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "edit-profile",
-                onClick: (g) => M(j)
+                onClick: (g) => M(U)
               }, {
                 default: G(() => [
                   h(p(q), {
                     name: "edit",
                     size: 13
                   }),
-                  A[23] || (A[23] = l("span", null, "编辑", -1))
+                  $[23] || ($[23] = l("span", null, "编辑", -1))
                 ]),
                 _: 1
               }, 8, ["onClick"]),
-              h(p(ie), {
+              h(p(ne), {
                 variant: "ghost",
                 size: "sm",
                 "data-ink-action": "delete-profile",
-                onClick: (g) => F(j)
+                onClick: (g) => F(U)
               }, {
                 default: G(() => [
                   h(p(q), {
                     name: "trash",
                     size: 13
                   }),
-                  A[24] || (A[24] = l("span", null, "删除", -1))
+                  $[24] || ($[24] = l("span", null, "删除", -1))
                 ]),
                 _: 1
               }, 8, ["onClick"])
             ])
           ], 10, qx);
         }), 128))
-      ])) : J("", !0),
-      d.value ? (C(), P("div", oy, [
+      ])) : B("", !0),
+      d.value ? (C(), T("div", oy, [
         l("div", ry, [
           l("h4", sy, z(d.value.isNew ? "新建模型方案" : "编辑模型方案"), 1),
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
             "icon-only": "",
             "aria-label": "取消编辑",
-            onClick: A[0] || (A[0] = (j) => d.value = null)
+            onClick: $[0] || ($[0] = (U) => d.value = null)
           }, {
             default: G(() => [
               h(p(q), {
@@ -13334,25 +13335,25 @@ const ev = {
         l("div", ly, [
           h(p(we), {
             modelValue: d.value.name,
-            "onUpdate:modelValue": A[1] || (A[1] = (j) => d.value.name = j),
+            "onUpdate:modelValue": $[1] || ($[1] = (U) => d.value.name = U),
             label: "方案名称",
             placeholder: "例如：NAI V5 / ComfyUI Anima",
             "data-ink-input": "profile-name"
           }, null, 8, ["modelValue"]),
           l("div", dy, [
-            A[25] || (A[25] = l("span", { class: "ink-field-label" }, "生图后端", -1)),
+            $[25] || ($[25] = l("span", { class: "ink-field-label" }, "生图后端", -1)),
             l("div", cy, [
               l("button", {
                 type: "button",
                 class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.backendType === "nai" }]),
                 "data-ink-backend-btn": "nai",
-                onClick: A[2] || (A[2] = (j) => U("nai"))
+                onClick: $[2] || ($[2] = (U) => j("nai"))
               }, " NovelAI (V4.5/V5) ", 2),
               l("button", {
                 type: "button",
                 class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.backendType === "comfyui" }]),
                 "data-ink-backend-btn": "comfyui",
-                onClick: A[3] || (A[3] = (j) => U("comfyui"))
+                onClick: $[3] || ($[3] = (U) => j("comfyui"))
               }, " ComfyUI 工作流 ", 2)
             ])
           ])
@@ -13364,16 +13365,16 @@ const ev = {
             label: "绑定生图连接",
             placeholder: "选择连接...",
             "empty-text": "请先在 API 连接库中添加对应后端连接",
-            "onUpdate:modelValue": A[4] || (A[4] = (j) => {
-              d.value && (d.value.connectionId = String(j));
+            "onUpdate:modelValue": $[4] || ($[4] = (U) => {
+              d.value && (d.value.connectionId = String(U));
             })
           }, null, 8, ["model-value", "options"]),
           h(p(kt), {
             "model-value": d.value.promptMode,
             options: s,
             label: "提示词与角色展开格式",
-            "onUpdate:modelValue": A[5] || (A[5] = (j) => {
-              d.value && (d.value.promptMode = j);
+            "onUpdate:modelValue": $[5] || ($[5] = (U) => {
+              d.value && (d.value.promptMode = U);
             })
           }, null, 8, ["model-value"])
         ]),
@@ -13383,8 +13384,8 @@ const ev = {
             options: b.value,
             label: "配套提示词 LLM 预设",
             placeholder: "选择 LLM 预设...",
-            "onUpdate:modelValue": A[6] || (A[6] = (j) => {
-              d.value && (d.value.llmPresetId = String(j));
+            "onUpdate:modelValue": $[6] || ($[6] = (U) => {
+              d.value && (d.value.llmPresetId = String(U));
             })
           }, null, 8, ["model-value", "options"]),
           h(p(kt), {
@@ -13392,32 +13393,32 @@ const ev = {
             options: x.value,
             label: "默认画风 / 正负面预设",
             placeholder: "选择画风预设...",
-            "onUpdate:modelValue": A[7] || (A[7] = (j) => {
-              d.value && (d.value.defaultStylePresetId = String(j));
+            "onUpdate:modelValue": $[7] || ($[7] = (U) => {
+              d.value && (d.value.defaultStylePresetId = String(U));
             })
           }, null, 8, ["model-value", "options"])
         ]),
         l("div", py, [
-          A[26] || (A[26] = l("div", { class: "ink-editor-subhead" }, [
+          $[26] || ($[26] = l("div", { class: "ink-editor-subhead" }, [
             l("h5", { class: "ink-editor-subtitle" }, "固定画幅设置"),
             l("p", { class: "ink-editor-subdesc" }, " 画幅由用户固定选择，不交给 LLM 猜测；在每张草稿卡片生图前仍可单张临时切换。 ")
           ], -1)),
           l("div", my, [
-            (C(), P(me, null, Le(c, (j) => l("button", {
-              key: j.value,
+            (C(), T(me, null, Le(c, (U) => l("button", {
+              key: U.value,
               type: "button",
-              class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.defaultSize === j.value }]),
-              "data-ink-size-btn": j.value,
-              onClick: (pe) => d.value.defaultSize = j.value
+              class: de(["ink-segmented-btn", { "ink-segmented-btn--active": d.value.defaultSize === U.value }]),
+              "data-ink-size-btn": U.value,
+              onClick: (fe) => d.value.defaultSize = U.value
             }, [
-              l("span", null, z(j.label), 1),
-              l("span", ky, z(j.dimText), 1)
+              l("span", null, z(U.label), 1),
+              l("span", ky, z(U.dimText), 1)
             ], 10, gy)), 64))
           ]),
-          d.value.defaultSize === "custom" ? (C(), P("div", hy, [
+          d.value.defaultSize === "custom" ? (C(), T("div", hy, [
             h(p(we), {
               modelValue: d.value.defaultCustomWidth,
-              "onUpdate:modelValue": A[8] || (A[8] = (j) => d.value.defaultCustomWidth = j),
+              "onUpdate:modelValue": $[8] || ($[8] = (U) => d.value.defaultCustomWidth = U),
               type: "number",
               label: "自定义宽度 (px)",
               min: 64,
@@ -13427,7 +13428,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: d.value.defaultCustomHeight,
-              "onUpdate:modelValue": A[9] || (A[9] = (j) => d.value.defaultCustomHeight = j),
+              "onUpdate:modelValue": $[9] || ($[9] = (U) => d.value.defaultCustomHeight = U),
               type: "number",
               label: "自定义高度 (px)",
               min: 64,
@@ -13435,40 +13436,40 @@ const ev = {
               step: "64",
               hint: "64 ~ 2048，建议为 64 的倍数"
             }, null, 8, ["modelValue"])
-          ])) : J("", !0)
+          ])) : B("", !0)
         ]),
-        d.value.backendType === "nai" ? (C(), P("div", vy, [
+        d.value.backendType === "nai" ? (C(), T("div", vy, [
           l("div", by, [
             l("h5", xy, [
-              A[27] || (A[27] = l("span", null, "NovelAI 采样与分栏参数", -1)),
-              _.value ? (C(), P("span", yy, " 性能版锁定参数 ")) : J("", !0)
+              $[27] || ($[27] = l("span", null, "NovelAI 采样与分栏参数", -1)),
+              _.value ? (C(), T("span", yy, " 性能版锁定参数 ")) : B("", !0)
             ]),
-            A[28] || (A[28] = l("p", { class: "ink-editor-subdesc" }, " 仅支持 NovelAI V4.5 / V5 系列（5 个官方模型，不包含已淘汰的 V3 / V4）。 ", -1))
+            $[28] || ($[28] = l("p", { class: "ink-editor-subdesc" }, " 仅支持 NovelAI V4.5 / V5 系列（5 个官方模型，不包含已淘汰的 V3 / V4）。 ", -1))
           ]),
           h(p(kt), {
             "model-value": d.value.naiModel,
             options: p(a),
             label: "NovelAI 模型",
             "data-ink-select": "nai-model",
-            "onUpdate:modelValue": A[10] || (A[10] = (j) => {
-              d.value && R(d.value, j);
+            "onUpdate:modelValue": $[10] || ($[10] = (U) => {
+              d.value && R(d.value, U);
             })
           }, null, 8, ["model-value", "options"]),
-          _.value ? (C(), P("div", wy, [
+          _.value ? (C(), T("div", wy, [
             h(p(q), {
               name: "alert",
               size: 15,
               class: "ink-callout-icon"
             }),
-            A[29] || (A[29] = l("div", { class: "ink-callout-body" }, [
+            $[29] || ($[29] = l("div", { class: "ink-callout-body" }, [
               l("span", { class: "ink-callout-title" }, "性能版锁定参数（NAI V5 Full Medium）"),
               l("span", null, " 该蒸馏模型已自动锁定 steps = 14、sampler = k_euler_ancestral、cfgRescale = 0、noiseSchedule = karras；生图时将强制使用官方重度负面词（Heavy UC）并清空单角色负面词。 ")
             ], -1))
-          ])) : J("", !0),
+          ])) : B("", !0),
           l("div", Sy, [
             h(p(we), {
               modelValue: d.value.naiSteps,
-              "onUpdate:modelValue": A[11] || (A[11] = (j) => d.value.naiSteps = j),
+              "onUpdate:modelValue": $[11] || ($[11] = (U) => d.value.naiSteps = U),
               type: "number",
               label: "采样步数 (Steps)",
               min: 1,
@@ -13479,7 +13480,7 @@ const ev = {
             }, null, 8, ["modelValue", "disabled", "hint"]),
             h(p(we), {
               modelValue: d.value.naiScale,
-              "onUpdate:modelValue": A[12] || (A[12] = (j) => d.value.naiScale = j),
+              "onUpdate:modelValue": $[12] || ($[12] = (U) => d.value.naiScale = U),
               type: "number",
               label: "提示词引导 (Scale)",
               min: 0,
@@ -13490,7 +13491,7 @@ const ev = {
             }, null, 8, ["modelValue"]),
             h(p(we), {
               modelValue: d.value.naiCfgRescale,
-              "onUpdate:modelValue": A[13] || (A[13] = (j) => d.value.naiCfgRescale = j),
+              "onUpdate:modelValue": $[13] || ($[13] = (U) => d.value.naiCfgRescale = U),
               type: "number",
               label: "CFG Rescale",
               min: 0,
@@ -13509,8 +13510,8 @@ const ev = {
               disabled: _.value,
               hint: _.value ? "性能版锁定 k_euler_ancestral" : void 0,
               "data-ink-select": "nai-sampler",
-              "onUpdate:modelValue": A[14] || (A[14] = (j) => {
-                d.value && (d.value.naiSampler = j);
+              "onUpdate:modelValue": $[14] || ($[14] = (U) => {
+                d.value && (d.value.naiSampler = U);
               })
             }, null, 8, ["model-value", "disabled", "hint"]),
             h(p(kt), {
@@ -13520,35 +13521,35 @@ const ev = {
               disabled: m.value,
               hint: m.value ? "V5 模型固定使用 karras 防止 400 报错" : "V4.5 可选",
               "data-ink-select": "nai-schedule",
-              "onUpdate:modelValue": A[15] || (A[15] = (j) => {
-                d.value && (d.value.naiNoiseSchedule = j);
+              "onUpdate:modelValue": $[15] || ($[15] = (U) => {
+                d.value && (d.value.naiNoiseSchedule = U);
               })
             }, null, 8, ["model-value", "disabled", "hint"])
           ]),
           h(p(gi), {
             modelValue: d.value.naiUseCharCaptions,
-            "onUpdate:modelValue": A[16] || (A[16] = (j) => d.value.naiUseCharCaptions = j),
+            "onUpdate:modelValue": $[16] || ($[16] = (U) => d.value.naiUseCharCaptions = U),
             label: "启用多角色分栏 (char_captions)",
             description: "开启后将每个角色独立写入 v4_prompt.char_captions（自动构图；V4.5 上限 6 角色，V5 上限 22 角色）。"
           }, null, 8, ["modelValue"])
-        ])) : (C(), P("div", Cy, [
+        ])) : (C(), T("div", Cy, [
           l("div", Iy, [
-            A[31] || (A[31] = l("div", { class: "ink-editor-subhead" }, [
+            $[31] || ($[31] = l("div", { class: "ink-editor-subhead" }, [
               l("h5", { class: "ink-editor-subtitle" }, "ComfyUI API 工作流 JSON"),
               l("p", { class: "ink-editor-subdesc" }, " 在 ComfyUI 开启 Dev Mode 后选择「Export (API)」导出 JSON，并将对应节点输入替换为下方占位符。 ")
             ], -1)),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
               "data-ink-action": "import-workflow-json",
-              onClick: te
+              onClick: ee
             }, {
               default: G(() => [
                 h(p(q), {
                   name: "upload",
                   size: 14
                 }),
-                A[30] || (A[30] = l("span", null, "导入 .json 文件", -1))
+                $[30] || ($[30] = l("span", null, "导入 .json 文件", -1))
               ]),
               _: 1
             }),
@@ -13558,41 +13559,41 @@ const ev = {
               type: "file",
               accept: ".json,application/json",
               class: "ink-sr-file-input",
-              onChange: B
+              onChange: oe
             }, null, 544)
           ]),
           l("div", $y, [
-            (C(!0), P(me, null, Le(L.value, (j) => (C(), P("span", {
-              key: j.token,
+            (C(!0), T(me, null, Le(L.value, (U) => (C(), T("span", {
+              key: U.token,
               class: de(["ink-placeholder-chip", {
-                "ink-placeholder-chip--found": j.found,
-                "ink-placeholder-chip--required-missing": j.requiredMissing
+                "ink-placeholder-chip--found": U.found,
+                "ink-placeholder-chip--required-missing": U.requiredMissing
               }]),
-              "data-ink-placeholder": j.token,
-              "data-found": j.found ? "true" : "false"
+              "data-ink-placeholder": U.token,
+              "data-found": U.found ? "true" : "false"
             }, [
               h(p(q), {
-                name: j.found ? "check" : "info",
+                name: U.found ? "check" : "info",
                 size: 11
               }, null, 8, ["name"]),
-              l("span", null, z(j.token), 1),
-              l("span", null, "· " + z(j.desc), 1)
+              l("span", null, z(U.token), 1),
+              l("span", null, "· " + z(U.desc), 1)
             ], 10, Py))), 128))
           ]),
-          E.value ? (C(), P("div", Ty, [
+          E.value ? (C(), T("div", Ty, [
             h(p(q), {
               name: "alert",
               size: 15,
               class: "ink-callout-icon"
             }),
-            A[32] || (A[32] = l("div", { class: "ink-callout-body" }, [
+            $[32] || ($[32] = l("div", { class: "ink-callout-body" }, [
               l("span", { class: "ink-callout-title" }, "检测到疑似敏感凭据 / 密钥"),
               l("span", null, " 工作流 JSON 中包含疑似 api_key、Authorization、token、password 或带凭据 URL。请勿把密钥粘贴进工作流，应改在「API 连接」本机密钥栏单独填写。 ")
             ], -1))
-          ])) : J("", !0),
+          ])) : B("", !0),
           h(p(Ze), {
             modelValue: d.value.workflowJson,
-            "onUpdate:modelValue": A[17] || (A[17] = (j) => d.value.workflowJson = j),
+            "onUpdate:modelValue": $[17] || ($[17] = (U) => d.value.workflowJson = U),
             label: "API 格式工作流内容",
             placeholder: '{"3": {"class_type": "KSampler", "inputs": {"seed": "%seed%"}}}',
             monospace: "",
@@ -13603,30 +13604,30 @@ const ev = {
           }, null, 8, ["modelValue", "error", "hint"])
         ])),
         l("div", Ay, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
-            onClick: A[18] || (A[18] = (j) => d.value = null)
+            onClick: $[18] || ($[18] = (U) => d.value = null)
           }, {
-            default: G(() => [...A[33] || (A[33] = [
+            default: G(() => [...$[33] || ($[33] = [
               he("取消", -1)
             ])]),
             _: 1
           }),
-          h(p(ie), {
+          h(p(ne), {
             variant: "primary",
             size: "sm",
             disabled: d.value.backendType === "comfyui" && (E.value || V.value.status === "error"),
             "data-ink-action": "save-profile",
-            onClick: ne
+            onClick: te
           }, {
-            default: G(() => [...A[34] || (A[34] = [
+            default: G(() => [...$[34] || ($[34] = [
               he(" 保存方案 ", -1)
             ])]),
             _: 1
           }, 8, ["disabled"])
         ])
-      ])) : J("", !0)
+      ])) : B("", !0)
     ]));
   }
 }), My = {
@@ -13715,7 +13716,7 @@ const ev = {
         t.error(`导出失败：${D instanceof Error ? D.message : String(D)}`);
       }
     }
-    async function $() {
+    async function P() {
       try {
         const D = vs();
         await ea(D) ? t.success("已复制配置 JSON（不含本机密钥）") : t.error("剪贴板不可用，复制失败");
@@ -13732,21 +13733,21 @@ const ev = {
       try {
         const H = xt() ?? { extensionSettings: {} };
         wp(M, H), Ma(O.theme), t.success("配置导入成功（本机密钥不受影响）"), i.value = "", n.value = !1;
-      } catch (ne) {
-        t.error(`导入配置失败：${ne instanceof Error ? ne.message : String(ne)}`);
+      } catch (te) {
+        t.error(`导入配置失败：${te instanceof Error ? te.message : String(te)}`);
       }
     }
-    async function U(D) {
+    async function j(D) {
       var H;
-      const M = D.target, ne = (H = M.files) == null ? void 0 : H[0];
-      if (M.value = "", !!ne)
+      const M = D.target, te = (H = M.files) == null ? void 0 : H[0];
+      if (M.value = "", !!te)
         try {
-          R(await ne.text());
+          R(await te.text());
         } catch {
           t.error("读取配置文件失败");
         }
     }
-    return (D, M) => (C(), P("div", My, [
+    return (D, M) => (C(), T("div", My, [
       M[22] || (M[22] = l("header", { class: "ink-page-header" }, [
         l("div", { class: "ink-page-heading" }, [
           l("h2", { class: "ink-page-title" }, "通用设置"),
@@ -13817,15 +13818,15 @@ const ev = {
             l("span", { class: "ink-setting-desc" }, "仅影响当前聊天，优先级高于全局设置。")
           ], -1)),
           l("div", Hy, [
-            (C(), P(me, null, Le(s, (ne) => l("button", {
-              key: ne.value,
+            (C(), T(me, null, Le(s, (te) => l("button", {
+              key: te.value,
               type: "button",
               class: de(["ink-segmented-btn", {
-                "ink-segmented-btn--active": u(p(Ee).autoSelectOverride) === ne.value
+                "ink-segmented-btn--active": u(p(Ee).autoSelectOverride) === te.value
               }]),
-              "data-ink-auto-select-override": ne.value,
-              onClick: (H) => y(ne.value)
-            }, z(ne.label), 11, Fy)), 64))
+              "data-ink-auto-select-override": te.value,
+              onClick: (H) => y(te.value)
+            }, z(te.label), 11, Fy)), 64))
           ])
         ]),
         l("div", By, [
@@ -13843,15 +13844,15 @@ const ev = {
             l("span", { class: "ink-setting-desc" }, "仅影响当前聊天，优先级高于全局设置。")
           ], -1)),
           l("div", Ky, [
-            (C(), P(me, null, Le(s, (ne) => l("button", {
-              key: ne.value,
+            (C(), T(me, null, Le(s, (te) => l("button", {
+              key: te.value,
               type: "button",
               class: de(["ink-segmented-btn", {
-                "ink-segmented-btn--active": u(p(Ee).autoGenerateOverride) === ne.value
+                "ink-segmented-btn--active": u(p(Ee).autoGenerateOverride) === te.value
               }]),
-              "data-ink-auto-generate-override": ne.value,
-              onClick: (H) => x(ne.value)
-            }, z(ne.label), 11, Wy)), 64))
+              "data-ink-auto-generate-override": te.value,
+              onClick: (H) => x(te.value)
+            }, z(te.label), 11, Wy)), 64))
           ])
         ])
       ]),
@@ -13887,13 +13888,13 @@ const ev = {
             l("span", { class: "ink-setting-desc" }, "默认自动贴合酒馆明暗背景，也可手动锁定暗墨或暖纸主题。")
           ], -1)),
           l("div", t0, [
-            (C(), P(me, null, Le(c, (ne) => l("button", {
-              key: ne.value,
+            (C(), T(me, null, Le(c, (te) => l("button", {
+              key: te.value,
               type: "button",
-              class: de(["ink-segmented-btn", { "ink-segmented-btn--active": p(O).theme === ne.value }]),
-              "data-ink-theme-btn": ne.value,
-              onClick: (H) => L(ne.value)
-            }, z(ne.label), 11, n0)), 64))
+              class: de(["ink-segmented-btn", { "ink-segmented-btn--active": p(O).theme === te.value }]),
+              "data-ink-theme-btn": te.value,
+              onClick: (H) => L(te.value)
+            }, z(te.label), 11, n0)), 64))
           ])
         ]),
         l("div", i0, [
@@ -13926,7 +13927,7 @@ const ev = {
           ], -1))
         ]),
         l("div", r0, [
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "export-settings",
@@ -13941,11 +13942,11 @@ const ev = {
             ]),
             _: 1
           }),
-          h(p(ie), {
+          h(p(ne), {
             variant: "ghost",
             size: "sm",
             "data-ink-action": "copy-settings-json",
-            onClick: $
+            onClick: P
           }, {
             default: G(() => [
               h(p(q), {
@@ -13956,11 +13957,11 @@ const ev = {
             ]),
             _: 1
           }),
-          h(p(ie), {
+          h(p(ne), {
             variant: "secondary",
             size: "sm",
             "data-ink-action": "toggle-import-settings",
-            onClick: M[0] || (M[0] = (ne) => n.value = !n.value)
+            onClick: M[0] || (M[0] = (te) => n.value = !n.value)
           }, {
             default: G(() => [
               h(p(q), {
@@ -13972,13 +13973,13 @@ const ev = {
             _: 1
           })
         ]),
-        n.value ? (C(), P("div", s0, [
+        n.value ? (C(), T("div", s0, [
           l("div", l0, [
             M[18] || (M[18] = l("h4", { class: "ink-editor-title" }, "导入 Inkframe 配置 JSON", -1)),
-            h(p(ie), {
+            h(p(ne), {
               variant: "secondary",
               size: "sm",
-              onClick: M[1] || (M[1] = (ne) => {
+              onClick: M[1] || (M[1] = (te) => {
                 var H;
                 return (H = a.value) == null ? void 0 : H.click();
               })
@@ -13998,12 +13999,12 @@ const ev = {
               type: "file",
               accept: ".json,application/json",
               class: "ink-sr-file-input",
-              onChange: U
+              onChange: j
             }, null, 544)
           ]),
           h(p(Ze), {
             modelValue: i.value,
-            "onUpdate:modelValue": M[2] || (M[2] = (ne) => i.value = ne),
+            "onUpdate:modelValue": M[2] || (M[2] = (te) => i.value = te),
             label: "粘贴配置 JSON 内容",
             monospace: "",
             rows: 6,
@@ -14011,21 +14012,21 @@ const ev = {
             "data-ink-input": "import-settings-json"
           }, null, 8, ["modelValue"]),
           l("div", d0, [
-            h(p(ie), {
+            h(p(ne), {
               variant: "ghost",
               size: "sm",
-              onClick: M[3] || (M[3] = (ne) => n.value = !1)
+              onClick: M[3] || (M[3] = (te) => n.value = !1)
             }, {
               default: G(() => [...M[19] || (M[19] = [
                 he("取消", -1)
               ])]),
               _: 1
             }),
-            h(p(ie), {
+            h(p(ne), {
               variant: "primary",
               size: "sm",
               "data-ink-action": "confirm-import-settings",
-              onClick: M[4] || (M[4] = (ne) => R(i.value))
+              onClick: M[4] || (M[4] = (te) => R(i.value))
             }, {
               default: G(() => [...M[20] || (M[20] = [
                 he(" 确认导入并覆盖当前配置 ", -1)
@@ -14033,7 +14034,7 @@ const ev = {
               _: 1
             })
           ])
-        ])) : J("", !0)
+        ])) : B("", !0)
       ])
     ]));
   }
@@ -14111,7 +14112,7 @@ const ev = {
     function b() {
       n("annotationClearRangeAnchor");
     }
-    return (x, E) => (C(), P("div", u0, [
+    return (x, E) => (C(), T("div", u0, [
       l("div", f0, [
         h(p(Bm), {
           open: p(Mt).open,
@@ -14167,7 +14168,7 @@ const ev = {
           _: 1
         }, 8, ["open"])
       ]),
-      e.annotationSession && e.annotationSession.active ? (C(), P("div", S0, [
+      e.annotationSession && e.annotationSession.active ? (C(), T("div", S0, [
         h(xh, {
           session: e.annotationSession,
           onRemove: f,
@@ -14176,7 +14177,7 @@ const ev = {
           onCancel: y,
           onClearRangeAnchor: b
         }, null, 8, ["session"])
-      ])) : J("", !0),
+      ])) : B("", !0),
       h(Zh),
       h(p(Ym)),
       h(p(og))
@@ -14191,7 +14192,7 @@ function Ao(e) {
 }
 function Eo(e, t, n) {
   const i = document.createElement("button");
-  return i.id = e, i.type = "button", i.className = "ink-floor-btn", i.title = t, i.setAttribute("aria-label", t), i.setAttribute("aria-haspopup", "dialog"), i.style.cssText = "min-width:44px;min-height:44px;flex-shrink:0;touch-action:manipulation", i.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>', i.onclick = n, i;
+  return i.id = e, i.type = "button", i.className = "ink-floor-btn", i.title = t, i.setAttribute("aria-label", t), i.setAttribute("aria-haspopup", "dialog"), i.style.cssText = "flex-shrink:0;touch-action:manipulation;align-self:center", i.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>', i.onclick = n, i;
 }
 function C0(e = {}) {
   if (fi) return;
@@ -14201,18 +14202,18 @@ function C0(e = {}) {
   fi = n;
   try {
     let i = function(L) {
-      var N, $, R;
+      var N, P, R;
       const V = /* @__PURE__ */ new Map();
-      for (const U of document.querySelectorAll("#chat .mes[mesid]")) {
-        const D = U.getAttribute("mesid");
+      for (const j of document.querySelectorAll("#chat .mes[mesid]")) {
+        const D = j.getAttribute("mesid");
         if (!/^\d+$/.test(D)) continue;
         const M = Number(D);
-        (N = t.chat) != null && N[M] ? V.set(M, U) : ($ = U.querySelector(".ink-floor-actions")) == null || $.remove();
+        (N = t.chat) != null && N[M] ? V.set(M, j) : (P = j.querySelector(".ink-floor-actions")) == null || P.remove();
       }
-      for (const [U, D] of c)
-        V.get(U) !== D && (s.disposeMessage(U), (R = D.querySelector(".ink-floor-actions")) == null || R.remove(), c.delete(U));
-      for (const [U, D] of V)
-        L !== void 0 && L !== U || (s.hydrateMessage(D, Yt(t), U, t.chat[U]), c.set(U, D));
+      for (const [j, D] of c)
+        V.get(j) !== D && (s.disposeMessage(j), (R = D.querySelector(".ink-floor-actions")) == null || R.remove(), c.delete(j));
+      for (const [j, D] of V)
+        L !== void 0 && L !== j || (s.hydrateMessage(D, Yt(t), j, t.chat[j]), c.set(j, D));
     }, a = function(L) {
       const V = Ao(L);
       (V === void 0 || De.messageId === V) && un(), i(V);
@@ -14231,7 +14232,7 @@ function C0(e = {}) {
         annotationSession: De,
         onAnnotationRemove: Qf,
         onAnnotationClear: ep,
-        onAnnotationConfirm: () => void np().catch((U) => pa.error(To(U))),
+        onAnnotationConfirm: () => void np().catch((j) => pa.error(To(j))),
         onAnnotationCancel: un,
         onAnnotationClearRangeAnchor: () => {
           De.rangeAnchorToken = null;
@@ -14242,21 +14243,21 @@ function C0(e = {}) {
       }), V.mount(L.mountTarget);
       const N = document.querySelector("#top-settings-holder") ?? document.querySelector("#top-bar");
       if (N && !document.getElementById("inkframe-nav-btn")) {
-        const U = Eo("inkframe-nav-btn", "Inkframe 设置", () => Ns());
-        N.append(U), n.push(() => {
-          U.onclick = null, U.remove();
+        const j = Eo("inkframe-nav-btn", "Inkframe 设置", () => Ns());
+        N.append(j), n.push(() => {
+          j.onclick = null, j.remove();
         });
       }
-      const $ = document.querySelector("#extensionsMenu");
-      if ($ && !document.getElementById("inkframe-ext-menu-item")) {
-        const U = Eo("inkframe-ext-menu-item", "Inkframe", () => jd());
-        U.append(document.createTextNode("Inkframe")), U.style.cssText += ";width:100%;justify-content:flex-start;gap:8px;padding:0 12px", $.append(U), n.push(() => {
-          U.onclick = null, U.remove();
+      const P = document.querySelector("#extensionsMenu");
+      if (P && !document.getElementById("inkframe-ext-menu-item")) {
+        const j = Eo("inkframe-ext-menu-item", "Inkframe", () => jd());
+        j.append(document.createTextNode("Inkframe")), j.style.cssText += ";width:100%;justify-content:flex-start;gap:8px;padding:0 12px", P.append(j), n.push(() => {
+          j.onclick = null, j.remove();
         });
       }
       let R;
-      n.push(On(() => O.showFloatingBall, (U) => {
-        if (!U) {
+      n.push(On(() => O.showFloatingBall, (j) => {
+        if (!j) {
           R == null || R.remove(), R = void 0;
           return;
         }
@@ -14289,7 +14290,7 @@ function C0(e = {}) {
       const L = (xt() ?? t).streamingProcessor;
       return !!(L && (L.isStopped || (N = (V = L.abortController) == null ? void 0 : V.signal) != null && N.aborted));
     }, E = () => {
-      var R, U;
+      var R, j;
       if (!d || !f || !_) return;
       if (x()) {
         b();
@@ -14302,7 +14303,7 @@ function C0(e = {}) {
       u.complete(N, {
         isUser: V.is_user,
         isSystem: V.is_system,
-        alreadyPlanned: ((U = en(V)) == null ? void 0 : U.autoPlannedHash) === ka(V.mes)
+        alreadyPlanned: ((j = en(V)) == null ? void 0 : j.autoPlannedHash) === ka(V.mes)
       }) && (Ee.autoSelectOverride ?? O.autoSelectOnAssistantMessage) && Dd(L.id, { source: "auto" }).catch((D) => pa.error(To(D)));
     };
     n.push(rh({
@@ -14324,12 +14325,12 @@ function C0(e = {}) {
       },
       GENERATION_STARTED: (L, V, N) => {
         var M;
-        const $ = typeof L == "string" ? L : void 0, R = $ === "quiet" || !!(V != null && V.quiet);
-        if (!!N || R || $ === "dry-run" || $ === "impersonate") {
-          d || u.start({ type: $, dryRun: !!N, quiet: R });
+        const P = typeof L == "string" ? L : void 0, R = P === "quiet" || !!(V != null && V.quiet);
+        if (!!N || R || P === "dry-run" || P === "impersonate") {
+          d || u.start({ type: P, dryRun: !!N, quiet: R });
           return;
         }
-        u.start({ type: $, dryRun: !1, quiet: !1 }), d = !0, f = !1, _ = void 0;
+        u.start({ type: P, dryRun: !1, quiet: !1 }), d = !0, f = !1, _ = void 0;
         const D = (M = t.chat) == null ? void 0 : M.at(-1);
         m = D ? { message: D, version: y(D) } : void 0;
       },
@@ -14337,13 +14338,13 @@ function C0(e = {}) {
         u.stop(), d = !1, _ = void 0;
       },
       MESSAGE_RECEIVED: (L, V) => {
-        var R, U;
+        var R, j;
         if (x()) {
           b();
           return;
         }
-        const N = Ao(L), $ = N === void 0 || (R = t.chat) == null ? void 0 : R[N];
-        !d || N === void 0 || N !== (((U = t.chat) == null ? void 0 : U.length) ?? 0) - 1 || !$ || $.is_user || $.is_system || !$.mes.trim() || V === "first_message" || (m == null ? void 0 : m.message) === $ && m.version === y($) || (_ = { id: N, message: $, chatId: Yt(t), swipeId: Qt($), text: $.mes }, f && queueMicrotask(E));
+        const N = Ao(L), P = N === void 0 || (R = t.chat) == null ? void 0 : R[N];
+        !d || N === void 0 || N !== (((j = t.chat) == null ? void 0 : j.length) ?? 0) - 1 || !P || P.is_user || P.is_system || !P.mes.trim() || V === "first_message" || (m == null ? void 0 : m.message) === P && m.version === y(P) || (_ = { id: N, message: P, chatId: Yt(t), swipeId: Qt(P), text: P.mes }, f && queueMicrotask(E));
       },
       // stopGeneration() hides the Stop button (ENDED) before emitting STOPPED.
       // Let that synchronous cancellation win before dispatching a paid request.

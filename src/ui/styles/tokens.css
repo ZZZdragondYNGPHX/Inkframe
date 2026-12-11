@@ -98,11 +98,11 @@
   --ink-touch-min: 44px;
   --ink-safe-bottom: env(safe-area-inset-bottom, 0px);
 
-  /* Layering */
+  /* Layering — stay above SillyTavern drawers & third-party floating widgets */
   --ink-z-dropdown: 100;
-  --ink-z-modal: 1000;
-  --ink-z-confirm: 1100;
-  --ink-z-toast: 1200;
+  --ink-z-modal: 25000;
+  --ink-z-confirm: 26000;
+  --ink-z-toast: 27000;
 }
 
 /* Warm Rice-Paper Light Theme */
