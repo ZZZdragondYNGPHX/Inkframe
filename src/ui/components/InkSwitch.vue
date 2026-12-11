@@ -37,7 +37,10 @@ function handleKeydown(event: KeyboardEvent): void {
 <template>
   <div
     class="ink-switch"
-    :class="{ 'ink-switch--disabled': disabled }"
+    :class="{
+      'ink-switch--disabled': disabled,
+      'ink-switch--compact': !label && !description,
+    }"
     @click="toggle"
   >
     <div v-if="label || description" class="ink-switch-text">

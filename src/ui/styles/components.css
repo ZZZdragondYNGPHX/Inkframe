@@ -654,6 +654,12 @@
   user-select: none;
 }
 
+.ink-switch--compact {
+  width: auto;
+  flex-shrink: 0;
+  gap: 0;
+}
+
 .ink-switch--disabled {
   opacity: 0.48;
   cursor: not-allowed;
