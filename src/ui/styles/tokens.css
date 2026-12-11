@@ -1,0 +1,215 @@
+/* ==========================================================================
+ * Inkframe Design System — Editorial Print & Gallery Craft Tokens
+ * Metaphor: Hardcover book pages, gallery mat frames, and fountain-pen ink.
+ * ========================================================================== */
+
+:host,
+:host([data-theme="dark"]),
+[data-theme="dark"] {
+  --ink-color-scheme: dark;
+
+  /* Surfaces — Warm charcoal layers, never dead #000 */
+  --ink-bg-base: #16171c;
+  --ink-bg-elevated: #1e2028;
+  --ink-bg-subtle: #252832;
+  --ink-bg-hover: #2c303d;
+  --ink-bg-active: #343949;
+  --ink-bg-glass: rgba(24, 26, 34, 0.86);
+  --ink-bg-scrim: rgba(11, 12, 16, 0.72);
+
+  /* Ink Typography Colors */
+  --ink-text-primary: #ece8e1;
+  --ink-text-secondary: #9b9892;
+  --ink-text-muted: #6e6c67;
+  --ink-text-inverse: #171614;
+
+  /* Accent — Gold-Tea / Amber Ink */
+  --ink-accent: #d4a359;
+  --ink-accent-hover: #e0b26c;
+  --ink-accent-active: #be8e46;
+  --ink-accent-soft: rgba(212, 163, 89, 0.14);
+  --ink-accent-soft-hover: rgba(212, 163, 89, 0.22);
+  --ink-accent-border: rgba(212, 163, 89, 0.36);
+
+  /* Semantic Editorial Pigments */
+  --ink-success: #79b48a;
+  --ink-success-soft: rgba(121, 180, 138, 0.14);
+  --ink-success-border: rgba(121, 180, 138, 0.34);
+
+  --ink-warning: #d8a256;
+  --ink-warning-soft: rgba(216, 162, 86, 0.14);
+  --ink-warning-border: rgba(216, 162, 86, 0.34);
+
+  --ink-danger: #d4726a;
+  --ink-danger-hover: #e0837b;
+  --ink-danger-active: #bf615a;
+  --ink-danger-soft: rgba(212, 114, 106, 0.14);
+  --ink-danger-border: rgba(212, 114, 106, 0.36);
+
+  --ink-info: #7ea3c4;
+  --ink-info-soft: rgba(126, 163, 196, 0.14);
+  --ink-info-border: rgba(126, 163, 196, 0.34);
+
+  /* Hairline Borders */
+  --ink-border: rgba(255, 255, 255, 0.08);
+  --ink-border-strong: rgba(255, 255, 255, 0.16);
+  --ink-border-subtle: rgba(255, 255, 255, 0.045);
+  --ink-focus-ring: 0 0 0 2px rgba(212, 163, 89, 0.38);
+
+  /* Layered Gallery Shadows */
+  --ink-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --ink-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+  --ink-shadow-lg: 0 22px 58px rgba(0, 0, 0, 0.50), 0 4px 16px rgba(0, 0, 0, 0.28);
+
+  /* Typography */
+  --ink-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --ink-font-serif: Georgia, 'Songti SC', 'Noto Serif SC', STSong, serif;
+  --ink-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --ink-text-xs: 12px;
+  --ink-text-sm: 13px;
+  --ink-text-base: 14px;
+  --ink-text-md: 15px;
+  --ink-text-lg: 17px;
+  --ink-text-xl: 20px;
+
+  /* Spacing & Radii */
+  --ink-space-1: 4px;
+  --ink-space-2: 8px;
+  --ink-space-3: 12px;
+  --ink-space-4: 16px;
+  --ink-space-5: 20px;
+  --ink-space-6: 24px;
+
+  --ink-radius-xs: 4px;
+  --ink-radius-sm: 7px;
+  --ink-radius-md: 10px;
+  --ink-radius-lg: 14px;
+  --ink-radius-xl: 18px;
+  --ink-radius-pill: 9999px;
+
+  /* Micro-motion */
+  --ink-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ink-duration-fast: 150ms;
+  --ink-duration-normal: 190ms;
+  --ink-duration-slow: 220ms;
+
+  /* Mobile Touch & Safe Area */
+  --ink-touch-min: 44px;
+  --ink-safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* Layering */
+  --ink-z-dropdown: 100;
+  --ink-z-modal: 1000;
+  --ink-z-confirm: 1100;
+  --ink-z-toast: 1200;
+}
+
+/* Warm Rice-Paper Light Theme */
+:host([data-theme="light"]),
+[data-theme="light"] {
+  --ink-color-scheme: light;
+
+  /* Surfaces — Ivory rice paper & cotton rag layers */
+  --ink-bg-base: #faf8f4;
+  --ink-bg-elevated: #f2ede4;
+  --ink-bg-subtle: #ebe4d8;
+  --ink-bg-hover: #e3dacb;
+  --ink-bg-active: #d9cebc;
+  --ink-bg-glass: rgba(250, 248, 244, 0.88);
+  --ink-bg-scrim: rgba(34, 29, 25, 0.42);
+
+  /* Ink Typography Colors */
+  --ink-text-primary: #2b2623;
+  --ink-text-secondary: #686058;
+  --ink-text-muted: #938a80;
+  --ink-text-inverse: #faf8f4;
+
+  /* Accent — Deep Tea-Gold & Indigo-Slate Ink */
+  --ink-accent: #9c6e2c;
+  --ink-accent-hover: #875d22;
+  --ink-accent-active: #724d1a;
+  --ink-accent-soft: rgba(156, 110, 44, 0.11);
+  --ink-accent-soft-hover: rgba(156, 110, 44, 0.18);
+  --ink-accent-border: rgba(156, 110, 44, 0.34);
+
+  /* Semantic Editorial Pigments */
+  --ink-success: #3e7a52;
+  --ink-success-soft: rgba(62, 122, 82, 0.11);
+  --ink-success-border: rgba(62, 122, 82, 0.28);
+
+  --ink-warning: #a66c1f;
+  --ink-warning-soft: rgba(166, 108, 31, 0.11);
+  --ink-warning-border: rgba(166, 108, 31, 0.28);
+
+  --ink-danger: #b54842;
+  --ink-danger-hover: #9f3c37;
+  --ink-danger-active: #8b332e;
+  --ink-danger-soft: rgba(181, 72, 66, 0.10);
+  --ink-danger-border: rgba(181, 72, 66, 0.28);
+
+  --ink-info: #3d5a6c;
+  --ink-info-soft: rgba(61, 90, 108, 0.11);
+  --ink-info-border: rgba(61, 90, 108, 0.28);
+
+  /* Hairline Borders */
+  --ink-border: rgba(43, 38, 35, 0.10);
+  --ink-border-strong: rgba(43, 38, 35, 0.19);
+  --ink-border-subtle: rgba(43, 38, 35, 0.06);
+  --ink-focus-ring: 0 0 0 2px rgba(156, 110, 44, 0.30);
+
+  /* Layered Paper Shadows */
+  --ink-shadow-sm: 0 2px 8px rgba(43, 38, 35, 0.06), 0 1px 2px rgba(43, 38, 35, 0.04);
+  --ink-shadow-md: 0 10px 28px rgba(43, 38, 35, 0.10), 0 2px 6px rgba(43, 38, 35, 0.06);
+  --ink-shadow-lg: 0 24px 60px rgba(43, 38, 35, 0.16), 0 6px 16px rgba(43, 38, 35, 0.08);
+}
+
+/* Shadow DOM Base Reset */
+:host {
+  all: initial;
+  display: block;
+  color-scheme: var(--ink-color-scheme);
+  font-family: var(--ink-font-sans);
+  font-size: var(--ink-text-base);
+  line-height: 1.5;
+  color: var(--ink-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* Respect User Reduced Motion Preferences */
+@media (prefers-reduced-motion: reduce) {
+  :host,
+  :host([data-theme="dark"]),
+  :host([data-theme="light"]),
+  [data-theme="dark"],
+  [data-theme="light"] {
+    --ink-duration-fast: 0.01ms;
+    --ink-duration-normal: 0.01ms;
+    --ink-duration-slow: 0.01ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

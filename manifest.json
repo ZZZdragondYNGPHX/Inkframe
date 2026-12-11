@@ -1,0 +1,12 @@
+{
+  "display_name": "Inkframe",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "dist/index.js",
+  "css": "",
+  "author": "Inkframe",
+  "version": "1.0.0",
+  "homePage": "https://github.com/ZZZdragondYNGPHX/Inkframe",
+  "auto_update": false
+}

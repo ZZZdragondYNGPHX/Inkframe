@@ -1,0 +1,116 @@
+/* ==========================================================================
+ * Inkframe Host-Level Minimal Styles (Injected once into document.head)
+ * STRICT SCOPE: Only .ink-* classes for floor annotation highlights and
+ * minimalist message action bar icons. Never touches SillyTavern selectors.
+ * ========================================================================== */
+
+.ink-annotating {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.ink-token {
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ink-token:hover {
+  background-color: rgba(212, 163, 89, 0.14);
+}
+
+/* Active highlighter ink stroke (pending selection in annotation mode) */
+.ink-highlight-pending {
+  background-color: rgba(212, 163, 89, 0.28);
+  border-bottom: 1.5px solid rgba(212, 163, 89, 0.72);
+  border-radius: 3px;
+  padding: 0 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Persisted annotation underline (calm muted tint, clickable to locate card) */
+.ink-highlight-saved {
+  background-color: rgba(155, 152, 146, 0.16);
+  border-bottom: 1px dashed rgba(155, 152, 146, 0.55);
+  border-radius: 3px;
+  padding: 0 1px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ink-highlight-saved:hover,
+.ink-highlight-active {
+  background-color: rgba(212, 163, 89, 0.22);
+  border-bottom-color: rgba(212, 163, 89, 0.75);
+}
+
+/* Minimalist floor action bar icons */
+.ink-floor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ink-floor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ink-floor-btn:hover {
+  opacity: 1;
+  background-color: rgba(212, 163, 89, 0.14);
+  color: #d4a359;
+}
+
+.ink-floor-btn.ink-floor-btn--active {
+  opacity: 1;
+  background-color: rgba(212, 163, 89, 0.20);
+  color: #d4a359;
+}
+
+.ink-floor-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  pointer-events: none;
+}
+
+/* Shadow DOM mount containers inside message floors */
+.ink-card-host,
+.ink-bar-host {
+  display: block;
+  margin: 10px 0;
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  .ink-floor-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-token,
+  .ink-highlight-saved,
+  .ink-floor-btn {
+    transition: none !important;
+  }
+}

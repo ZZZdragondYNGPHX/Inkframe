@@ -1,0 +1,191 @@
+<script lang="ts">
+export { appCss } from './uiState';
+</script>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import type { AnnotationSessionState } from '../annotation/types';
+import AnnotationBar from '../annotation/AnnotationBar.vue';
+import Lightbox from '../floor/Lightbox.vue';
+import { debugLogs } from '../state/debugLog';
+import { settings } from '../state/settings';
+import {
+  InkConfirm,
+  InkModal,
+  InkTabs,
+  InkToast,
+  SvgIcon,
+} from './components';
+import type { InkTabItem } from './components';
+import CharactersPage from './CharactersPage.vue';
+import ConnectionsPage from './ConnectionsPage.vue';
+import DebugLogPage from './DebugLogPage.vue';
+import PresetsPage from './PresetsPage.vue';
+import ProfilesPage from './ProfilesPage.vue';
+import SettingsPage from './SettingsPage.vue';
+import {
+  SETTINGS_NAV_ITEMS,
+  closeSettings,
+  uiState,
+  type SettingsTabId,
+} from './uiState';
+
+defineProps<{
+  annotationSession?: AnnotationSessionState | null;
+}>();
+
+const emit = defineEmits<{
+  annotationRemove: [id: string];
+  annotationClear: [];
+  annotationConfirm: [];
+  annotationCancel: [];
+  annotationClearRangeAnchor: [];
+}>();
+
+const isMobileViewport = ref(false);
+let mediaQuery: MediaQueryList | null = null;
+
+function syncViewport(): void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  isMobileViewport.value = window.matchMedia('(max-width: 768px)').matches;
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQuery = window.matchMedia('(max-width: 768px)');
+    isMobileViewport.value = mediaQuery.matches;
+    mediaQuery.addEventListener?.('change', syncViewport);
+  }
+});
+
+onBeforeUnmount(() => {
+  mediaQuery?.removeEventListener?.('change', syncViewport);
+});
+
+const navTabs = computed<InkTabItem[]>(() =>
+  SETTINGS_NAV_ITEMS.map((item) => ({
+    id: item.id,
+    label: item.label,
+    icon: item.icon,
+    badge: item.id === 'debug' && debugLogs.length > 0 ? debugLogs.length : undefined,
+  })),
+);
+
+const activeProfileName = computed(
+  () => settings.profiles.find((p) => p.id === settings.activeProfileId)?.name ?? '未选择',
+);
+
+const activeLlmName = computed(
+  () => settings.llmConnections.find((c) => c.id === settings.activeLlmConnectionId)?.name ?? '未配置',
+);
+
+function handleModalOpenChange(next: boolean): void {
+  if (!next) closeSettings();
+}
+
+function handleTabChange(nextId: string): void {
+  uiState.activeTab = nextId as SettingsTabId;
+}
+
+function handleAnnotationRemove(id: string): void {
+  emit('annotationRemove', id);
+}
+
+function handleAnnotationClear(): void {
+  emit('annotationClear');
+}
+
+function handleAnnotationConfirm(): void {
+  emit('annotationConfirm');
+}
+
+function handleAnnotationCancel(): void {
+  emit('annotationCancel');
+}
+
+function handleAnnotationClearRangeAnchor(): void {
+  emit('annotationClearRangeAnchor');
+}
+</script>
+
+<template>
+  <div class="ink-app-root" data-ink-app-root>
+    <!-- Main Settings Center Modal -->
+    <div class="ink-app-settings-modal">
+      <InkModal
+        :open="uiState.open"
+        title="Inkframe 设置中心"
+        width="xl"
+        @update:open="handleModalOpenChange"
+      >
+        <template #header>
+          <div class="ink-settings-brand">
+            <span class="ink-settings-brand-mark" aria-hidden="true">
+              <SvgIcon name="highlighter" :size="17" />
+            </span>
+            <div class="ink-settings-brand-text">
+              <h2 class="ink-settings-brand-title">Inkframe</h2>
+              <p class="ink-settings-brand-sub">精装阅读流插画工作台 · 配置与排错中心</p>
+            </div>
+          </div>
+        </template>
+
+        <div class="ink-settings-shell">
+          <nav class="ink-settings-nav" aria-label="设置中心导航">
+            <InkTabs
+              :model-value="uiState.activeTab"
+              :tabs="navTabs"
+              :orientation="isMobileViewport ? 'horizontal' : 'vertical'"
+              @update:model-value="handleTabChange"
+            />
+
+            <div class="ink-settings-nav-summary">
+              <div class="ink-settings-nav-meta">
+                <span class="ink-settings-nav-meta-label">当前方案</span>
+                <span class="ink-settings-nav-meta-value" :title="activeProfileName">
+                  {{ activeProfileName }}
+                </span>
+              </div>
+              <div class="ink-settings-nav-meta">
+                <span class="ink-settings-nav-meta-label">提示词 LLM</span>
+                <span class="ink-settings-nav-meta-value" :title="activeLlmName">
+                  {{ activeLlmName }}
+                </span>
+              </div>
+            </div>
+          </nav>
+
+          <main class="ink-settings-content" data-ink-settings-content>
+            <ConnectionsPage v-if="uiState.activeTab === 'connections'" />
+            <ProfilesPage v-else-if="uiState.activeTab === 'profiles'" />
+            <PresetsPage v-else-if="uiState.activeTab === 'presets'" />
+            <CharactersPage v-else-if="uiState.activeTab === 'characters'" />
+            <DebugLogPage v-else-if="uiState.activeTab === 'debug'" />
+            <SettingsPage v-else />
+          </main>
+        </div>
+      </InkModal>
+    </div>
+
+    <!-- Optional Floating Annotation Queue Bar -->
+    <div
+      v-if="annotationSession && annotationSession.active"
+      class="ink-app-ann-bar-dock"
+      data-ink-app-annotation-dock
+    >
+      <AnnotationBar
+        :session="annotationSession"
+        @remove="handleAnnotationRemove"
+        @clear="handleAnnotationClear"
+        @confirm="handleAnnotationConfirm"
+        @cancel="handleAnnotationCancel"
+        @clear-range-anchor="handleAnnotationClearRangeAnchor"
+      />
+    </div>
+
+    <!-- Global Overlays -->
+    <Lightbox />
+    <InkConfirm />
+    <InkToast />
+  </div>
+</template>

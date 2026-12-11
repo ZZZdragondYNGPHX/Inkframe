@@ -1,0 +1,885 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import {
+  DEFAULT_SIZE_DIMENSIONS,
+  NAI_MODEL_IDS,
+  type BackendType,
+  type ModelProfile,
+  type NaiModelId,
+  type NaiNoiseSchedule,
+  type NaiSampler,
+  type PromptMode,
+  type SizePreset,
+} from '../core/types';
+import { substituteWorkflow } from '../backends/comfyui';
+import { containsSecretText } from '../state/secrets';
+import { settings } from '../state/settings';
+import {
+  InkButton,
+  InkEmptyState,
+  InkInput,
+  InkSelect,
+  InkSwitch,
+  InkTextarea,
+  SvgIcon,
+  useConfirm,
+  useToast,
+} from './components';
+import type { InkSelectOption } from './components';
+import { createUid, persistSettings } from './uiState';
+
+const toast = useToast();
+const { confirm } = useConfirm();
+
+const NAI_MODEL_LABELS: Record<NaiModelId, { label: string; subtitle: string }> = {
+  'nai-diffusion-5-full': {
+    label: 'NAI V5 Full',
+    subtitle: 'nai-diffusion-5-full · V5 完整版（karras）',
+  },
+  'nai-diffusion-5-full-medium': {
+    label: 'NAI V5 Full · 性能版 (Medium)',
+    subtitle: 'nai-diffusion-5-full-medium · 锁定 14 步与重度 UC',
+  },
+  'nai-diffusion-5-curated': {
+    label: 'NAI V5 Curated',
+    subtitle: 'nai-diffusion-5-curated · V5 精选版（karras）',
+  },
+  'nai-diffusion-4-5-full': {
+    label: 'NAI V4.5 Full',
+    subtitle: 'nai-diffusion-4-5-full · V4.5 完整版',
+  },
+  'nai-diffusion-4-5-curated': {
+    label: 'NAI V4.5 Curated',
+    subtitle: 'nai-diffusion-4-5-curated · V4.5 精选版',
+  },
+};
+
+const NAI_MODEL_OPTIONS: InkSelectOption<NaiModelId>[] = NAI_MODEL_IDS.map((id) => ({
+  value: id,
+  label: NAI_MODEL_LABELS[id].label,
+  subtitle: NAI_MODEL_LABELS[id].subtitle,
+}));
+
+const NAI_SAMPLER_OPTIONS: InkSelectOption<NaiSampler>[] = [
+  { value: 'k_euler_ancestral', label: 'Euler Ancestral (k_euler_ancestral)' },
+  { value: 'k_euler', label: 'Euler (k_euler)' },
+  { value: 'k_dpmpp_2s_ancestral', label: 'DPM++ 2S Ancestral' },
+  { value: 'k_dpmpp_2m', label: 'DPM++ 2M' },
+  { value: 'k_dpmpp_2m_sde', label: 'DPM++ 2M SDE' },
+  { value: 'k_dpmpp_sde', label: 'DPM++ SDE' },
+  { value: 'ddim', label: 'DDIM' },
+];
+
+const NAI_SCHEDULE_OPTIONS: InkSelectOption<NaiNoiseSchedule>[] = [
+  { value: 'karras', label: 'Karras (V5 固定)' },
+  { value: 'exponential', label: 'Exponential (仅 V4.5)' },
+  { value: 'polyexponential', label: 'Polyexponential (仅 V4.5)' },
+];
+
+const PROMPT_MODE_OPTIONS: InkSelectOption<PromptMode>[] = [
+  { value: 'tags', label: 'Tag 标签型', subtitle: '适合 NAI V4.5/V5、Danbooru 标签体系' },
+  { value: 'hybrid', label: '混合型（Tag + 自然语言）', subtitle: '适合 Anima 前置标签 + 独立 NL 节点' },
+  { value: 'natural', label: '自然语言型', subtitle: '适合 Moss 等自然语言生图模型' },
+];
+
+const SIZE_PRESET_ITEMS: ReadonlyArray<{
+  value: SizePreset;
+  label: string;
+  dimText: string;
+}> = [
+  {
+    value: 'portrait',
+    label: '竖图',
+    dimText: `${DEFAULT_SIZE_DIMENSIONS.portrait.width}×${DEFAULT_SIZE_DIMENSIONS.portrait.height}`,
+  },
+  {
+    value: 'landscape',
+    label: '横图',
+    dimText: `${DEFAULT_SIZE_DIMENSIONS.landscape.width}×${DEFAULT_SIZE_DIMENSIONS.landscape.height}`,
+  },
+  {
+    value: 'square',
+    label: '方图',
+    dimText: `${DEFAULT_SIZE_DIMENSIONS.square.width}×${DEFAULT_SIZE_DIMENSIONS.square.height}`,
+  },
+  { value: 'custom', label: '自定义', dimText: '手填宽高' },
+];
+
+const COMFY_PLACEHOLDERS = [
+  { token: '%prompt%', desc: '主词' },
+  { token: '%nl%', desc: '自然语言段' },
+  { token: '%negative_prompt%', desc: '负面词' },
+  { token: '%width%', desc: '宽度' },
+  { token: '%height%', desc: '高度' },
+  { token: '%seed%', desc: '随机种子' },
+] as const;
+
+interface ProfileDraft {
+  id: string;
+  isNew: boolean;
+  name: string;
+  backendType: BackendType;
+  connectionId: string;
+  promptMode: PromptMode;
+  llmPresetId: string;
+  defaultStylePresetId: string;
+  defaultSize: SizePreset;
+  defaultCustomWidth: string;
+  defaultCustomHeight: string;
+  // NAI
+  naiModel: NaiModelId;
+  naiSteps: string;
+  naiScale: string;
+  naiCfgRescale: string;
+  naiSampler: NaiSampler;
+  naiNoiseSchedule: NaiNoiseSchedule;
+  naiUseCharCaptions: boolean;
+  naiSeed?: number;
+  naiVarietyBoost?: boolean;
+  // ComfyUI
+  workflowJson: string;
+}
+
+const profileDraft = ref<ProfileDraft | null>(null);
+const workflowFileInput = ref<HTMLInputElement | null>(null);
+
+const isV5Model = computed(() =>
+  Boolean(profileDraft.value?.naiModel.startsWith('nai-diffusion-5-')),
+);
+const isV5MediumModel = computed(
+  () => profileDraft.value?.naiModel === 'nai-diffusion-5-full-medium',
+);
+
+const connectionOptions = computed<InkSelectOption<string>[]>(() => {
+  const type = profileDraft.value?.backendType;
+  if (!type) return [];
+  return settings.imageConnections
+    .filter((conn) => conn.type === type)
+    .map((conn) => ({
+      value: conn.id,
+      label: conn.name,
+      subtitle: conn.endpoint,
+    }));
+});
+
+const llmPresetOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.llmPresets.map((preset) => ({
+    value: preset.id,
+    label: preset.name,
+    subtitle: `目标：${preset.targetHint}`,
+  })),
+);
+
+const stylePresetOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.stylePresets.map((preset) => ({
+    value: preset.id,
+    label: preset.name,
+    subtitle: preset.positivePrefix ? preset.positivePrefix.slice(0, 48) : '未设前置词',
+  })),
+);
+
+const workflowHasSecrets = computed(() => {
+  const raw = profileDraft.value?.workflowJson ?? '';
+  return raw.trim().length > 0 && containsSecretText(raw);
+});
+
+const placeholderStates = computed(() => {
+  const raw = profileDraft.value?.workflowJson ?? '';
+  const hasAnyPrompt = raw.includes('%prompt%') || raw.includes('%nl%');
+  return COMFY_PLACEHOLDERS.map((item) => ({
+    ...item,
+    found: raw.includes(item.token),
+    requiredMissing:
+      raw.trim().length > 0 && !hasAnyPrompt && (item.token === '%prompt%' || item.token === '%nl%'),
+  }));
+});
+
+const workflowValidation = computed<{ status: 'empty' | 'ok' | 'error'; message: string }>(() => {
+  const raw = profileDraft.value?.workflowJson ?? '';
+  if (!raw.trim()) {
+    return {
+      status: 'empty',
+      message: '请粘贴或导入从 ComfyUI 导出的 API 格式 JSON（需含 %prompt% 或 %nl%）',
+    };
+  }
+  try {
+    const parsed = substituteWorkflow(
+      raw,
+      { positive: 'preview', nl: 'preview', negative: '' },
+      { width: 1024, height: 1024 },
+      1,
+    );
+    return {
+      status: 'ok',
+      message: `已识别 ${Object.keys(parsed).length} 个有效工作流节点`,
+    };
+  } catch (error) {
+    return {
+      status: 'error',
+      message: error instanceof Error ? error.message : '工作流 JSON 校验失败',
+    };
+  }
+});
+
+function connectionNameById(id: string): string {
+  return settings.imageConnections.find((c) => c.id === id)?.name ?? '未绑定连接';
+}
+
+function sizeSummary(profile: ModelProfile): string {
+  if (profile.defaultSize === 'custom') {
+    return `自定义 ${profile.defaultCustomWidth ?? 1024}×${profile.defaultCustomHeight ?? 1024}`;
+  }
+  const dim = DEFAULT_SIZE_DIMENSIONS[profile.defaultSize];
+  const label =
+    profile.defaultSize === 'portrait'
+      ? '竖图'
+      : profile.defaultSize === 'landscape'
+        ? '横图'
+        : '方图';
+  return `${label} ${dim.width}×${dim.height}`;
+}
+
+function applyNaiModelLocks(draft: ProfileDraft, model: NaiModelId): void {
+  draft.naiModel = model;
+  if (model.startsWith('nai-diffusion-5-')) {
+    draft.naiNoiseSchedule = 'karras';
+  }
+  if (model === 'nai-diffusion-5-full-medium') {
+    draft.naiSteps = '14';
+    draft.naiSampler = 'k_euler_ancestral';
+    draft.naiCfgRescale = '0';
+    draft.naiNoiseSchedule = 'karras';
+  }
+}
+
+function handleBackendChange(nextBackend: BackendType): void {
+  const draft = profileDraft.value;
+  if (!draft || draft.backendType === nextBackend) return;
+  draft.backendType = nextBackend;
+  const matchingConn = settings.imageConnections.find((c) => c.type === nextBackend);
+  draft.connectionId = matchingConn?.id ?? '';
+  if (nextBackend === 'nai') {
+    draft.promptMode = 'tags';
+    applyNaiModelLocks(draft, draft.naiModel);
+  }
+}
+
+function startCreateProfile(): void {
+  const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
+  profileDraft.value = {
+    id: createUid('profile'),
+    isNew: true,
+    name: `模型方案 ${settings.profiles.length + 1}`,
+    backendType: 'nai',
+    connectionId: defaultNaiConn?.id ?? '',
+    promptMode: 'tags',
+    llmPresetId: settings.llmPresets[0]?.id ?? '',
+    defaultStylePresetId: settings.stylePresets[0]?.id ?? '',
+    defaultSize: 'portrait',
+    defaultCustomWidth: '832',
+    defaultCustomHeight: '1216',
+    naiModel: 'nai-diffusion-5-full',
+    naiSteps: '23',
+    naiScale: '5',
+    naiCfgRescale: '0',
+    naiSampler: 'k_euler_ancestral',
+    naiNoiseSchedule: 'karras',
+    naiUseCharCaptions: true,
+    workflowJson: '',
+  };
+}
+
+function startEditProfile(profile: ModelProfile): void {
+  const nai = profile.naiParams;
+  const draft: ProfileDraft = {
+    id: profile.id,
+    isNew: false,
+    name: profile.name,
+    backendType: profile.backendType,
+    connectionId: profile.connectionId,
+    promptMode: profile.promptMode,
+    llmPresetId: profile.llmPresetId,
+    defaultStylePresetId: profile.defaultStylePresetId,
+    defaultSize: profile.defaultSize,
+    defaultCustomWidth: String(profile.defaultCustomWidth ?? 1024),
+    defaultCustomHeight: String(profile.defaultCustomHeight ?? 1024),
+    naiModel: nai?.model ?? 'nai-diffusion-5-full',
+    naiSteps: String(nai?.steps ?? 23),
+    naiScale: String(nai?.scale ?? 5),
+    naiCfgRescale: String(nai?.cfgRescale ?? 0),
+    naiSampler: nai?.sampler ?? 'k_euler_ancestral',
+    naiNoiseSchedule: nai?.noiseSchedule ?? 'karras',
+    naiUseCharCaptions: nai?.useCharCaptions ?? true,
+    naiSeed: nai?.seed,
+    naiVarietyBoost: nai?.varietyBoost,
+    workflowJson: profile.comfyParams?.workflowJson ?? '',
+  };
+  applyNaiModelLocks(draft, draft.naiModel);
+  profileDraft.value = draft;
+}
+
+function saveProfileDraft(): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+
+  if (draft.backendType === 'comfyui' && workflowHasSecrets.value) {
+    toast.error('工作流包含疑似密钥或敏感请求头，请移除后再保存');
+    return;
+  }
+  if (draft.backendType === 'comfyui' && workflowValidation.value.status === 'error') {
+    toast.error(workflowValidation.value.message || '工作流格式有误，请修正后再保存');
+    return;
+  }
+
+  const clampDim = (raw: string): number =>
+    Math.max(64, Math.min(2048, Math.round(Number(raw) || 1024)));
+  const parseBoundedNumber = (raw: string, fallback: number, min: number, max: number, integer = false): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return fallback;
+    const clamped = Math.max(min, Math.min(max, parsed));
+    return integer ? Math.round(clamped) : clamped;
+  };
+
+  const isMedium = draft.naiModel === 'nai-diffusion-5-full-medium';
+  const isV5 = draft.naiModel.startsWith('nai-diffusion-5-');
+
+  const next: ModelProfile = {
+    id: draft.id,
+    name: draft.name.trim() || '未命名方案',
+    backendType: draft.backendType,
+    connectionId: draft.connectionId,
+    promptMode: draft.promptMode,
+    llmPresetId: draft.llmPresetId,
+    defaultStylePresetId: draft.defaultStylePresetId,
+    defaultSize: draft.defaultSize,
+    ...(draft.defaultSize === 'custom'
+      ? {
+          defaultCustomWidth: clampDim(draft.defaultCustomWidth),
+          defaultCustomHeight: clampDim(draft.defaultCustomHeight),
+        }
+      : {}),
+    ...(draft.backendType === 'nai'
+      ? {
+          naiParams: {
+            model: draft.naiModel,
+            steps: isMedium ? 14 : parseBoundedNumber(draft.naiSteps, 23, 1, 50, true),
+            scale: parseBoundedNumber(draft.naiScale, 5, 0, 100),
+            cfgRescale: isMedium ? 0 : parseBoundedNumber(draft.naiCfgRescale, 0, 0, 1),
+            sampler: isMedium ? 'k_euler_ancestral' : draft.naiSampler,
+            noiseSchedule: isV5 ? 'karras' : draft.naiNoiseSchedule,
+            useCharCaptions: draft.naiUseCharCaptions,
+            ...(draft.naiVarietyBoost !== undefined ? { varietyBoost: draft.naiVarietyBoost } : {}),
+            ...(draft.naiSeed !== undefined ? { seed: draft.naiSeed } : {}),
+          },
+        }
+      : {
+          comfyParams: {
+            workflowJson: draft.workflowJson,
+          },
+        }),
+  };
+
+  const idx = settings.profiles.findIndex((p) => p.id === next.id);
+  const previous = idx >= 0 ? JSON.parse(JSON.stringify(settings.profiles[idx])) : null;
+  if (idx >= 0) {
+    settings.profiles.splice(idx, 1, next);
+  } else {
+    settings.profiles.push(next);
+  }
+  if (!settings.activeProfileId) {
+    settings.activeProfileId = next.id;
+  }
+
+  if (!persistSettings(toast)) {
+    if (previous && idx >= 0) {
+      settings.profiles.splice(idx, 1, previous);
+    } else if (idx === -1) {
+      const addedIdx = settings.profiles.findIndex((p) => p.id === next.id);
+      if (addedIdx >= 0) settings.profiles.splice(addedIdx, 1);
+    }
+    return;
+  }
+
+  toast.success(`已保存模型方案「${next.name}」`);
+  profileDraft.value = null;
+}
+
+function setDefaultProfile(profile: ModelProfile): void {
+  settings.activeProfileId = profile.id;
+  if (persistSettings(toast)) {
+    toast.success(`已将「${profile.name}」设为当前默认方案`);
+  }
+}
+
+async function deleteProfile(profile: ModelProfile): Promise<void> {
+  const accepted = await confirm({
+    title: '删除模型方案',
+    message: `确定删除方案「${profile.name}」吗？已有插图记录不会受影响。`,
+    confirmText: '确认删除',
+    danger: true,
+  });
+  if (!accepted) return;
+
+  const idx = settings.profiles.findIndex((p) => p.id === profile.id);
+  if (idx >= 0) {
+    settings.profiles.splice(idx, 1);
+  }
+  if (settings.activeProfileId === profile.id) {
+    settings.activeProfileId = settings.profiles[0]?.id ?? '';
+  }
+  if (profileDraft.value?.id === profile.id) {
+    profileDraft.value = null;
+  }
+  if (persistSettings(toast)) {
+    toast.success(`已删除模型方案「${profile.name}」`);
+  }
+}
+
+function triggerWorkflowImport(): void {
+  workflowFileInput.value?.click();
+}
+
+async function handleWorkflowFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !profileDraft.value) return;
+  try {
+    const content = await file.text();
+    profileDraft.value.workflowJson = content;
+    if (containsSecretText(content)) {
+      toast.warning('已导入工作流，但检测到疑似密钥字段，请清理后再保存');
+    } else {
+      toast.success(`已导入工作流文件「${file.name}」`);
+    }
+  } catch {
+    toast.error('读取工作流文件失败');
+  }
+}
+</script>
+
+<template>
+  <div class="ink-page" data-ink-page="profiles">
+    <header class="ink-page-header">
+      <div class="ink-page-heading">
+        <h2 class="ink-page-title">模型方案 (Profile)</h2>
+        <p class="ink-page-desc">
+          日常切换的核心单元：绑定生图后端连接、提示词格式、LLM 预设、默认画风与固定画幅。
+        </p>
+      </div>
+      <div class="ink-page-actions">
+        <InkButton
+          variant="primary"
+          size="sm"
+          data-ink-action="add-profile"
+          @click="startCreateProfile"
+        >
+          <SvgIcon name="plus" :size="14" />
+          <span>新建方案</span>
+        </InkButton>
+      </div>
+    </header>
+
+    <InkEmptyState
+      v-if="settings.profiles.length === 0 && !profileDraft"
+      icon="layers"
+      title="尚未建立模型方案"
+      description="创建一个 NovelAI V5 或 ComfyUI 工作流方案，即可在楼层卡片中快速切换生成。"
+    >
+      <InkButton variant="primary" size="sm" @click="startCreateProfile">
+        <SvgIcon name="plus" :size="14" />
+        <span>新建第一个方案</span>
+      </InkButton>
+    </InkEmptyState>
+
+    <div v-else-if="settings.profiles.length > 0" class="ink-list">
+      <div
+        v-for="profile in settings.profiles"
+        :key="profile.id"
+        class="ink-list-row"
+        :class="{ 'ink-list-row--editing': profileDraft?.id === profile.id }"
+        :data-ink-profile-id="profile.id"
+      >
+        <div class="ink-list-main">
+          <div class="ink-list-title-line">
+            <span class="ink-list-title">{{ profile.name }}</span>
+            <span
+              v-if="settings.activeProfileId === profile.id"
+              class="ink-badge ink-badge--accent"
+            >
+              当前默认
+            </span>
+            <span class="ink-badge ink-badge--info">
+              {{ profile.backendType === 'nai' ? 'NovelAI' : 'ComfyUI' }}
+            </span>
+            <span
+              v-if="profile.backendType === 'nai' && profile.naiParams?.model === 'nai-diffusion-5-full-medium'"
+              class="ink-badge ink-badge--warning"
+            >
+              性能版锁定参数
+            </span>
+          </div>
+          <div class="ink-list-meta">
+            <span>连接：{{ connectionNameById(profile.connectionId) }}</span>
+            <span v-if="profile.backendType === 'nai' && profile.naiParams" class="ink-list-mono">
+              {{ profile.naiParams.model }}
+            </span>
+            <span>格式：{{ profile.promptMode }}</span>
+            <span>画幅：{{ sizeSummary(profile) }}</span>
+          </div>
+        </div>
+
+        <div class="ink-list-actions">
+          <InkButton
+            v-if="settings.activeProfileId !== profile.id"
+            variant="ghost"
+            size="sm"
+            data-ink-action="set-default-profile"
+            @click="setDefaultProfile(profile)"
+          >
+            设为默认
+          </InkButton>
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="edit-profile"
+            @click="startEditProfile(profile)"
+          >
+            <SvgIcon name="edit" :size="13" />
+            <span>编辑</span>
+          </InkButton>
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="delete-profile"
+            @click="deleteProfile(profile)"
+          >
+            <SvgIcon name="trash" :size="13" />
+            <span>删除</span>
+          </InkButton>
+        </div>
+      </div>
+    </div>
+
+    <!-- Profile Editor -->
+    <div v-if="profileDraft" class="ink-editor" data-ink-editor="profile">
+      <div class="ink-editor-head">
+        <h4 class="ink-editor-title">
+          {{ profileDraft.isNew ? '新建模型方案' : '编辑模型方案' }}
+        </h4>
+        <InkButton
+          variant="ghost"
+          size="sm"
+          icon-only
+          aria-label="取消编辑"
+          @click="profileDraft = null"
+        >
+          <SvgIcon name="close" :size="15" />
+        </InkButton>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="profileDraft.name"
+          label="方案名称"
+          placeholder="例如：NAI V5 / ComfyUI Anima"
+          data-ink-input="profile-name"
+        />
+
+        <div class="ink-field">
+          <span class="ink-field-label">生图后端</span>
+          <div class="ink-segmented" role="radiogroup" aria-label="生图后端">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.backendType === 'nai' }"
+              data-ink-backend-btn="nai"
+              @click="handleBackendChange('nai')"
+            >
+              NovelAI (V4.5/V5)
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.backendType === 'comfyui' }"
+              data-ink-backend-btn="comfyui"
+              @click="handleBackendChange('comfyui')"
+            >
+              ComfyUI 工作流
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkSelect
+          :model-value="profileDraft.connectionId"
+          :options="connectionOptions"
+          label="绑定生图连接"
+          placeholder="选择连接..."
+          empty-text="请先在 API 连接库中添加对应后端连接"
+          @update:model-value="(val) => { if (profileDraft) profileDraft.connectionId = String(val); }"
+        />
+        <InkSelect
+          :model-value="profileDraft.promptMode"
+          :options="PROMPT_MODE_OPTIONS"
+          label="提示词与角色展开格式"
+          @update:model-value="(val) => { if (profileDraft) profileDraft.promptMode = val as PromptMode; }"
+        />
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkSelect
+          :model-value="profileDraft.llmPresetId"
+          :options="llmPresetOptions"
+          label="配套提示词 LLM 预设"
+          placeholder="选择 LLM 预设..."
+          @update:model-value="(val) => { if (profileDraft) profileDraft.llmPresetId = String(val); }"
+        />
+        <InkSelect
+          :model-value="profileDraft.defaultStylePresetId"
+          :options="stylePresetOptions"
+          label="默认画风 / 正负面预设"
+          placeholder="选择画风预设..."
+          @update:model-value="(val) => { if (profileDraft) profileDraft.defaultStylePresetId = String(val); }"
+        />
+      </div>
+
+      <!-- Fixed Size / Aspect Preset -->
+      <div class="ink-editor-subblock">
+        <div class="ink-editor-subhead">
+          <h5 class="ink-editor-subtitle">固定画幅设置</h5>
+          <p class="ink-editor-subdesc">
+            画幅由用户固定选择，不交给 LLM 猜测；在每张草稿卡片生图前仍可单张临时切换。
+          </p>
+        </div>
+
+        <div class="ink-segmented" role="radiogroup" aria-label="固定画幅">
+          <button
+            v-for="item in SIZE_PRESET_ITEMS"
+            :key="item.value"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': profileDraft.defaultSize === item.value }"
+            :data-ink-size-btn="item.value"
+            @click="profileDraft.defaultSize = item.value"
+          >
+            <span>{{ item.label }}</span>
+            <span class="ink-list-mono">{{ item.dimText }}</span>
+          </button>
+        </div>
+
+        <div
+          v-if="profileDraft.defaultSize === 'custom'"
+          class="ink-editor-grid ink-editor-grid--2"
+        >
+          <InkInput
+            v-model="profileDraft.defaultCustomWidth"
+            type="number"
+            label="自定义宽度 (px)"
+            :min="64"
+            :max="2048"
+            step="64"
+            hint="64 ~ 2048，建议为 64 的倍数"
+          />
+          <InkInput
+            v-model="profileDraft.defaultCustomHeight"
+            type="number"
+            label="自定义高度 (px)"
+            :min="64"
+            :max="2048"
+            step="64"
+            hint="64 ~ 2048，建议为 64 的倍数"
+          />
+        </div>
+      </div>
+
+      <!-- NovelAI V4.5 / V5 Specific Settings -->
+      <div v-if="profileDraft.backendType === 'nai'" class="ink-editor-subblock" data-ink-nai-panel>
+        <div class="ink-editor-subhead">
+          <h5 class="ink-editor-subtitle">
+            <span>NovelAI 采样与分栏参数</span>
+            <span v-if="isV5MediumModel" class="ink-badge ink-badge--warning" data-ink-medium-badge>
+              性能版锁定参数
+            </span>
+          </h5>
+          <p class="ink-editor-subdesc">
+            仅支持 NovelAI V4.5 / V5 系列（5 个官方模型，不包含已淘汰的 V3 / V4）。
+          </p>
+        </div>
+
+        <InkSelect
+          :model-value="profileDraft.naiModel"
+          :options="NAI_MODEL_OPTIONS"
+          label="NovelAI 模型"
+          data-ink-select="nai-model"
+          @update:model-value="(val) => { if (profileDraft) applyNaiModelLocks(profileDraft, val as NaiModelId); }"
+        />
+
+        <div
+          v-if="isV5MediumModel"
+          class="ink-callout ink-callout--warning"
+          data-ink-medium-lock-notice
+        >
+          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+          <div class="ink-callout-body">
+            <span class="ink-callout-title">性能版锁定参数（NAI V5 Full Medium）</span>
+            <span>
+              该蒸馏模型已自动锁定 steps = 14、sampler = k_euler_ancestral、cfgRescale = 0、noiseSchedule = karras；生图时将强制使用官方重度负面词（Heavy UC）并清空单角色负面词。
+            </span>
+          </div>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--3">
+          <InkInput
+            v-model="profileDraft.naiSteps"
+            type="number"
+            label="采样步数 (Steps)"
+            :min="1"
+            :max="50"
+            :disabled="isV5MediumModel"
+            :hint="isV5MediumModel ? '性能版锁定 14 步' : '建议 23 ~ 28'"
+            data-ink-input="nai-steps"
+          />
+          <InkInput
+            v-model="profileDraft.naiScale"
+            type="number"
+            label="提示词引导 (Scale)"
+            :min="0"
+            :max="100"
+            step="0.5"
+            hint="推荐 4.5 ~ 6"
+            data-ink-input="nai-scale"
+          />
+          <InkInput
+            v-model="profileDraft.naiCfgRescale"
+            type="number"
+            label="CFG Rescale"
+            :min="0"
+            :max="1"
+            step="0.05"
+            :disabled="isV5MediumModel"
+            :hint="isV5MediumModel ? '性能版锁定 0' : '0 ~ 1'"
+            data-ink-input="nai-cfg-rescale"
+          />
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkSelect
+            :model-value="profileDraft.naiSampler"
+            :options="NAI_SAMPLER_OPTIONS"
+            label="采样器 (Sampler)"
+            :disabled="isV5MediumModel"
+            :hint="isV5MediumModel ? '性能版锁定 k_euler_ancestral' : undefined"
+            data-ink-select="nai-sampler"
+            @update:model-value="(val) => { if (profileDraft) profileDraft.naiSampler = val as NaiSampler; }"
+          />
+          <InkSelect
+            :model-value="profileDraft.naiNoiseSchedule"
+            :options="NAI_SCHEDULE_OPTIONS"
+            label="噪声调度 (Noise Schedule)"
+            :disabled="isV5Model"
+            :hint="isV5Model ? 'V5 模型固定使用 karras 防止 400 报错' : 'V4.5 可选'"
+            data-ink-select="nai-schedule"
+            @update:model-value="(val) => { if (profileDraft) profileDraft.naiNoiseSchedule = val as NaiNoiseSchedule; }"
+          />
+        </div>
+
+        <InkSwitch
+          v-model="profileDraft.naiUseCharCaptions"
+          label="启用多角色分栏 (char_captions)"
+          description="开启后将每个角色独立写入 v4_prompt.char_captions（自动构图；V4.5 上限 6 角色，V5 上限 22 角色）。"
+        />
+      </div>
+
+      <!-- ComfyUI Workflow Editor -->
+      <div v-else class="ink-editor-subblock" data-ink-comfy-panel>
+        <div class="ink-section-head">
+          <div class="ink-editor-subhead">
+            <h5 class="ink-editor-subtitle">ComfyUI API 工作流 JSON</h5>
+            <p class="ink-editor-subdesc">
+              在 ComfyUI 开启 Dev Mode 后选择「Export (API)」导出 JSON，并将对应节点输入替换为下方占位符。
+            </p>
+          </div>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="import-workflow-json"
+            @click="triggerWorkflowImport"
+          >
+            <SvgIcon name="upload" :size="14" />
+            <span>导入 .json 文件</span>
+          </InkButton>
+          <input
+            ref="workflowFileInput"
+            type="file"
+            accept=".json,application/json"
+            class="ink-sr-file-input"
+            @change="handleWorkflowFileChange"
+          />
+        </div>
+
+        <!-- Live Placeholder Validation Badges -->
+        <div class="ink-placeholder-strip" data-ink-placeholder-strip>
+          <span
+            v-for="item in placeholderStates"
+            :key="item.token"
+            class="ink-placeholder-chip"
+            :class="{
+              'ink-placeholder-chip--found': item.found,
+              'ink-placeholder-chip--required-missing': item.requiredMissing,
+            }"
+            :data-ink-placeholder="item.token"
+            :data-found="item.found ? 'true' : 'false'"
+          >
+            <SvgIcon :name="item.found ? 'check' : 'info'" :size="11" />
+            <span>{{ item.token }}</span>
+            <span>· {{ item.desc }}</span>
+          </span>
+        </div>
+
+        <!-- Sensitive Credential Detection Banner -->
+        <div
+          v-if="workflowHasSecrets"
+          class="ink-callout ink-callout--danger"
+          role="alert"
+          data-ink-secret-warning
+        >
+          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+          <div class="ink-callout-body">
+            <span class="ink-callout-title">检测到疑似敏感凭据 / 密钥</span>
+            <span>
+              工作流 JSON 中包含疑似 api_key、Authorization、token、password 或带凭据 URL。请勿把密钥粘贴进工作流，应改在「API 连接」本机密钥栏单独填写。
+            </span>
+          </div>
+        </div>
+
+        <InkTextarea
+          v-model="profileDraft.workflowJson"
+          label="API 格式工作流内容"
+          placeholder='{"3": {"class_type": "KSampler", "inputs": {"seed": "%seed%"}}}'
+          monospace
+          :rows="10"
+          :error="workflowValidation.status === 'error' ? workflowValidation.message : undefined"
+          :hint="workflowValidation.status !== 'error' ? workflowValidation.message : undefined"
+          data-ink-input="comfy-workflow"
+        />
+      </div>
+
+      <div class="ink-editor-foot">
+        <InkButton variant="ghost" size="sm" @click="profileDraft = null">取消</InkButton>
+        <InkButton
+          variant="primary"
+          size="sm"
+          :disabled="profileDraft.backendType === 'comfyui' && (workflowHasSecrets || workflowValidation.status === 'error')"
+          data-ink-action="save-profile"
+          @click="saveProfileDraft"
+        >
+          保存方案
+        </InkButton>
+      </div>
+    </div>
+  </div>
+</template>

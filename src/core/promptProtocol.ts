@@ -1,0 +1,78 @@
+import type { DraftCharacterSlot } from './types';
+
+export interface PromptProtocolItem {
+  index?: number;
+  quote?: string;
+  basePrompt: string;
+  nlPrompt?: string;
+  characters: DraftCharacterSlot[];
+}
+export interface PromptProtocolOptions {
+  mode: 'manual' | 'auto';
+  selectionCount?: number;
+  maxSelections?: number;
+  sourceText?: string;
+}
+
+export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual'): string {
+  const properties = {
+    ...(mode === 'manual' ? { index: { type: 'integer', minimum: 1, description: '对应 [1]..[N]，每个编号恰好一次' } } : { quote: { type: 'string', minLength: 1, description: '必须逐字摘录本楼正文原句，不得改写' } }),
+    basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
+    characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: { characterRef: { type: 'string', description: '@角色名；不复述静态外貌' }, dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须包含所有本次需要保留的服装和动作' }, negative: { type: 'string' } } } },
+  };
+  return '严格输出一个 JSON 数组，禁止解释、Markdown 或额外字段。不得生成宽高或画幅。手动模式按全部编号输出，自动模式输出不超过指定上限的原句。JSON Schema:\n' + JSON.stringify({ type: 'array', items: { type: 'object', additionalProperties: false, required: [mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'characters'], properties } }, null, 2);
+}
+
+export function stripThinkBlocks(raw: string): { text: string; thinkContent: string } {
+  const thoughts: string[] = [];
+  const text = raw.replace(/<think\b[^>]*>([\s\S]*?)<\/think\s*>/gi, (_match, content: string) => { thoughts.push(content); return ''; });
+  if (/<\/?think\b/i.test(text)) throw new Error('思考块未闭合，无法解析提示词');
+  return { text: text.trim(), thinkContent: thoughts.join('\n\n') };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+function checkKeys(value: Record<string, unknown>, allowed: string[]): void {
+  if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('提示词 JSON 含未约定字段');
+}
+function optionalString(value: unknown, field: string): string | undefined {
+  if (value !== undefined && typeof value !== 'string') throw new Error(`${field} 必须为字符串`);
+  return value as string | undefined;
+}
+
+export function parsePromptResponse(raw: string, options: PromptProtocolOptions | number = { mode: 'manual', selectionCount: 1 }): { items: PromptProtocolItem[]; thinkContent: string; cleanedText: string } {
+  const config = typeof options === 'number' ? { mode: 'manual' as const, selectionCount: options } : options;
+  const stripped = stripThinkBlocks(raw);
+  const cleanedText = stripped.text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
+  let parsed: unknown;
+  try { parsed = JSON.parse(cleanedText); } catch { throw new Error('提示词响应不是有效 JSON 数组'); }
+  if (!Array.isArray(parsed)) throw new Error('提示词响应必须是 JSON 数组');
+  const expected = config.selectionCount ?? 1;
+  if (config.mode === 'manual' && parsed.length !== expected) throw new Error('返回数量与选句数量不一致');
+  if (config.mode === 'auto' && parsed.length > (config.maxSelections ?? 2)) throw new Error('自动选句超过数量上限');
+  const indices = new Set<number>();
+  const quotes = new Set<string>();
+  const items: PromptProtocolItem[] = parsed.map((value: unknown) => {
+    if (!isRecord(value)) throw new Error('提示词条目必须为对象');
+    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'characters']);
+    if (typeof value.basePrompt !== 'string' || !value.basePrompt.trim()) throw new Error('basePrompt 不能为空');
+    if (!Array.isArray(value.characters)) throw new Error('characters 必须为数组');
+    const item: PromptProtocolItem = { basePrompt: value.basePrompt.trim(), nlPrompt: optionalString(value.nlPrompt, 'nlPrompt'), characters: value.characters.map((slot: unknown) => {
+      if (!isRecord(slot)) throw new Error('角色槽必须为对象');
+      checkKeys(slot, ['characterRef', 'dynamicOverride', 'negative']);
+      if (typeof slot.characterRef !== 'string' || !/^@\S/.test(slot.characterRef.trim())) throw new Error('角色必须使用 @角色名 引用');
+      return { name: slot.characterRef.trim().slice(1), dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
+    }) };
+    if (config.mode === 'manual') {
+      if (!Number.isInteger(value.index) || (value.index as number) < 1 || (value.index as number) > expected || indices.has(value.index as number)) throw new Error('选句编号缺失、重复或越界');
+      item.index = value.index as number;
+      indices.add(item.index);
+    } else {
+      if (typeof value.quote !== 'string' || !value.quote.trim() || quotes.has(value.quote) || (config.sourceText !== undefined && !config.sourceText.includes(value.quote))) throw new Error('自动选句 quote 必须为本楼不重复的原文摘录');
+      item.quote = value.quote;
+      quotes.add(item.quote);
+    }
+    return item;
+  });
+  if (config.mode === 'manual') items.sort((a, b) => a.index! - b.index!);
+  return { items, thinkContent: stripped.thinkContent, cleanedText };
+}

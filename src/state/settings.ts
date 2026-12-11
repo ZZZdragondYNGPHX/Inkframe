@@ -1,0 +1,263 @@
+import { reactive } from 'vue';
+import { createDefaultSettings } from '../core/presets';
+import { NAI_MODEL_IDS, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
+import { getStContext, tryGetStContext } from '../st/context';
+import type { STContext } from '../st/types';
+import { containsSecretText, deleteSecret, isSecretField, readSecrets, setSecret } from './secrets';
+import { comfySecretKey, llmSecretKey, naiSecretKey } from './pipelineContract';
+
+type RecordValue = Record<string, unknown>;
+function object(value: unknown, label: string): RecordValue {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} 必须为对象`);
+  return value as RecordValue;
+}
+function pick(value: unknown, keys: string[], label: string): RecordValue {
+  const source = object(value, label);
+  return Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
+}
+function text(value: unknown, label: string): void { if (typeof value !== 'string') throw new Error(`${label} 必须为字符串`); }
+function bool(value: unknown, label: string): void { if (typeof value !== 'boolean') throw new Error(`${label} 必须为布尔值`); }
+function oneOf(value: unknown, allowed: readonly unknown[], label: string): void { if (!allowed.includes(value)) throw new Error(`${label} 取值无效`); }
+function number(value: unknown, min: number, max: number, label: string, integer = false): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) throw new Error(`${label} 超出范围`);
+}
+function rows(value: unknown, label: string, parse: (entry: unknown) => RecordValue): RecordValue[] {
+  if (!Array.isArray(value)) throw new Error(`${label} 必须为数组`);
+  const ids = new Set<string>();
+  return value.map(entry => {
+    const row = parse(entry);
+    text(row.id, `${label}.id`);
+    text(row.name, `${label}.name`);
+    if (!row.id || ids.has(row.id as string)) throw new Error(`${label} 存在空或重复 id`);
+    ids.add(row.id as string);
+    return row;
+  });
+}
+function character(entry: unknown): RecordValue {
+  const card = pick(entry, ['id', 'name', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
+  if (!Array.isArray(card.aliases) || card.aliases.some(alias => typeof alias !== 'string')) throw new Error('角色 aliases 必须为字符串数组');
+  if (card.briefNote !== undefined) text(card.briefNote, 'briefNote');
+  card.staticTraits = pick(card.staticTraits, ['tags', 'natural'], 'staticTraits');
+  text((card.staticTraits as RecordValue).tags, 'staticTraits.tags');
+  text((card.staticTraits as RecordValue).natural, 'staticTraits.natural');
+  if (card.defaultDynamic !== undefined) {
+    card.defaultDynamic = pick(card.defaultDynamic, ['tags', 'natural'], 'defaultDynamic');
+    for (const [key, value] of Object.entries(card.defaultDynamic as RecordValue)) text(value, `defaultDynamic.${key}`);
+  }
+  return card;
+}
+
+export function validateSettings(input: unknown): InkframeSettings {
+  const value = { ...createDefaultSettings(), ...object(input, '配置') } as RecordValue;
+  oneOf(value.version, [1], 'version');
+  oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
+  for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
+  for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
+  number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
+  number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
+  value.llmConnections = rows(value.llmConnections, 'LLM 连接', entry => {
+    const row = pick(entry, ['id', 'name', 'mode', 'baseUrl', 'model', 'stream', 'temperature', 'maxTokens', 'timeoutMs'], 'LLM 连接');
+    oneOf(row.mode, ['custom', 'st_main'], 'LLM mode');
+    text(row.baseUrl, 'baseUrl'); text(row.model, 'model'); bool(row.stream, 'stream');
+    if (containsSecretText(row.baseUrl as string)) throw new Error('LLM 连接地址不得包含密钥或凭据，请在本机密钥栏单独填写');
+    number(row.temperature, 0, 2, 'temperature'); number(row.maxTokens, 1, 1_000_000, 'maxTokens', true); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
+    return row;
+  });
+  value.imageConnections = rows(value.imageConnections, '生图连接', entry => {
+    const row = pick(entry, ['id', 'name', 'type', 'endpoint', 'autoAppendPath', 'channel', 'authHeaderName', 'timeoutMs'], '生图连接');
+    oneOf(row.type, ['nai', 'comfyui'], 'backend'); text(row.endpoint, 'endpoint'); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
+    if (containsSecretText(row.endpoint as string)) throw new Error('生图连接地址不得包含密钥或凭据，请在本机密钥栏单独填写');
+    if (row.type === 'nai') { bool(row.autoAppendPath, 'autoAppendPath'); delete row.channel; delete row.authHeaderName; }
+    else { oneOf(row.channel, ['st_proxy', 'direct'], 'ComfyUI channel'); if (row.authHeaderName !== undefined) text(row.authHeaderName, 'authHeaderName'); delete row.autoAppendPath; }
+    return row;
+  });
+  value.profiles = rows(value.profiles, '模型方案', entry => {
+    const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams'], '方案');
+    oneOf(row.backendType, ['nai', 'comfyui'], 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
+    for (const key of ['connectionId', 'llmPresetId', 'defaultStylePresetId']) text(row[key], key);
+    for (const key of ['defaultCustomWidth', 'defaultCustomHeight']) if (row[key] !== undefined) number(row[key], 64, 2048, key, true);
+    if (row.backendType === 'nai') {
+      const params = pick(row.naiParams, ['model', 'steps', 'scale', 'cfgRescale', 'sampler', 'noiseSchedule', 'useCharCaptions', 'varietyBoost', 'seed'], 'NAI 参数');
+      oneOf(params.model, NAI_MODEL_IDS, 'NAI 模型'); oneOf(params.sampler, ['k_euler', 'k_euler_ancestral', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m', 'k_dpmpp_2m_sde', 'k_dpmpp_sde', 'ddim'], 'sampler'); oneOf(params.noiseSchedule, ['karras', 'exponential', 'polyexponential'], 'noiseSchedule');
+      number(params.steps, 1, 50, 'steps', true); number(params.scale, 0, 100, 'scale'); number(params.cfgRescale, 0, 1, 'cfgRescale'); bool(params.useCharCaptions, 'useCharCaptions');
+      if (params.seed !== undefined) number(params.seed, 0, Number.MAX_SAFE_INTEGER - 1, 'seed', true);
+      if (params.varietyBoost !== undefined) bool(params.varietyBoost, 'varietyBoost');
+      row.naiParams = params; delete row.comfyParams;
+    } else {
+      row.comfyParams = pick(row.comfyParams, ['workflowJson'], 'ComfyUI 参数');
+      const workflowJson = (row.comfyParams as RecordValue).workflowJson;
+      text(workflowJson, 'workflowJson');
+      assertNoSecrets(workflowJson);
+      delete row.naiParams;
+    }
+    return row;
+  });
+  value.llmPresets = rows(value.llmPresets, 'LLM 预设', entry => {
+    const row = pick(entry, ['id', 'name', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
+    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'custom'], 'targetHint');
+    for (const key of ['systemRules', 'extraRules', 'contextTemplate']) text(row[key], key);
+    if (row.builtin !== undefined) bool(row.builtin, 'builtin');
+    return row;
+  });
+  value.stylePresets = rows(value.stylePresets, '画风预设', entry => {
+    const row = pick(entry, ['id', 'name', 'builtin', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    for (const key of ['positivePrefix', 'positiveSuffix', 'negativePrompt']) text(row[key], key);
+    if (row.builtin !== undefined) bool(row.builtin, 'builtin');
+    return row;
+  });
+  value.globalCharacters = rows(value.globalCharacters, '角色卡', character);
+  return pick(value, Object.keys(createDefaultSettings()), '配置') as unknown as InkframeSettings;
+}
+
+export const settings = reactive<InkframeSettings>(createDefaultSettings());
+export const settingsState = settings;
+export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
+
+export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
+  const validated = validateSettings(context?.extensionSettings.inkframe ?? createDefaultSettings());
+  const previousSnapshot: InkframeSettings = JSON.parse(JSON.stringify(settings)) as InkframeSettings;
+  reconcileDeviceConnectionSecrets(previousSnapshot, validated);
+  Object.assign(settings, validated);
+  loadChatSettings(context);
+  return settings;
+}
+export function saveSettings(context = getStContext()): void {
+  const validated = validateSettings(settings);
+  context.extensionSettings.inkframe = validated;
+  recordDeviceConnectionFingerprints(validated);
+  context.saveSettingsDebounced?.();
+}
+export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
+  const source = object(context?.chatMetadata?.inkframe ?? { version: 1, characters: [] }, '聊天配置');
+  oneOf(source.version, [1], '聊天 version');
+  const value: InkframeChatMetadata = { version: 1, characters: rows(source.characters, '聊天角色', character) as unknown as InkframeChatMetadata['characters'] };
+  for (const key of ['autoSelectOverride', 'autoGenerateOverride'] as const) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
+  delete chatSettings.autoSelectOverride; delete chatSettings.autoGenerateOverride;
+  Object.assign(chatSettings, value);
+  return chatSettings;
+}
+export async function saveChatSettings(context = getStContext()): Promise<void> {
+  if (!context.chatMetadata) throw new Error('当前没有可保存的聊天元数据');
+  context.chatMetadata.inkframe = { version: 1, characters: rows(chatSettings.characters, '聊天角色', character), ...(chatSettings.autoSelectOverride !== undefined ? { autoSelectOverride: chatSettings.autoSelectOverride } : {}), ...(chatSettings.autoGenerateOverride !== undefined ? { autoGenerateOverride: chatSettings.autoGenerateOverride } : {}) };
+  await context.saveMetadata?.();
+}
+function assertNoSecrets(value: unknown): void {
+  if (typeof value === 'string' && containsSecretText(value)) throw new Error('配置含密钥字段或敏感请求头；请在本机密钥栏单独填写');
+  if (!value || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(value)) {
+    if (isSecretField(key)) throw new Error('导入配置含密钥字段；请在本机密钥栏单独填写');
+    assertNoSecrets(child);
+  }
+}
+export function exportSettings(value: InkframeSettings = settings): string {
+  return JSON.stringify(validateSettings(value), null, 2);
+}
+const FULL_IMPORT_REQUIRED_KEYS = [
+  'version',
+  'llmConnections',
+  'imageConnections',
+  'profiles',
+  'llmPresets',
+  'stylePresets',
+  'globalCharacters',
+] as const;
+
+function normalizeEndpointForSecretCheck(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+const ENDPOINT_BINDINGS_KEY = 'inkframe_endpoints_v1';
+
+function buildConnectionFingerprints(config: InkframeSettings): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const conn of config.llmConnections) {
+    map[llmSecretKey(conn.id)] = `llm|${conn.mode}|${normalizeEndpointForSecretCheck(conn.baseUrl)}`;
+  }
+  for (const conn of config.imageConnections) {
+    const key = conn.type === 'nai' ? naiSecretKey(conn.id) : comfySecretKey(conn.id);
+    const extra = conn.type === 'comfyui' ? `|${conn.channel}|${conn.authHeaderName ?? ''}` : '';
+    map[key] = `${conn.type}${extra}|${normalizeEndpointForSecretCheck(conn.endpoint)}`;
+  }
+  return map;
+}
+
+function readStoredFingerprints(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(ENDPOINT_BINDINGS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function recordDeviceConnectionFingerprints(config: InkframeSettings): void {
+  const secrets = readSecrets();
+  const keys = Object.keys(secrets);
+  if (!keys.length) {
+    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+    return;
+  }
+  const current = buildConnectionFingerprints(config);
+  const next: Record<string, string> = {};
+  for (const key of keys) {
+    if (current[key]) next[key] = current[key]!;
+  }
+  if (Object.keys(next).length) localStorage.setItem(ENDPOINT_BINDINGS_KEY, JSON.stringify(next));
+  else localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+}
+
+function reconcileDeviceConnectionSecrets(previous: InkframeSettings, next: InkframeSettings): void {
+  const secrets = readSecrets();
+  const secretKeys = Object.keys(secrets);
+  if (!secretKeys.length) {
+    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+    return;
+  }
+  const stored = readStoredFingerprints();
+  const prevMap = buildConnectionFingerprints(previous);
+  const nextMap = buildConnectionFingerprints(next);
+  for (const key of secretKeys) {
+    const baseline = stored[key] ?? prevMap[key];
+    if (!baseline) continue;
+    if (!nextMap[key] || nextMap[key] !== baseline) {
+      deleteSecret(key);
+    }
+  }
+  recordDeviceConnectionFingerprints(next);
+}
+
+export function saveConnectionSecret(secretKey: string, value: string): void {
+  setSecret(secretKey, value);
+  recordDeviceConnectionFingerprints(settings);
+}
+
+export function removeConnectionSecret(secretKey: string): void {
+  deleteSecret(secretKey);
+  recordDeviceConnectionFingerprints(settings);
+}
+
+export function importSettings(json: string, context = getStContext()): InkframeSettings {
+  const parsed: unknown = JSON.parse(json);
+  const root = object(parsed, '导入配置');
+  for (const key of FULL_IMPORT_REQUIRED_KEYS) {
+    if (!Object.hasOwn(root, key)) {
+      throw new Error('不是完整的 Inkframe 全局配置文件；单条预设请前往「预设库」导入');
+    }
+  }
+  assertNoSecrets(parsed);
+  const validated = validateSettings(parsed);
+  const previousSnapshot: InkframeSettings = JSON.parse(JSON.stringify(settings)) as InkframeSettings;
+  reconcileDeviceConnectionSecrets(previousSnapshot, validated);
+  Object.assign(settings, validated);
+  saveSettings(context);
+  return settings;
+}
