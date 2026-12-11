@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import type { ThemeMode } from '../core/types';
 import { tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
+import { pruneImageHistory } from '../state/imageHistory';
 import {
   chatSettings,
   exportSettings,
@@ -58,9 +59,11 @@ const TRI_STATE_OPTIONS: ReadonlyArray<{ value: TriState; label: string }> = [
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string }> = [
   { value: 'auto', label: '跟随酒馆' },
-  { value: 'dark', label: '暗墨主题' },
-  { value: 'light', label: '暖纸主题' },
+  { value: 'dark', label: '暗墨' },
+  { value: 'light', label: '暖纸' },
 ];
+
+const HISTORY_LIMIT_OPTIONS: readonly number[] = [200, 500, 1000, 2000];
 
 function overrideToTriState(value: boolean | undefined): TriState {
   if (value === true) return 'on';
@@ -118,6 +121,20 @@ function handleContextMessagesChange(event: Event): void {
   persistSettings(toast);
 }
 
+async function handleHistoryLimitChange(limit: number): Promise<void> {
+  const previous = settings.imageHistoryLimit;
+  settings.imageHistoryLimit = limit;
+  if (!persistSettings(toast)) {
+    settings.imageHistoryLimit = previous;
+    return;
+  }
+  try {
+    await pruneImageHistory(settings.imageHistoryLimit);
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '更新画廊缓存失败');
+  }
+}
+
 function handleThemeChange(mode: ThemeMode): void {
   settings.theme = mode;
   setThemeMode(mode);
@@ -134,11 +151,11 @@ async function handleExportConfig(): Promise<void> {
     const json = exportSettings();
     const downloaded = downloadJsonFile('inkframe-settings.json', json);
     if (downloaded) {
-      toast.success('已导出配置 JSON（不含本机密钥）');
+      toast.success('已导出配置（不含密钥）');
     } else {
       const copied = await copyTextToClipboard(json);
-      if (copied) toast.success('已复制配置 JSON（不含本机密钥）');
-      else toast.error('导出配置失败');
+      if (copied) toast.success('已复制配置 JSON（不含密钥）');
+      else toast.error('导出失败');
     }
   } catch (error) {
     toast.error(`导出失败：${error instanceof Error ? error.message : String(error)}`);
@@ -149,8 +166,8 @@ async function handleCopyConfigJson(): Promise<void> {
   try {
     const json = exportSettings();
     const copied = await copyTextToClipboard(json);
-    if (copied) toast.success('已复制配置 JSON（不含本机密钥）');
-    else toast.error('剪贴板不可用，复制失败');
+    if (copied) toast.success('已复制配置 JSON（不含密钥）');
+    else toast.error('复制失败');
   } catch (error) {
     toast.error(`导出失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -167,7 +184,7 @@ function applyImportJson(raw: string): void {
     const targetContext: STContext = stContext ?? { extensionSettings: {} };
     importSettings(trimmed, targetContext);
     setThemeMode(settings.theme);
-    toast.success('配置导入成功（本机密钥不受影响）');
+    toast.success('已导入配置');
     importJsonText.value = '';
     importPanelOpen.value = false;
   } catch (error) {
@@ -183,7 +200,7 @@ async function handleImportFile(event: Event): Promise<void> {
   try {
     applyImportJson(await file.text());
   } catch {
-    toast.error('读取配置文件失败');
+    toast.error('读取文件失败');
   }
 }
 </script>
@@ -193,58 +210,41 @@ async function handleImportFile(event: Event): Promise<void> {
     <header class="ink-page-header">
       <div class="ink-page-heading">
         <h2 class="ink-page-title">通用设置</h2>
-        <p class="ink-page-desc">
-          管理默认通道与方案、两阶段自动化开关（含本聊天覆盖）、上下文楼数、主题外观与配置迁移。
-        </p>
       </div>
     </header>
 
-    <!-- ================================================================== -->
-    <!-- 1. Quick Default Switching                                         -->
-    <!-- ================================================================== -->
+    <!-- 1. Default Switching -->
     <section class="ink-section ink-section--flush">
-      <div class="ink-section-heading">
-        <h3 class="ink-section-title">当前默认配置</h3>
-        <p class="ink-section-desc">快捷切换全局默认的提示词 LLM 渠道与生图模型方案。</p>
-      </div>
+      <h3 class="ink-section-title">默认配置</h3>
 
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkSelect
           :model-value="settings.activeLlmConnectionId"
           :options="llmConnectionOptions"
-          label="默认提示词 LLM 渠道"
-          placeholder="选择默认 LLM..."
+          label="提示词 LLM"
+          placeholder="选择渠道..."
           data-ink-select="default-llm"
           @update:model-value="handleActiveLlmChange"
         />
         <InkSelect
           :model-value="settings.activeProfileId"
           :options="profileOptions"
-          label="默认模型方案 (Profile)"
-          placeholder="选择默认方案..."
+          label="模型方案"
+          placeholder="选择方案..."
           data-ink-select="default-profile"
           @update:model-value="handleActiveProfileChange"
         />
       </div>
     </section>
 
-    <!-- ================================================================== -->
-    <!-- 2. Two-Stage Automation Switches + Per-Chat Tri-State Overrides    -->
-    <!-- ================================================================== -->
+    <!-- 2. Automation -->
     <section class="ink-section">
-      <div class="ink-section-heading">
-        <h3 class="ink-section-title">自动化流程与本聊天覆盖</h3>
-        <p class="ink-section-desc">
-          两项开关彼此独立且默认关闭：不开启自动生图时，写词完成将停留在墨签草稿态等待确认，避免意外扣费。
-        </p>
-      </div>
+      <h3 class="ink-section-title">自动化</h3>
 
-      <!-- Switch 1: Auto Select on Assistant Message -->
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.autoSelectOnAssistantMessage"
-          label="回复后自动选句写词（全局）"
-          description="新助手回复稳定落盘后，由独立提示词 LLM 通读本楼挑出原句并生成草稿（不打扰主模型）。"
+          label="回复后自动选句写词"
           data-ink-switch="auto-select-global"
           @update:model-value="handleAutoSelectGlobalChange"
         />
@@ -252,8 +252,7 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">单楼自动选句上限</span>
-          <span class="ink-setting-desc">限制自动模式每次最多挑选的原句数量（1 ~ 5 句）。</span>
+          <span class="ink-setting-label">单楼选句上限</span>
         </div>
         <div class="ink-range-wrap">
           <input
@@ -263,7 +262,7 @@ async function handleImportFile(event: Event): Promise<void> {
             max="5"
             step="1"
             :value="settings.autoSelectMaxSentences"
-            aria-label="单楼自动选句上限"
+            aria-label="单楼选句上限"
             data-ink-range="auto-select-max"
             @input="handleAutoSelectMaxChange"
           />
@@ -273,10 +272,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">本聊天覆盖 · 自动选句写词</span>
-          <span class="ink-setting-desc">仅影响当前聊天，优先级高于全局设置。</span>
+          <span class="ink-setting-label">当前聊天 · 自动选句</span>
         </div>
-        <div class="ink-segmented" role="radiogroup" aria-label="本聊天自动选句覆盖">
+        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天自动选句">
           <button
             v-for="item in TRI_STATE_OPTIONS"
             :key="item.value"
@@ -294,12 +292,11 @@ async function handleImportFile(event: Event): Promise<void> {
         </div>
       </div>
 
-      <!-- Switch 2: Auto Generate After Prompt -->
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.autoGenerateAfterPrompt"
-          label="写词后自动紧接着生图（全局）"
-          description="同时作用于手动确认和自动选句产出的新草稿；关闭时需手动点击卡片「生成插图」。"
+          label="写词后自动生图"
+          description="关闭时停留在草稿态"
           data-ink-switch="auto-generate-global"
           @update:model-value="handleAutoGenerateGlobalChange"
         />
@@ -307,10 +304,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">本聊天覆盖 · 写词后自动生图</span>
-          <span class="ink-setting-desc">仅影响当前聊天，优先级高于全局设置。</span>
+          <span class="ink-setting-label">当前聊天 · 自动生图</span>
         </div>
-        <div class="ink-segmented" role="radiogroup" aria-label="本聊天自动生图覆盖">
+        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天自动生图">
           <button
             v-for="item in TRI_STATE_OPTIONS"
             :key="item.value"
@@ -329,16 +325,12 @@ async function handleImportFile(event: Event): Promise<void> {
       </div>
     </section>
 
-    <!-- ================================================================== -->
-    <!-- 3. Context Window                                                  -->
-    <!-- ================================================================== -->
+    <!-- 3. Context & Gallery Cache -->
     <section class="ink-section">
       <div class="ink-setting-row">
         <div class="ink-setting-info">
           <span class="ink-setting-label">前文上下文楼数</span>
-          <span class="ink-setting-desc">
-            默认 1 楼，接住上一楼交代的地点、天气或换装语境；调为 0 时仅看本楼正文以节省 Token。
-          </span>
+          <span class="ink-setting-desc">0 为仅看本楼</span>
         </div>
         <div class="ink-range-wrap">
           <input
@@ -355,20 +347,35 @@ async function handleImportFile(event: Event): Promise<void> {
           <span class="ink-range-value">{{ settings.contextPreviousMessages }} 楼</span>
         </div>
       </div>
+
+      <div class="ink-setting-row">
+        <div class="ink-setting-info">
+          <span class="ink-setting-label">画廊缓存上限</span>
+          <span class="ink-setting-desc">超出时优先淘汰未收藏</span>
+        </div>
+        <div class="ink-segmented" role="radiogroup" aria-label="画廊缓存上限">
+          <button
+            v-for="limit in HISTORY_LIMIT_OPTIONS"
+            :key="limit"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': settings.imageHistoryLimit === limit }"
+            :data-ink-history-limit="limit"
+            @click="handleHistoryLimitChange(limit)"
+          >
+            {{ limit }} 张
+          </button>
+        </div>
+      </div>
     </section>
 
-    <!-- ================================================================== -->
-    <!-- 4. Theme & Entry Preference                                        -->
-    <!-- ================================================================== -->
+    <!-- 4. Appearance -->
     <section class="ink-section">
-      <div class="ink-section-heading">
-        <h3 class="ink-section-title">外观与入口</h3>
-      </div>
+      <h3 class="ink-section-title">外观</h3>
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
           <span class="ink-setting-label">界面主题</span>
-          <span class="ink-setting-desc">默认自动贴合酒馆明暗背景，也可手动锁定暗墨或暖纸主题。</span>
         </div>
         <div class="ink-segmented" role="radiogroup" aria-label="界面主题">
           <button
@@ -388,32 +395,18 @@ async function handleImportFile(event: Event): Promise<void> {
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.showFloatingBall"
-          label="显示屏幕悬浮球快捷入口"
-          description="默认关闭以保持阅读视野纯净；顶部导航栏与扩展菜单始终保留入口。"
+          label="显示悬浮球"
           data-ink-switch="floating-ball"
           @update:model-value="handleFloatingBallChange"
         />
       </div>
     </section>
 
-    <!-- ================================================================== -->
-    <!-- 5. Config Export / Import (Secret-Free)                            -->
-    <!-- ================================================================== -->
+    <!-- 5. Config Import / Export -->
     <section class="ink-section">
-      <div class="ink-section-heading">
-        <h3 class="ink-section-title">配置导出与导入</h3>
-        <p class="ink-section-desc">
-          用于备份或跨设备迁移方案、预设与全局角色卡；导出的 JSON 严格不包含任何本机 API 密钥。
-        </p>
-      </div>
-
-      <div class="ink-callout ink-callout--info">
-        <SvgIcon name="info" :size="15" class="ink-callout-icon" />
-        <div class="ink-callout-body">
-          <span>
-            导出文件仅包含连接地址、模型方案、提示词/画风预设与全局角色库，<strong>不含本机浏览器密钥</strong>。导入含密钥字段的文件会被自动拦截。
-          </span>
-        </div>
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">配置备份</h3>
+        <span class="ink-field-hint">不含本机密钥</span>
       </div>
 
       <div class="ink-page-actions">
@@ -424,7 +417,7 @@ async function handleImportFile(event: Event): Promise<void> {
           @click="handleExportConfig"
         >
           <SvgIcon name="download" :size="14" />
-          <span>导出配置 JSON</span>
+          <span>导出 JSON</span>
         </InkButton>
         <InkButton
           variant="ghost"
@@ -433,7 +426,7 @@ async function handleImportFile(event: Event): Promise<void> {
           @click="handleCopyConfigJson"
         >
           <SvgIcon name="copy" :size="14" />
-          <span>复制配置 JSON</span>
+          <span>复制 JSON</span>
         </InkButton>
         <InkButton
           variant="secondary"
@@ -442,16 +435,16 @@ async function handleImportFile(event: Event): Promise<void> {
           @click="importPanelOpen = !importPanelOpen"
         >
           <SvgIcon name="upload" :size="14" />
-          <span>导入配置 JSON</span>
+          <span>导入 JSON</span>
         </InkButton>
       </div>
 
       <div v-if="importPanelOpen" class="ink-editor" data-ink-import-settings-panel>
         <div class="ink-editor-head">
-          <h4 class="ink-editor-title">导入 Inkframe 配置 JSON</h4>
+          <h4 class="ink-editor-title">导入配置</h4>
           <InkButton variant="secondary" size="sm" @click="importFileInput?.click()">
             <SvgIcon name="upload" :size="13" />
-            <span>选择 .json 文件</span>
+            <span>选择 JSON</span>
           </InkButton>
           <input
             ref="importFileInput"
@@ -464,7 +457,7 @@ async function handleImportFile(event: Event): Promise<void> {
 
         <InkTextarea
           v-model="importJsonText"
-          label="粘贴配置 JSON 内容"
+          label="粘贴配置 JSON"
           monospace
           :rows="6"
           placeholder='{"version": 1, ...}'
@@ -479,7 +472,7 @@ async function handleImportFile(event: Event): Promise<void> {
             data-ink-action="confirm-import-settings"
             @click="applyImportJson(importJsonText)"
           >
-            确认导入并覆盖当前配置
+            确认导入
           </InkButton>
         </div>
       </div>

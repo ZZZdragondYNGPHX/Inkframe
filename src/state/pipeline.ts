@@ -1,5 +1,5 @@
 import { watch } from 'vue';
-import type { AnnotationTargetKey, DebugLogImageDetail, DebugLogLlmDetail, ImageCandidate, ModelProfile, PromptDraft, SentenceAnnotation } from '../core/types';
+import type { AnnotationTargetKey, DebugLogImageDetail, DebugLogLlmDetail, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, ModelProfile, PromptDraft, SentenceAnnotation, StylePreset } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { buildPromptContext } from '../core/promptContext';
@@ -8,16 +8,17 @@ import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
 import { generateNaiImage, randomNaiSeed } from '../backends/nai';
 import { generateComfyImage, randomSeed } from '../backends/comfyui';
 import { imageQueues } from '../backends/queue';
-import { BackendError } from '../backends/types';
+import { BackendError, type GenerateImageResult } from '../backends/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext, STMessage } from '../st/types';
 import { addAnnotation, appendCandidate, getMessageBucket, getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, saveMessageData, selectCandidate } from '../st/storage';
-import { uploadImage } from '../st/files';
+import { isServerImagePath, uploadImage } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
 import { chatSettings, settings } from './settings';
+import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime } from './runtime';
 import { addDebugLog, updateDebugLog } from './debugLog';
 import { getSecret } from './secrets';
@@ -83,6 +84,21 @@ function activeProfile(profileId = settings.activeProfileId): ModelProfile {
   const profile = settings.profiles.find(item => item.id === profileId);
   if (!profile) throw new Error('请先选择有效的模型方案');
   return profile;
+}
+function generationParams(profile: ModelProfile, style: StylePreset, draft: PromptDraft, image: GenerateImageResult, durationMs: number): GenerationParamsSnapshot {
+  const snapshot: GenerationParamsSnapshot = {
+    profileId: profile.id, profileName: profile.name, stylePresetId: style.id, stylePresetName: style.name,
+    backendType: profile.backendType, modelOrWorkflow: profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '',
+    promptMode: profile.promptMode, sizePreset: draft.sizePreset, width: image.width, height: image.height, seed: image.seed, durationMs,
+  };
+  if (profile.backendType === 'nai' && profile.naiParams) {
+    const { model, steps, scale, cfgRescale, sampler, noiseSchedule, useCharCaptions, varietyBoost } = profile.naiParams;
+    const medium = model === 'nai-diffusion-5-full-medium';
+    snapshot.naiParams = { model, steps: medium ? 14 : steps, scale, cfgRescale: medium ? 0 : cfgRescale,
+      sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule: model.startsWith('nai-diffusion-5-') ? 'karras' : noiseSchedule,
+      useCharCaptions, varietyBoost };
+  }
+  return snapshot;
 }
 function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], source: SentenceAnnotation['source'], profile: ModelProfile): SentenceAnnotation {
   return { id, source, createdAt: Date.now(), anchor: { ...anchor },
@@ -361,6 +377,12 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
       if (destination.selectedCandidateId === candidate.id) destination.selectedCandidateId = selectedBefore;
     });
     updateRuntime(target, run.runToken, { pendingCandidate: undefined });
+    const params = candidate.paramsSnapshot;
+    try {
+      await recordImageHistory({ ...candidate, source: 'floor', ...target, quote: annotation.anchor.exact,
+        profileName: params?.profileName ?? settings.profiles.find(profile => profile.id === candidate.profileId)?.name ?? candidate.profileId,
+        stylePresetId: params?.stylePresetId, stylePresetName: params?.stylePresetName, durationMs: params?.durationMs });
+    } catch { /* History persistence must not roll back a saved floor image. */ }
   };
   notifyFloorRefresh(messageId);
   try {
@@ -375,8 +397,9 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const profile: ModelProfile = JSON.parse(JSON.stringify(activeProfile(draft.profileId)));
     const connection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
     if (!connection) throw new Error('生图连接不存在或后端类型不匹配');
-    const style = settings.stylePresets.find(item => item.id === (draft.stylePresetId ?? profile.defaultStylePresetId));
-    if (!style) throw new Error('画风预设不存在');
+    const selectedStyle = settings.stylePresets.find(item => item.id === (draft.stylePresetId ?? profile.defaultStylePresetId));
+    if (!selectedStyle) throw new Error('画风预设不存在');
+    const style: StylePreset = JSON.parse(JSON.stringify(selectedStyle));
     const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters);
     const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
     const seed = profile.backendType === 'nai' ? (profile.naiParams?.seed ?? randomNaiSeed()) : randomSeed();
@@ -402,7 +425,8 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const path = await uploadImage(image, { signal: controller.signal });
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
     await saveCandidate({ id: crypto.randomUUID(), path, createdAt: Date.now(), profileId: profile.id, backendType: profile.backendType,
-      modelOrWorkflow, seed: image.seed, width: image.width, height: image.height, finalPromptSnapshot: prompt });
+      modelOrWorkflow, seed: image.seed, width: image.width, height: image.height, finalPromptSnapshot: prompt,
+      paramsSnapshot: generationParams(profile, style, draft, image, Date.now() - started) });
     finishRuntime(target, run.runToken);
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
   } catch (error) {
@@ -416,6 +440,55 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     stopWatching?.();
     if (!current(location) || !annotationAt(location, annotationId)) finishRuntime(target, run.runToken);
     notifyFloorRefresh(messageId);
+  }
+}
+
+export async function generateStylePreviewImage(style: StylePreset, options: { profileId?: string; signal?: AbortSignal } = {}): Promise<{ path: string; entry: ImageHistoryEntry }> {
+  options.signal?.throwIfAborted();
+  const profile: ModelProfile = JSON.parse(JSON.stringify(activeProfile(options.profileId)));
+  const styleSnapshot: StylePreset = JSON.parse(JSON.stringify(style));
+  const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
+  if (!selectedConnection) throw new Error('生图连接不存在或后端类型不匹配');
+  const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
+  const secret = getSecret(profile.backendType === 'nai' ? naiSecretKey(connection.id) : comfySecretKey(connection.id));
+  const natural = 'A single anime girl portrait, upper body, looking at the viewer, clean simple background.';
+  const draft: PromptDraft = { profileId: profile.id, stylePresetId: styleSnapshot.id, sizePreset: profile.defaultSize,
+    customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight,
+    basePrompt: profile.promptMode === 'natural' ? natural : '1girl, upper body, looking at viewer, simple background',
+    ...(profile.promptMode === 'hybrid' ? { nlPrompt: natural } : {}), characters: [] };
+  const prompt = assemblePrompt(draft, profile, styleSnapshot);
+  const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
+  const seed = profile.backendType === 'nai' ? profile.naiParams?.seed ?? randomNaiSeed() : randomSeed();
+  const modelOrWorkflow = profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '';
+  let detail: DebugLogImageDetail = { backendType: profile.backendType, endpoint: connection.endpoint,
+    channel: connection.type === 'comfyui' ? connection.channel : undefined, modelOrWorkflow, payload: null };
+  const started = Date.now();
+  const logId = addDebugLog({ kind: 'image', status: 'running', imageDetail: detail });
+  try {
+    const image = await imageQueues[profile.backendType].enqueue(signal => {
+      const request = { profile, connection, secret, prompt, dimensions, seed, signal,
+        onPayloadReady: (payload: unknown, endpoint: string) => { detail = { ...detail, payload, endpoint }; updateDebugLog(logId, { imageDetail: detail }); } };
+      return profile.backendType === 'nai' ? generateNaiImage(request) : generateComfyImage(request);
+    }, { signal: options.signal }).promise;
+    detail = { ...detail, endpoint: image.endpoint, payload: image.payloadSent, responseFormat: image.responseFormat };
+    updateDebugLog(logId, { imageDetail: detail });
+    options.signal?.throwIfAborted();
+    const path = await uploadImage(image, { signal: options.signal });
+    options.signal?.throwIfAborted();
+    if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
+    const paramsSnapshot = generationParams(profile, styleSnapshot, draft, image, Date.now() - started);
+    let entry: ImageHistoryEntry = { id: crypto.randomUUID(), path, createdAt: Date.now(), source: 'style-preview', starred: false,
+      ...paramsSnapshot, finalPromptSnapshot: prompt, paramsSnapshot };
+    try { entry = await recordImageHistory(entry); }
+    catch { /* The uploaded preview remains usable when history storage is unavailable. */ }
+    options.signal?.throwIfAborted();
+    updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
+    return { path, entry };
+  } catch (error) {
+    const { errorRaw, ...info } = errorInfo(error);
+    updateDebugLog(logId, { status: options.signal?.aborted ? 'cancelled' : 'error', durationMs: Date.now() - started, ...info,
+      imageDetail: { ...detail, errorRaw } });
+    throw error;
   }
 }
 

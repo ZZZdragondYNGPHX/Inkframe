@@ -25,5 +25,5 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
 ];
 
 export function createDefaultSettings(): InkframeSettings {
-  return JSON.parse(JSON.stringify({ version: 1, theme: 'auto', showFloatingBall: false, activeLlmConnectionId: 'llm-default', activeProfileId: 'nai-5', contextPreviousMessages: 1, autoSelectOnAssistantMessage: false, autoSelectMaxSentences: 2, autoGenerateAfterPrompt: false, llmConnections: DEFAULT_LLM_CONNECTIONS, imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: DEFAULT_LLM_PRESETS, stylePresets: DEFAULT_STYLE_PRESETS, globalCharacters: [] })) as InkframeSettings;
+  return JSON.parse(JSON.stringify({ version: 1, theme: 'auto', showFloatingBall: false, activeLlmConnectionId: 'llm-default', activeProfileId: 'nai-5', contextPreviousMessages: 1, autoSelectOnAssistantMessage: false, autoSelectMaxSentences: 2, autoGenerateAfterPrompt: false, imageHistoryLimit: 500, llmConnections: DEFAULT_LLM_CONNECTIONS, imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: DEFAULT_LLM_PRESETS, stylePresets: DEFAULT_STYLE_PRESETS, globalCharacters: [] })) as InkframeSettings;
 }

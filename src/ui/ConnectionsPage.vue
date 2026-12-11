@@ -514,10 +514,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
   <div class="ink-page" data-ink-page="connections">
     <header class="ink-page-header">
       <div class="ink-page-heading">
-        <h2 class="ink-page-title">API 连接库</h2>
-        <p class="ink-page-desc">
-          三层解耦底层连接：独立管理提示词 LLM、NovelAI（V4.5/V5）与 ComfyUI 地址。所有密钥仅保存在本机浏览器 localStorage，不写入酒馆配置、不随设置导出。
-        </p>
+        <h2 class="ink-page-title">API 连接</h2>
       </div>
     </header>
 
@@ -526,15 +523,10 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
     <!-- ================================================================== -->
     <section class="ink-section ink-section--flush" data-ink-section="llm">
       <div class="ink-section-head">
-        <div class="ink-section-heading">
-          <h3 class="ink-section-title">
-            <SvgIcon name="sparkles" :size="15" />
-            <span>独立提示词 LLM 渠道</span>
-          </h3>
-          <p class="ink-section-desc">
-            用于阶段一选句与画面提示词撰写，经酒馆代理转发，不污染主聊天上下文。
-          </p>
-        </div>
+        <h3 class="ink-section-title">
+          <SvgIcon name="sparkles" :size="15" />
+          <span>提示词 LLM</span>
+        </h3>
         <InkButton
           variant="secondary"
           size="sm"
@@ -542,7 +534,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
           @click="startCreateLlm"
         >
           <SvgIcon name="plus" :size="14" />
-          <span>新建 LLM 渠道</span>
+          <span>新建渠道</span>
         </InkButton>
       </div>
 
@@ -550,12 +542,11 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         v-if="llmConnections.length === 0 && !llmDraft"
         compact
         icon="sparkles"
-        title="尚未配置提示词 LLM 渠道"
-        description="添加一个 OpenAI 兼容反代或跟随酒馆主 API，即可开始划句写词。"
+        title="暂无提示词 LLM 渠道"
       >
         <InkButton variant="primary" size="sm" @click="startCreateLlm">
           <SvgIcon name="plus" :size="14" />
-          <span>添加第一个渠道</span>
+          <span>新建渠道</span>
         </InkButton>
       </InkEmptyState>
 
@@ -679,10 +670,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         <div v-if="llmDraft.mode === 'st_main'" class="ink-callout ink-callout--info">
           <SvgIcon name="info" :size="15" class="ink-callout-icon" />
           <div class="ink-callout-body">
-            <span class="ink-callout-title">跟随酒馆主 API 模式说明</span>
-            <span>
-              仅复用酒馆当前主聊天补全 API 的连接地址与鉴权，绝不携带主聊天历史记录与主提示词预设，仍保持独立的低 Token 写词上下文。
-            </span>
+            <span>仅复用酒馆主 API 连接与鉴权，不携带主聊天记录。</span>
           </div>
         </div>
 
@@ -761,8 +749,8 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
 
         <InkSwitch
           v-model="llmDraft.stream"
-          label="流式收齐响应"
-          description="推荐，防 524 超时：中转站非流式生成思考模型或长回复时容易触发网关超时。"
+          label="流式接收响应"
+          description="推荐开启，减少网关超时"
         />
 
         <div class="ink-editor-grid ink-editor-grid--3">
@@ -806,15 +794,10 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
     <!-- ================================================================== -->
     <section class="ink-section" data-ink-section="nai">
       <div class="ink-section-head">
-        <div class="ink-section-heading">
-          <h3 class="ink-section-title">
-            <SvgIcon name="image" :size="15" />
-            <span>NovelAI 站点（仅 V4.5 / V5）</span>
-          </h3>
-          <p class="ink-section-desc">
-            支持官方与第三方兼容站点，自动解包 ZIP / PNG / WebP / Base64 / JSON 响应。
-          </p>
-        </div>
+        <h3 class="ink-section-title">
+          <SvgIcon name="image" :size="15" />
+          <span>NovelAI</span>
+        </h3>
         <InkButton
           variant="secondary"
           size="sm"
@@ -822,7 +805,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
           @click="startCreateNai"
         >
           <SvgIcon name="plus" :size="14" />
-          <span>新建 NAI 站点</span>
+          <span>新建站点</span>
         </InkButton>
       </div>
 
@@ -830,12 +813,11 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         v-if="naiConnections.length === 0 && !naiDraft"
         compact
         icon="image"
-        title="尚未配置 NovelAI 站点"
-        description="添加官方或第三方兼容 NAI 站点，站点波动时可随时一键切换。"
+        title="暂无 NovelAI 站点"
       >
         <InkButton variant="primary" size="sm" @click="startCreateNai">
           <SvgIcon name="plus" :size="14" />
-          <span>新建 NAI 站点</span>
+          <span>新建站点</span>
         </InkButton>
       </InkEmptyState>
 
@@ -934,8 +916,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
 
         <InkSwitch
           v-model="naiDraft.autoAppendPath"
-          label="自动补全生图路径 (/ai/generate-image)"
-          description="开启时只填域名或前缀会自动拼接 /ai/generate-image；已填完整路径则原样保留。"
+          label="自动补全 /ai/generate-image"
         />
 
         <div class="ink-endpoint-preview" data-ink-nai-resolved>
@@ -972,10 +953,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         <div class="ink-callout ink-callout--warning">
           <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
           <div class="ink-callout-body">
-            <span class="ink-callout-title">第三方站点 CORS 跨域说明</span>
-            <span>
-              酒馆内置 NAI 代理写死了官方域名，因此纯前端扩展连接第三方兼容站时由浏览器直连 fetch。请确保目标第三方站已开启 CORS 跨域允许头（Access-Control-Allow-Origin），或经同源反代转发。
-            </span>
+            <span>第三方兼容站由浏览器直连，需目标站点开启 CORS 跨域或同源反代。</span>
           </div>
         </div>
 
@@ -993,15 +971,10 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
     <!-- ================================================================== -->
     <section class="ink-section" data-ink-section="comfyui">
       <div class="ink-section-head">
-        <div class="ink-section-heading">
-          <h3 class="ink-section-title">
-            <SvgIcon name="sliders" :size="15" />
-            <span>ComfyUI 服务器</span>
-          </h3>
-          <p class="ink-section-desc">
-            支持 Anima、Moss 等自定义 API 工作流，提供酒馆代理与浏览器直连双通道。
-          </p>
-        </div>
+        <h3 class="ink-section-title">
+          <SvgIcon name="sliders" :size="15" />
+          <span>ComfyUI</span>
+        </h3>
         <InkButton
           variant="secondary"
           size="sm"
@@ -1009,7 +982,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
           @click="startCreateComfy"
         >
           <SvgIcon name="plus" :size="14" />
-          <span>新建 ComfyUI 连接</span>
+          <span>新建连接</span>
         </InkButton>
       </div>
 
@@ -1017,12 +990,11 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         v-if="comfyConnections.length === 0 && !comfyDraft"
         compact
         icon="sliders"
-        title="尚未配置 ComfyUI 服务器"
-        description="默认推荐使用酒馆服务端代理通道，免配置 ComfyUI 跨域参数。"
+        title="暂无 ComfyUI 连接"
       >
         <InkButton variant="primary" size="sm" @click="startCreateComfy">
           <SvgIcon name="plus" :size="14" />
-          <span>新建 ComfyUI 连接</span>
+          <span>新建连接</span>
         </InkButton>
       </InkEmptyState>
 
@@ -1153,18 +1125,11 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
             class="ink-callout-icon"
           />
           <div class="ink-callout-body">
-            <span class="ink-callout-title">
-              {{
-                comfyDraft.channel === 'st_proxy'
-                  ? '酒馆服务端代理通道（免 CORS）'
-                  : '浏览器直连通道（多人共享队列精准删队）'
-              }}
-            </span>
             <span v-if="comfyDraft.channel === 'st_proxy'">
-              经酒馆内置 /api/sd/comfy/* 转发，无需在 ComfyUI 启动参数中添加 --enable-cors-header。
+              经酒馆服务端代理转发，无需在 ComfyUI 开启跨域。
             </span>
             <span v-else>
-              需 ComfyUI 开启 --enable-cors-header。多人共享同一 ComfyUI 队列时，取消任务会精准匹配当前请求的 prompt_id / client_id，仅中断或从队列删除本任务，绝不误删他人任务。
+              需 ComfyUI 开启 --enable-cors-header；取消时按 prompt_id 精准撤回，不误删他人任务。
             </span>
           </div>
         </div>

@@ -1,8 +1,9 @@
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import { createDefaultSettings } from '../core/presets';
 import { NAI_MODEL_IDS, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
-import { getStContext, tryGetStContext } from '../st/context';
+import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
+import { isServerImagePath } from '../st/files';
 import { containsSecretText, deleteSecret, isSecretField, readSecrets, setSecret } from './secrets';
 import { comfySecretKey, llmSecretKey, naiSecretKey } from './pipelineContract';
 
@@ -33,8 +34,15 @@ function rows(value: unknown, label: string, parse: (entry: unknown) => RecordVa
     return row;
   });
 }
+function imagePath(row: RecordValue, key: string): void {
+  const value = row[key];
+  if (value === undefined || (typeof value === 'string' && !value.trim())) { delete row[key]; return; }
+  if (typeof value !== 'string' || !isServerImagePath(value)) throw new Error(`${key} 必须为有效的服务端图片路径`);
+}
 function character(entry: unknown): RecordValue {
-  const card = pick(entry, ['id', 'name', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
+  const card = pick(entry, ['id', 'name', 'avatarImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
+  imagePath(card, 'avatarImage');
+  assertNoSecrets(card.avatarImage);
   if (!Array.isArray(card.aliases) || card.aliases.some(alias => typeof alias !== 'string')) throw new Error('角色 aliases 必须为字符串数组');
   if (card.briefNote !== undefined) text(card.briefNote, 'briefNote');
   card.staticTraits = pick(card.staticTraits, ['tags', 'natural'], 'staticTraits');
@@ -55,6 +63,7 @@ export function validateSettings(input: unknown): InkframeSettings {
   for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
   number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
+  number(value.imageHistoryLimit, 50, 5000, 'imageHistoryLimit', true);
   value.llmConnections = rows(value.llmConnections, 'LLM 连接', entry => {
     const row = pick(entry, ['id', 'name', 'mode', 'baseUrl', 'model', 'stream', 'temperature', 'maxTokens', 'timeoutMs'], 'LLM 连接');
     oneOf(row.mode, ['custom', 'st_main'], 'LLM mode');
@@ -93,14 +102,17 @@ export function validateSettings(input: unknown): InkframeSettings {
     return row;
   });
   value.llmPresets = rows(value.llmPresets, 'LLM 预设', entry => {
-    const row = pick(entry, ['id', 'name', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
+    const row = pick(entry, ['id', 'name', 'note', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
+    if (row.note !== undefined) { text(row.note, 'note'); assertNoSecrets(row.note); }
     oneOf(row.targetHint, ['nai', 'anima', 'moss', 'custom'], 'targetHint');
     for (const key of ['systemRules', 'extraRules', 'contextTemplate']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
   });
   value.stylePresets = rows(value.stylePresets, '画风预设', entry => {
-    const row = pick(entry, ['id', 'name', 'builtin', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    const row = pick(entry, ['id', 'name', 'coverImage', 'builtin', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    imagePath(row, 'coverImage');
+    assertNoSecrets(row.coverImage);
     for (const key of ['positivePrefix', 'positiveSuffix', 'negativePrompt']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
@@ -111,6 +123,7 @@ export function validateSettings(input: unknown): InkframeSettings {
 
 export const settings = reactive<InkframeSettings>(createDefaultSettings());
 export const settingsState = settings;
+export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
 
 export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
@@ -128,6 +141,8 @@ export function saveSettings(context = getStContext()): void {
   context.saveSettingsDebounced?.();
 }
 export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
+  try { activeChatIdRef.value = context ? getChatId(context) : ''; }
+  catch { activeChatIdRef.value = ''; }
   const source = object(context?.chatMetadata?.inkframe ?? { version: 1, characters: [] }, '聊天配置');
   oneOf(source.version, [1], '聊天 version');
   const value: InkframeChatMetadata = { version: 1, characters: rows(source.characters, '聊天角色', character) as unknown as InkframeChatMetadata['characters'] };

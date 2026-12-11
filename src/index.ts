@@ -1,10 +1,11 @@
 import { createApp, watch } from 'vue';
 import { annotationSession, clearPendingSelections, confirmAnnotationMode, exitAnnotationMode, removePendingSelection } from './annotation/mode';
 import { createFloorHydrator } from './floor/hydrate';
-import { openLightbox } from './floor/lightboxState';
+import { closeLightbox, openLightbox } from './floor/lightboxState';
 import { createFloorActionHandlers, handleSwipeDeleted, hashMessageText, onFloorRefresh, runAutoSelectForMessage } from './state/pipeline';
 import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime';
-import { chatSettings, loadChatSettings, loadSettings, settings } from './state/settings';
+import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings } from './state/settings';
+import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
 import { observeChat } from './st/chatObserver';
 import { getChatId, getStContext, tryGetStContext } from './st/context';
 import { createGenerationGate, onStEvent, parseSwipeDeletedEvent, subscribeStEvents } from './st/events';
@@ -49,6 +50,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
   cleanups = owned;
   try {
     loadSettings(context);
+    void loadImageHistory().catch(() => {});
     ensureHostStyles();
     owned.push(() => removeHostStyles());
     setThemeMode(settings.theme);
@@ -236,8 +238,11 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
 
 export function disposeInkframe(): void {
   stopWaiting?.();
+  closeLightbox();
+  activeChatIdRef.value = '';
   exitAnnotationMode();
   cancelAllRuntime();
+  resetImageHistoryState({ closeDb: true });
   for (const cleanup of cleanups?.splice(0).reverse() ?? []) cleanup();
   cleanups = undefined;
   closeSettings();

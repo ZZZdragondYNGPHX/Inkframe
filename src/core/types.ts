@@ -132,6 +132,7 @@ export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'custom';
 export interface LlmPromptPreset {
   id: string;
   name: string;
+  note?: string;
   builtin?: boolean;
   targetHint: LlmPresetTargetHint;
   systemRules: string;
@@ -142,6 +143,7 @@ export interface LlmPromptPreset {
 export interface StylePreset {
   id: string;
   name: string;
+  coverImage?: string;
   builtin?: boolean;
   positivePrefix: string;
   positiveSuffix: string;
@@ -155,6 +157,7 @@ export interface StylePreset {
 export interface CharacterCard {
   id: string;
   name: string;
+  avatarImage?: string;
   aliases: string[];
   briefNote?: string;
   staticTraits: {
@@ -181,6 +184,7 @@ export interface InkframeSettings {
   autoSelectOnAssistantMessage: boolean;
   autoSelectMaxSentences: number; // 1..5, default 2
   autoGenerateAfterPrompt: boolean;
+  imageHistoryLimit: number;
   llmConnections: LlmConnection[];
   imageConnections: ImageConnection[];
   profiles: ModelProfile[];
@@ -245,6 +249,59 @@ export interface ImageCandidate {
   width?: number;
   height?: number;
   finalPromptSnapshot: FinalPromptSnapshot;
+  paramsSnapshot?: GenerationParamsSnapshot;
+}
+
+export interface GenerationParamsSnapshot {
+  profileId: string;
+  profileName: string;
+  stylePresetId?: string;
+  stylePresetName?: string;
+  backendType: BackendType;
+  modelOrWorkflow: string;
+  promptMode?: PromptMode;
+  sizePreset?: SizePreset;
+  width?: number;
+  height?: number;
+  seed?: number;
+  durationMs?: number;
+  naiParams?: {
+    model: NaiModelId;
+    steps: number;
+    scale: number;
+    cfgRescale: number;
+    sampler: NaiSampler;
+    noiseSchedule: NaiNoiseSchedule;
+    useCharCaptions: boolean;
+    varietyBoost?: boolean;
+  };
+}
+
+export type ImageHistorySource = 'floor' | 'style-preview';
+
+export interface ImageHistoryEntry {
+  id: string;
+  path: string;
+  createdAt: number;
+  source: ImageHistorySource;
+  starred: boolean;
+  chatId?: string;
+  messageId?: number;
+  swipeId?: string;
+  annotationId?: string;
+  quote?: string;
+  profileId: string;
+  profileName: string;
+  stylePresetId?: string;
+  stylePresetName?: string;
+  backendType: BackendType;
+  modelOrWorkflow: string;
+  seed?: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  finalPromptSnapshot: FinalPromptSnapshot;
+  paramsSnapshot?: GenerationParamsSnapshot;
 }
 
 export interface SentenceAnnotation {

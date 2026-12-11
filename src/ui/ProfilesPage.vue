@@ -174,7 +174,7 @@ const stylePresetOptions = computed<InkSelectOption<string>[]>(() =>
   settings.stylePresets.map((preset) => ({
     value: preset.id,
     label: preset.name,
-    subtitle: preset.positivePrefix ? preset.positivePrefix.slice(0, 48) : '未设前置词',
+    thumbnail: preset.coverImage,
   })),
 );
 
@@ -464,10 +464,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
   <div class="ink-page" data-ink-page="profiles">
     <header class="ink-page-header">
       <div class="ink-page-heading">
-        <h2 class="ink-page-title">模型方案 (Profile)</h2>
-        <p class="ink-page-desc">
-          日常切换的核心单元：绑定生图后端连接、提示词格式、LLM 预设、默认画风与固定画幅。
-        </p>
+        <h2 class="ink-page-title">模型方案</h2>
       </div>
       <div class="ink-page-actions">
         <InkButton
@@ -485,8 +482,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
     <InkEmptyState
       v-if="settings.profiles.length === 0 && !profileDraft"
       icon="layers"
-      title="尚未建立模型方案"
-      description="创建一个 NovelAI V5 或 ComfyUI 工作流方案，即可在楼层卡片中快速切换生成。"
+      title="暂无模型方案"
     >
       <InkButton variant="primary" size="sm" @click="startCreateProfile">
         <SvgIcon name="plus" :size="14" />
@@ -649,14 +645,9 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
 
       <!-- Fixed Size / Aspect Preset -->
       <div class="ink-editor-subblock">
-        <div class="ink-editor-subhead">
-          <h5 class="ink-editor-subtitle">固定画幅设置</h5>
-          <p class="ink-editor-subdesc">
-            画幅由用户固定选择，不交给 LLM 猜测；在每张草稿卡片生图前仍可单张临时切换。
-          </p>
-        </div>
+        <h5 class="ink-editor-subtitle">默认画幅</h5>
 
-        <div class="ink-segmented" role="radiogroup" aria-label="固定画幅">
+        <div class="ink-segmented" role="radiogroup" aria-label="默认画幅">
           <button
             v-for="item in SIZE_PRESET_ITEMS"
             :key="item.value"
@@ -698,22 +689,17 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
 
       <!-- NovelAI V4.5 / V5 Specific Settings -->
       <div v-if="profileDraft.backendType === 'nai'" class="ink-editor-subblock" data-ink-nai-panel>
-        <div class="ink-editor-subhead">
-          <h5 class="ink-editor-subtitle">
-            <span>NovelAI 采样与分栏参数</span>
-            <span v-if="isV5MediumModel" class="ink-badge ink-badge--warning" data-ink-medium-badge>
-              性能版锁定参数
-            </span>
-          </h5>
-          <p class="ink-editor-subdesc">
-            仅支持 NovelAI V4.5 / V5 系列（5 个官方模型，不包含已淘汰的 V3 / V4）。
-          </p>
-        </div>
+        <h5 class="ink-editor-subtitle">
+          <span>NovelAI 参数</span>
+          <span v-if="isV5MediumModel" class="ink-badge ink-badge--warning" data-ink-medium-badge>
+            性能版锁定参数
+          </span>
+        </h5>
 
         <InkSelect
           :model-value="profileDraft.naiModel"
           :options="NAI_MODEL_OPTIONS"
-          label="NovelAI 模型"
+          label="模型"
           data-ink-select="nai-model"
           @update:model-value="(val) => { if (profileDraft) applyNaiModelLocks(profileDraft, val as NaiModelId); }"
         />
@@ -725,10 +711,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         >
           <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
           <div class="ink-callout-body">
-            <span class="ink-callout-title">性能版锁定参数（NAI V5 Full Medium）</span>
-            <span>
-              该蒸馏模型已自动锁定 steps = 14、sampler = k_euler_ancestral、cfgRescale = 0、noiseSchedule = karras；生图时将强制使用官方重度负面词（Heavy UC）并清空单角色负面词。
-            </span>
+            <span>性能版已锁定 14 步、Euler Ancestral、Karras 与官方 Heavy UC。</span>
           </div>
         </div>
 
@@ -789,20 +772,15 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
 
         <InkSwitch
           v-model="profileDraft.naiUseCharCaptions"
-          label="启用多角色分栏 (char_captions)"
-          description="开启后将每个角色独立写入 v4_prompt.char_captions（自动构图；V4.5 上限 6 角色，V5 上限 22 角色）。"
+          label="多角色分栏"
+          description="按角色独立定位构图"
         />
       </div>
 
       <!-- ComfyUI Workflow Editor -->
       <div v-else class="ink-editor-subblock" data-ink-comfy-panel>
         <div class="ink-section-head">
-          <div class="ink-editor-subhead">
-            <h5 class="ink-editor-subtitle">ComfyUI API 工作流 JSON</h5>
-            <p class="ink-editor-subdesc">
-              在 ComfyUI 开启 Dev Mode 后选择「Export (API)」导出 JSON，并将对应节点输入替换为下方占位符。
-            </p>
-          </div>
+          <h5 class="ink-editor-subtitle">ComfyUI API 工作流</h5>
           <InkButton
             variant="secondary"
             size="sm"
@@ -810,7 +788,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             @click="triggerWorkflowImport"
           >
             <SvgIcon name="upload" :size="14" />
-            <span>导入 .json 文件</span>
+            <span>导入 JSON</span>
           </InkButton>
           <input
             ref="workflowFileInput"
@@ -849,10 +827,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         >
           <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
           <div class="ink-callout-body">
-            <span class="ink-callout-title">检测到疑似敏感凭据 / 密钥</span>
-            <span>
-              工作流 JSON 中包含疑似 api_key、Authorization、token、password 或带凭据 URL。请勿把密钥粘贴进工作流，应改在「API 连接」本机密钥栏单独填写。
-            </span>
+            <span>检测到疑似密钥字段，请移除后再保存（密钥应在「API 连接」单独填写）。</span>
           </div>
         </div>
 

@@ -176,7 +176,7 @@ const styleOptions = computed<InkSelectOption<string>[]>(() =>
   props.stylePresets.map((preset) => ({
     value: preset.id,
     label: preset.name,
-    subtitle: preset.positivePrefix || undefined,
+    thumbnail: preset.coverImage,
   })),
 );
 
@@ -706,41 +706,41 @@ function updateCharacterField(
 
       <!-- Prompts -->
       <InkTextarea
-        label="主提示词 (basePrompt)"
+        label="主提示词"
         :rows="3"
         monospace
-        placeholder="场景、构图、光线、镜头与主体标签..."
+        placeholder="场景、构图、光线与主体..."
         :model-value="annotation.draft.basePrompt"
         @update:model-value="updateBasePrompt"
       />
 
       <InkTextarea
         v-if="showNlPrompt"
-        label="自然语言补充段 (nlPrompt)"
+        label="自然语言描述"
         :rows="2"
-        placeholder="用于混合或 ComfyUI 工作流的自然语言补充描述..."
+        placeholder="补充自然语言画面描述..."
         :model-value="annotation.draft.nlPrompt ?? ''"
         @update:model-value="updateNlPrompt"
       />
 
       <InkTextarea
-        label="单张负面词微调 (negativeOverride)"
+        label="负面词覆盖"
         :rows="2"
         monospace
         :disabled="isNaiMedium"
         :hint="
           isNaiMedium
-            ? 'NAI V5 性能版已锁定官方重度 UC，不支持单张覆盖。'
-            : '留空时自动沿用当前画风预设的负面词。'
+            ? '性能版已锁定官方 Heavy UC'
+            : '留空沿用画风负面词'
         "
-        placeholder="留空则使用当前画风预设负面词..."
+        placeholder="留空则沿用画风预设负面词..."
         :model-value="annotation.draft.negativeOverride ?? ''"
         @update:model-value="updateNegativeOverride"
       />
 
       <!-- Character Slots (Static Anchor + Dynamic Override Invariant) -->
       <div v-if="annotation.draft.characters.length > 0" class="ink-card-chars">
-        <span class="ink-field-label">角色动态覆盖（静态核心外貌自动保底）</span>
+        <span class="ink-field-label">角色动态（固定外貌自动保留）</span>
         <div
           v-for="(slot, idx) in annotation.draft.characters"
           :key="`${slot.cardId ?? slot.name}-${idx}`"
@@ -752,17 +752,13 @@ function updateCharacterField(
               <span>@{{ slot.name }}</span>
             </span>
             <span class="ink-card-char-note">
-              {{
-                hasDefaultDynamic(slot)
-                  ? '非空时覆盖角色卡默认动态；留空则回退默认动态'
-                  : '静态外貌保底，以下内容描述本句服装与动作'
-              }}
+              {{ hasDefaultDynamic(slot) ? '留空回退默认常服' : '描述服装与动作' }}
             </span>
           </div>
 
           <InkInput
             size="sm"
-            placeholder="本次动态 / 服装 / 表情 / 姿态（非空时覆盖默认动态）"
+            placeholder="服装、表情、姿态..."
             :model-value="slot.dynamicOverride ?? ''"
             @update:model-value="(val) => updateCharacterField(idx, 'dynamicOverride', val)"
           />

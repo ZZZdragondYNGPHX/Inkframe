@@ -99,10 +99,7 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
   <div class="ink-page" data-ink-page="debug">
     <header class="ink-page-header">
       <div class="ink-page-heading">
-        <h2 class="ink-page-title">排错调试日志中心</h2>
-        <p class="ink-page-desc">
-          内存环形缓冲保留最近 80 条调用记录（刷新即清，不污染存储），所有 API Key 与鉴权头已自动脱敏为 ***。
-        </p>
+        <h2 class="ink-page-title">调试日志</h2>
       </div>
     </header>
 
@@ -140,12 +137,7 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
     <InkEmptyState
       v-if="filteredLogs.length === 0"
       icon="terminal"
-      :title="debugLogs.length === 0 ? '暂无调用记录' : '当前筛选条件下没有日志'"
-      :description="
-        debugLogs.length === 0
-          ? '执行一次划句写词或生图后，这里会完整记录脱敏后的请求入参、思考块与响应详情。'
-          : '切换上方筛选胶囊查看其他阶段的调用日志。'
-      "
+      :title="debugLogs.length === 0 ? '暂无调用日志' : '当前筛选无日志'"
     />
 
     <div v-else class="ink-log-list" data-ink-log-list>

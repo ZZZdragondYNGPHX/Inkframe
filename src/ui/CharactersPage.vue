@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, toRaw } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, toRaw } from 'vue';
 import type { CharacterCard } from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
+import { isServerImagePath } from '../st/files';
+import {
+  imageHistoryEntries,
+  imageHistoryLoaded,
+  imageHistoryLoading,
+  loadImageHistory,
+} from '../state/imageHistory';
 import { chatSettings, settings } from '../state/settings';
 import {
   InkButton,
@@ -12,7 +19,12 @@ import {
   useConfirm,
   useToast,
 } from './components';
-import { createUid, persistChatSettings, persistSettings } from './uiState';
+import {
+  createUid,
+  persistChatSettings,
+  persistSettings,
+  uploadLocalImageFile,
+} from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -31,6 +43,7 @@ interface CharacterDraft {
   chatId?: string;
   metadataRef?: Record<string, unknown>;
   name: string;
+  avatarImage?: string;
   aliasesText: string;
   briefNote: string;
   staticTags: string;
@@ -40,11 +53,41 @@ interface CharacterDraft {
 }
 
 const charDraft = ref<CharacterDraft | null>(null);
+const avatarUploadInput = ref<HTMLInputElement | null>(null);
+const avatarUploading = ref(false);
+const avatarPickerOpen = ref(false);
+const brokenAvatars = reactive<Record<string, boolean>>({});
+let avatarActionToken = 0;
+let activeAvatarUploadToken = 0;
+
+function bumpAvatarActionToken(): number {
+  avatarActionToken += 1;
+  return avatarActionToken;
+}
+
+function hasValidAvatar(path: string | undefined): boolean {
+  return Boolean(path && !brokenAvatars[path]);
+}
+
+function markAvatarBroken(path: string | undefined): void {
+  if (path) brokenAvatars[path] = true;
+}
+
+function setDraftAvatar(path: string | undefined): void {
+  if (!charDraft.value) return;
+  if (path) delete brokenAvatars[path];
+  charDraft.value.avatarImage = path;
+}
+
+function removeDraftAvatar(): void {
+  bumpAvatarActionToken();
+  setDraftAvatar(undefined);
+}
 
 function switchScope(next: CharacterScope): void {
   activeScope.value = next;
   if (charDraft.value && charDraft.value.scope !== next) {
-    charDraft.value = null;
+    closeEditor();
   }
 }
 
@@ -70,7 +113,19 @@ function currentChatScopeId(): string {
   return ctx ? getChatId(ctx) : '';
 }
 
+function closeEditor(): void {
+  bumpAvatarActionToken();
+  activeAvatarUploadToken = 0;
+  avatarUploading.value = false;
+  charDraft.value = null;
+  avatarPickerOpen.value = false;
+}
+
 function startCreateCharacter(): void {
+  bumpAvatarActionToken();
+  activeAvatarUploadToken = 0;
+  avatarUploading.value = false;
+  avatarPickerOpen.value = false;
   charDraft.value = {
     id: createUid('char'),
     isNew: true,
@@ -88,6 +143,10 @@ function startCreateCharacter(): void {
 }
 
 function startEditCharacter(card: CharacterCard): void {
+  bumpAvatarActionToken();
+  activeAvatarUploadToken = 0;
+  avatarUploading.value = false;
+  avatarPickerOpen.value = false;
   charDraft.value = {
     id: card.id,
     isNew: false,
@@ -95,6 +154,7 @@ function startEditCharacter(card: CharacterCard): void {
     chatId: activeScope.value === 'chat' ? currentChatScopeId() : undefined,
     metadataRef: activeScope.value === 'chat' ? tryGetStContext()?.chatMetadata : undefined,
     name: card.name,
+    avatarImage: card.avatarImage,
     aliasesText: card.aliases.join(', '),
     briefNote: card.briefNote ?? '',
     staticTags: card.staticTraits.tags,
@@ -102,6 +162,50 @@ function startEditCharacter(card: CharacterCard): void {
     dynamicTags: card.defaultDynamic?.tags ?? '',
     dynamicNatural: card.defaultDynamic?.natural ?? '',
   };
+}
+
+async function handleAvatarFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !charDraft.value) return;
+
+  const expectedId = charDraft.value.id;
+  const token = bumpAvatarActionToken();
+  activeAvatarUploadToken = token;
+  avatarUploading.value = true;
+  try {
+    const path = await uploadLocalImageFile(file);
+    if (charDraft.value?.id === expectedId && token === avatarActionToken) {
+      setDraftAvatar(path);
+      toast.success('头像已上传');
+    }
+  } catch (error) {
+    if (charDraft.value?.id === expectedId && token === avatarActionToken) {
+      toast.error(`上传失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (activeAvatarUploadToken === token) {
+      avatarUploading.value = false;
+    }
+  }
+}
+
+function toggleAvatarPicker(): void {
+  avatarPickerOpen.value = !avatarPickerOpen.value;
+  if (avatarPickerOpen.value && !imageHistoryLoaded.value && !imageHistoryLoading.value) {
+    void loadImageHistory().catch(() => {});
+  }
+}
+
+function pickAvatarFromHistory(path: string): void {
+  if (!isServerImagePath(path)) {
+    toast.error('图片路径无效');
+    return;
+  }
+  bumpAvatarActionToken();
+  setDraftAvatar(path);
+  avatarPickerOpen.value = false;
 }
 
 async function saveCharacterDraft(): Promise<void> {
@@ -113,14 +217,14 @@ async function saveCharacterDraft(): Promise<void> {
     ((draft.chatId !== undefined && currentChatScopeId() !== draft.chatId) ||
       (draft.metadataRef !== undefined && tryGetStContext()?.chatMetadata !== toRaw(draft.metadataRef)))
   ) {
-    charDraft.value = null;
+    closeEditor();
     toast.warning('当前聊天已切换，原聊天的角色草稿已取消保存，请在新聊天中重新编辑');
     return;
   }
 
   const cleanName = draft.name.trim().replace(/^@+/, '');
   if (!cleanName) {
-    toast.warning('请先填写角色正式名称');
+    toast.warning('请填写角色名称');
     return;
   }
 
@@ -128,10 +232,13 @@ async function saveCharacterDraft(): Promise<void> {
   const dynNatural = draft.dynamicNatural.trim();
   const hasDyn = Boolean(dynTags || dynNatural);
   const briefNote = draft.briefNote.trim();
+  const avatarImage =
+    draft.avatarImage && isServerImagePath(draft.avatarImage) ? draft.avatarImage : undefined;
 
   const next: CharacterCard = {
     id: draft.id,
     name: cleanName,
+    ...(avatarImage ? { avatarImage } : {}),
     aliases: parseAliases(draft.aliasesText),
     ...(briefNote ? { briefNote } : {}),
     staticTraits: {
@@ -167,22 +274,21 @@ async function saveCharacterDraft(): Promise<void> {
       }
       return;
     }
-    toast.success(`已保存全局角色卡「@${next.name}」`);
+    toast.success(`已保存「@${next.name}」`);
   } else {
     const saved = await persistChatSettings(toast);
     if (saved) {
-      toast.success(`已保存本聊天角色覆盖「@${next.name}」`);
+      toast.success(`已保存「@${next.name}」`);
     }
   }
 
-  charDraft.value = null;
+  closeEditor();
 }
 
 async function deleteCharacter(card: CharacterCard): Promise<void> {
-  const scopeLabel = activeScope.value === 'global' ? '全局角色库' : '本聊天角色覆盖';
   const accepted = await confirm({
     title: '删除角色卡',
-    message: `确定从${scopeLabel}中删除「@${card.name}」吗？`,
+    message: `确定删除「@${card.name}」吗？`,
     confirmText: '确认删除',
     danger: true,
   });
@@ -195,30 +301,33 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
     targetList.splice(idx, 1);
   }
   if (charDraft.value?.id === card.id) {
-    charDraft.value = null;
+    closeEditor();
   }
 
   if (activeScope.value === 'global') {
     if (persistSettings(toast)) {
-      toast.success(`已删除全局角色卡「@${card.name}」`);
+      toast.success(`已删除「@${card.name}」`);
     }
   } else {
     const saved = await persistChatSettings(toast);
     if (saved) {
-      toast.success(`已删除本聊天角色覆盖「@${card.name}」`);
+      toast.success(`已删除「@${card.name}」`);
     }
   }
 }
+
+onBeforeUnmount(() => {
+  bumpAvatarActionToken();
+  activeAvatarUploadToken = 0;
+  avatarUploading.value = false;
+});
 </script>
 
 <template>
   <div class="ink-page" data-ink-page="characters">
     <header class="ink-page-header">
       <div class="ink-page-heading">
-        <h2 class="ink-page-title">轻量角色卡</h2>
-        <p class="ink-page-desc">
-          核心静态外貌由前端确定性保底展开，永不被 LLM 删改；可选默认常服仅作回退，剧情出现换装/动态时由 LLM 覆盖、绝不叠穿。
-        </p>
+        <h2 class="ink-page-title">角色卡</h2>
       </div>
       <div class="ink-page-actions">
         <InkButton
@@ -228,14 +337,14 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
           @click="startCreateCharacter"
         >
           <SvgIcon name="plus" :size="14" />
-          <span>新建角色卡</span>
+          <span>新建角色</span>
         </InkButton>
       </div>
     </header>
 
     <!-- Scope Switcher -->
     <div class="ink-section-head">
-      <div class="ink-segmented" role="tablist" aria-label="角色库作用域">
+      <div class="ink-segmented" role="tablist" aria-label="角色作用域">
         <button
           type="button"
           role="tab"
@@ -245,7 +354,7 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
           data-ink-char-scope="global"
           @click="switchScope('global')"
         >
-          <span>全局角色库</span>
+          <span>全局</span>
           <span class="ink-filter-count">({{ settings.globalCharacters.length }})</span>
         </button>
         <button
@@ -257,37 +366,21 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
           data-ink-char-scope="chat"
           @click="switchScope('chat')"
         >
-          <span>本聊天角色覆盖</span>
+          <span>当前聊天</span>
           <span class="ink-filter-count">({{ chatSettings.characters.length }})</span>
         </button>
-      </div>
-    </div>
-
-    <div class="ink-callout ink-callout--info">
-      <SvgIcon name="info" :size="15" class="ink-callout-icon" />
-      <div class="ink-callout-body">
-        <span v-if="activeScope === 'global'">
-          <strong>全局角色库（跨聊天复用）</strong>：存入扩展全局配置，所有聊天自动可用；若本聊天存在同名或同 ID 的角色覆盖卡，将自动优先采用本聊天版本。
-        </span>
-        <span v-else>
-          <strong>本聊天角色覆盖（绑定当前聊天）</strong>：存入当前聊天元数据，同名或同 ID 时优先覆盖全局角色卡，适合为单条剧情设定限定服装或外貌变化。
-        </span>
       </div>
     </div>
 
     <InkEmptyState
       v-if="currentList.length === 0 && !charDraft"
       icon="user"
-      :title="activeScope === 'global' ? '全局角色库还是空的' : '本聊天尚未添加角色覆盖'"
-      :description="
-        activeScope === 'global'
-          ? '为常驻主角登记发色、瞳色等静态外貌，提示词 LLM 只需引用 @角色名，生图前自动确定性保底展开。'
-          : '若当前聊天需要覆盖某个全局角色的造型，或补充本剧情专属人物，可在此新增。'
-      "
+      :title="activeScope === 'global' ? '暂无全局角色' : '当前聊天暂无角色覆盖'"
+      :description="activeScope === 'global' ? '添加常驻角色的外貌特征，生图时用 @角色名 自动展开。' : '为当前聊天覆写角色造型或添加专属角色。'"
     >
       <InkButton variant="primary" size="sm" @click="startCreateCharacter">
         <SvgIcon name="plus" :size="14" />
-        <span>创建角色卡</span>
+        <span>新建角色</span>
       </InkButton>
     </InkEmptyState>
 
@@ -299,6 +392,17 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
         :class="{ 'ink-list-row--editing': charDraft?.id === card.id }"
         :data-ink-char-id="card.id"
       >
+        <div class="ink-char-avatar" data-ink-char-avatar>
+          <img
+            v-if="hasValidAvatar(card.avatarImage)"
+            :src="card.avatarImage"
+            :alt="card.name"
+            loading="lazy"
+            @error="markAvatarBroken(card.avatarImage)"
+          />
+          <SvgIcon v-else name="user" :size="18" />
+        </div>
+
         <div class="ink-list-main">
           <div class="ink-list-title-line">
             <span class="ink-list-title">@{{ card.name }}</span>
@@ -310,16 +414,16 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
               {{ alias }}
             </span>
             <span
-              class="ink-badge"
-              :class="hasDefaultDynamic(card) ? 'ink-badge--accent' : 'ink-badge--info'"
+              v-if="hasDefaultDynamic(card)"
+              class="ink-badge ink-badge--accent"
             >
-              {{ hasDefaultDynamic(card) ? '含默认常服/动态' : '纯静态保底' }}
+              含默认常服
             </span>
           </div>
           <div class="ink-list-meta">
             <span v-if="card.briefNote">{{ card.briefNote }}</span>
             <span class="ink-list-mono">
-              {{ card.staticTraits.tags || card.staticTraits.natural || '（未填静态外貌）' }}
+              {{ card.staticTraits.tags || card.staticTraits.natural || '未填外貌词' }}
             </span>
           </div>
         </div>
@@ -352,70 +456,144 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
       <div class="ink-editor-head">
         <h4 class="ink-editor-title">
           {{ charDraft.isNew ? '新建' : '编辑'
-          }}{{ charDraft.scope === 'global' ? '全局角色卡' : '本聊天角色覆盖' }}
+          }}{{ charDraft.scope === 'global' ? '角色' : '当前聊天角色' }}
         </h4>
         <InkButton
           variant="ghost"
           size="sm"
           icon-only
           aria-label="取消编辑"
-          @click="charDraft = null"
+          @click="closeEditor"
         >
           <SvgIcon name="close" :size="15" />
         </InkButton>
       </div>
 
+      <!-- Avatar Picker -->
+      <div class="ink-media-field" data-ink-char-avatar-editor>
+        <span class="ink-field-label">头像</span>
+        <div class="ink-media-editor-row">
+          <div class="ink-media-thumb ink-media-thumb--avatar">
+            <img
+              v-if="hasValidAvatar(charDraft.avatarImage)"
+              :src="charDraft.avatarImage"
+              :alt="charDraft.name || '角色头像'"
+              @error="markAvatarBroken(charDraft.avatarImage)"
+            />
+            <div v-else class="ink-media-thumb-empty">
+              <SvgIcon name="user" :size="20" />
+            </div>
+          </div>
+
+          <div class="ink-media-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="avatarUploading"
+              data-ink-action="upload-char-avatar"
+              @click="avatarUploadInput?.click()"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>上传头像</span>
+            </InkButton>
+            <input
+              ref="avatarUploadInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              class="ink-sr-file-input"
+              data-ink-input="char-avatar-file"
+              @change="handleAvatarFileChange"
+            />
+
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="pick-char-avatar"
+              @click="toggleAvatarPicker"
+            >
+              <SvgIcon name="image" :size="13" />
+              <span>从画廊选择</span>
+            </InkButton>
+
+            <InkButton
+              v-if="charDraft.avatarImage"
+              variant="ghost"
+              size="sm"
+              data-ink-action="remove-char-avatar"
+              @click="removeDraftAvatar"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>移除头像</span>
+            </InkButton>
+          </div>
+        </div>
+
+        <div
+          v-if="avatarPickerOpen"
+          class="ink-history-picker"
+          data-ink-gallery-picker="char-avatar"
+        >
+          <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
+          <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
+            画廊暂无可用图片
+          </div>
+          <div v-else class="ink-history-picker-grid">
+            <button
+              v-for="entry in imageHistoryEntries"
+              :key="entry.id"
+              type="button"
+              class="ink-history-picker-item"
+              :class="{
+                'ink-history-picker-item--selected': charDraft.avatarImage === entry.path,
+              }"
+              :data-ink-picker-entry-id="entry.id"
+              @click="pickAvatarFromHistory(entry.path)"
+            >
+              <img :src="entry.path" :alt="entry.stylePresetName || '历史图'" loading="lazy" />
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkInput
           v-model="charDraft.name"
-          label="角色正式名（用于 @角色名 引用）"
+          label="角色名"
           placeholder="例如：白露"
-          hint="自动去除多余 @ 前缀，生图草稿中以 @角色名 标识"
           data-ink-input="char-name"
         />
         <InkInput
           v-model="charDraft.aliasesText"
-          label="别名 / 昵称（逗号分隔）"
-          placeholder="例如：小白, 露露, Bailu"
-          hint="帮助提示词 LLM 识别正文里的不同称呼"
+          label="别名（逗号分隔）"
+          placeholder="例如：小白, 露露"
           data-ink-input="char-aliases"
         />
       </div>
 
       <InkInput
         v-model="charDraft.briefNote"
-        label="一句话身份说明（仅给提示词 LLM 看）"
-        placeholder="例如：主角的青梅竹马，书店店主"
-        hint="仅用于提示词 LLM 理解人物关系，绝不会直接发给生图模型"
+        label="身份备注（可选）"
+        placeholder="例如：书店店主，仅给写词 LLM 参考"
         data-ink-input="char-brief"
       />
 
       <!-- Static Traits -->
       <div class="ink-editor-subblock">
-        <div class="ink-editor-subhead">
-          <h5 class="ink-editor-subtitle">
-            <span>核心静态外貌 · 绝对保底</span>
-            <span class="ink-badge ink-badge--accent">永不被 LLM 删改</span>
-          </h5>
-          <p class="ink-editor-subdesc">
-            填写发色、发型、瞳色、体型、标志饰品等固有特征；生图前按当前模型方案格式确定性展开注入。
-          </p>
-        </div>
-
+        <h5 class="ink-editor-subtitle">固定外貌</h5>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkTextarea
             v-model="charDraft.staticTags"
-            label="Tag 标签格式（NAI / Anima）"
+            label="标签（NAI / Anima）"
             :rows="3"
             monospace
-            placeholder="1girl, silver long hair, amber eyes, mole under eye"
+            placeholder="1girl, silver long hair, amber eyes"
             data-ink-input="char-static-tags"
           />
           <InkTextarea
             v-model="charDraft.staticNatural"
-            label="自然语言格式（Moss；留空自动回退 Tag）"
+            label="自然语言（留空回退标签）"
             :rows="3"
-            placeholder="A young woman with long silver hair and warm amber eyes..."
+            placeholder="A young woman with long silver hair and amber eyes"
             data-ink-input="char-static-natural"
           />
         </div>
@@ -423,20 +601,11 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
 
       <!-- Optional Default Dynamic -->
       <div class="ink-editor-subblock">
-        <div class="ink-editor-subhead">
-          <h5 class="ink-editor-subtitle">
-            <span>可选默认动态 / 常服</span>
-            <span class="ink-badge ink-badge--info">LLM 给出动态时完全覆盖、绝不叠穿</span>
-          </h5>
-          <p class="ink-editor-subdesc">
-            可完全留空。仅当 LLM 未提供本次剧情动态（dynamicOverride）时回退拼接；一旦 LLM 给出新服装或状态，生图拼装器将完全丢弃此处默认常服。
-          </p>
-        </div>
-
+        <h5 class="ink-editor-subtitle">默认常服（可选，剧情有换装时自动覆盖）</h5>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkTextarea
             v-model="charDraft.dynamicTags"
-            label="默认动态 · Tag（可选）"
+            label="标签"
             :rows="2"
             monospace
             placeholder="white knit sweater, pleated skirt"
@@ -444,23 +613,23 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
           />
           <InkTextarea
             v-model="charDraft.dynamicNatural"
-            label="默认动态 · 自然语言（可选）"
+            label="自然语言"
             :rows="2"
-            placeholder="wearing a cozy white knit sweater and dark pleated skirt"
+            placeholder="wearing a white knit sweater and pleated skirt"
             data-ink-input="char-dynamic-natural"
           />
         </div>
       </div>
 
       <div class="ink-editor-foot">
-        <InkButton variant="ghost" size="sm" @click="charDraft = null">取消</InkButton>
+        <InkButton variant="ghost" size="sm" @click="closeEditor">取消</InkButton>
         <InkButton
           variant="primary"
           size="sm"
           data-ink-action="save-character"
           @click="saveCharacterDraft"
         >
-          保存角色卡
+          保存
         </InkButton>
       </div>
     </div>

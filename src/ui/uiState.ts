@@ -6,6 +6,7 @@ import {
   settings,
   validateSettings,
 } from '../state/settings';
+import { uploadImage } from '../st/files';
 import appCss from './styles/app.css?inline';
 
 export { appCss };
@@ -15,6 +16,7 @@ export type SettingsTabId =
   | 'profiles'
   | 'presets'
   | 'characters'
+  | 'gallery'
   | 'debug'
   | 'settings';
 
@@ -29,6 +31,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: 'profiles', label: '模型方案', icon: 'layers' },
   { id: 'presets', label: '预设库', icon: 'palette' },
   { id: 'characters', label: '角色卡', icon: 'user' },
+  { id: 'gallery', label: '历史画廊', icon: 'image' },
   { id: 'debug', label: '调试日志', icon: 'terminal' },
   { id: 'settings', label: '通用设置', icon: 'settings' },
 ] as const;
@@ -160,4 +163,29 @@ export function downloadJsonFile(filename: string, content: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveImageExtension(file: File): 'png' | 'jpg' | 'webp' | null {
+  const mime = file.type.toLowerCase();
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
+  if (mime === 'image/webp') return 'webp';
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.png')) return 'png';
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'jpg';
+  if (name.endsWith('.webp')) return 'webp';
+  return null;
+}
+
+export async function uploadLocalImageFile(file: File): Promise<string> {
+  const extension = resolveImageExtension(file);
+  if (!extension) {
+    throw new Error('仅支持 PNG、JPG、WebP 图片');
+  }
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length === 0) {
+    throw new Error('图片文件为空');
+  }
+  return uploadImage({ bytes, extension });
 }

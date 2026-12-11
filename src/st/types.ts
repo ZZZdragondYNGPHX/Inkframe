@@ -31,7 +31,14 @@ export interface STStreamingProcessor {
   abortController?: { signal?: { aborted?: boolean } };
 }
 
+export interface STAccountStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
 export interface STContext {
+  accountStorage?: STAccountStorage;
   chat?: STMessage[];
   chatId?: string;
   characterId?: number | string;

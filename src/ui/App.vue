@@ -20,6 +20,7 @@ import type { InkTabItem } from './components';
 import CharactersPage from './CharactersPage.vue';
 import ConnectionsPage from './ConnectionsPage.vue';
 import DebugLogPage from './DebugLogPage.vue';
+import GalleryPage from './GalleryPage.vue';
 import PresetsPage from './PresetsPage.vue';
 import ProfilesPage from './ProfilesPage.vue';
 import SettingsPage from './SettingsPage.vue';
@@ -125,7 +126,6 @@ function handleAnnotationClearRangeAnchor(): void {
             </span>
             <div class="ink-settings-brand-text">
               <h2 class="ink-settings-brand-title">Inkframe</h2>
-              <p class="ink-settings-brand-sub">精装阅读流插画工作台 · 配置与排错中心</p>
             </div>
           </div>
         </template>
@@ -160,6 +160,7 @@ function handleAnnotationClearRangeAnchor(): void {
             <ProfilesPage v-else-if="uiState.activeTab === 'profiles'" />
             <PresetsPage v-else-if="uiState.activeTab === 'presets'" />
             <CharactersPage v-else-if="uiState.activeTab === 'characters'" />
+            <GalleryPage v-else-if="uiState.activeTab === 'gallery'" />
             <DebugLogPage v-else-if="uiState.activeTab === 'debug'" />
             <SettingsPage v-else />
           </main>

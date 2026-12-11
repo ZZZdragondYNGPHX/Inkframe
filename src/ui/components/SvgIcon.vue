@@ -28,15 +28,18 @@ export type IconName =
   | 'upload'
   | 'layers'
   | 'info'
-  | 'x-circle';
+  | 'x-circle'
+  | 'star'
+  | 'star-filled'
+  | 'external-link';
 
 type SvgNode =
-  | { tag: 'path'; d: string }
-  | { tag: 'circle'; cx: number; cy: number; r: number }
-  | { tag: 'rect'; x: number; y: number; width: number; height: number; rx?: number; ry?: number }
+  | { tag: 'path'; d: string; fill?: string }
+  | { tag: 'circle'; cx: number; cy: number; r: number; fill?: string }
+  | { tag: 'rect'; x: number; y: number; width: number; height: number; rx?: number; ry?: number; fill?: string }
   | { tag: 'line'; x1: number; y1: number; x2: number; y2: number }
   | { tag: 'polyline'; points: string }
-  | { tag: 'polygon'; points: string };
+  | { tag: 'polygon'; points: string; fill?: string };
 
 const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
   highlighter: [
@@ -179,6 +182,26 @@ const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
     { tag: 'line', x1: 15, y1: 9, x2: 9, y2: 15 },
     { tag: 'line', x1: 9, y1: 9, x2: 15, y2: 15 },
   ],
+  star: [
+    {
+      tag: 'polygon',
+      points:
+        '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2',
+    },
+  ],
+  'star-filled': [
+    {
+      tag: 'polygon',
+      points:
+        '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2',
+      fill: 'currentColor',
+    },
+  ],
+  'external-link': [
+    { tag: 'path', d: 'M15 3h6v6' },
+    { tag: 'path', d: 'M10 14 21 3' },
+    { tag: 'path', d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' },
+  ],
 };
 </script>
 
@@ -220,12 +243,13 @@ const pixelSize = computed(() =>
     :aria-hidden="ariaLabel ? undefined : 'true'"
   >
     <template v-for="(node, idx) in nodes" :key="idx">
-      <path v-if="node.tag === 'path'" :d="node.d" />
+      <path v-if="node.tag === 'path'" :d="node.d" :fill="node.fill" />
       <circle
         v-else-if="node.tag === 'circle'"
         :cx="node.cx"
         :cy="node.cy"
         :r="node.r"
+        :fill="node.fill"
       />
       <rect
         v-else-if="node.tag === 'rect'"
@@ -235,6 +259,7 @@ const pixelSize = computed(() =>
         :height="node.height"
         :rx="node.rx"
         :ry="node.ry"
+        :fill="node.fill"
       />
       <line
         v-else-if="node.tag === 'line'"
@@ -244,7 +269,7 @@ const pixelSize = computed(() =>
         :y2="node.y2"
       />
       <polyline v-else-if="node.tag === 'polyline'" :points="node.points" />
-      <polygon v-else-if="node.tag === 'polygon'" :points="node.points" />
+      <polygon v-else-if="node.tag === 'polygon'" :points="node.points" :fill="node.fill" />
     </template>
   </svg>
 </template>

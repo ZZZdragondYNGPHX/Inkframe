@@ -5,13 +5,14 @@ export interface InkSelectOption<T extends string | number = string> {
   value: T;
   label: string;
   subtitle?: string;
+  thumbnail?: string;
   group?: string;
   disabled?: boolean;
 }
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { guardKeyboardEvent, isImeComposing } from '../shadow';
 import SvgIcon from './SvgIcon.vue';
 
@@ -51,6 +52,15 @@ const menuRef = ref<HTMLElement | null>(null);
 
 const isOpen = ref(false);
 const activeIndex = ref(-1);
+const failedThumbs = reactive<Record<string, boolean>>({});
+
+function showThumbnail(src: string | undefined): boolean {
+  return Boolean(src && !failedThumbs[src]);
+}
+
+function markThumbFailed(src: string | undefined): void {
+  if (src) failedThumbs[src] = true;
+}
 
 interface FlatRenderGroup {
   group: string | null;
@@ -337,6 +347,13 @@ onBeforeUnmount(() => {
         "
         @click="toggleMenu"
       >
+        <img
+          v-if="showThumbnail(selectedOption?.thumbnail)"
+          class="ink-select-thumb"
+          :src="selectedOption?.thumbnail"
+          alt=""
+          @error="markThumbFailed(selectedOption?.thumbnail)"
+        />
         <span
           class="ink-select-value"
           :class="{ 'ink-select-placeholder': !selectedOption }"
@@ -384,6 +401,14 @@ onBeforeUnmount(() => {
                 @mouseenter="!entry.option.disabled && (activeIndex = entry.flatIndex)"
                 @click="selectOption(entry.option)"
               >
+                <img
+                  v-if="showThumbnail(entry.option.thumbnail)"
+                  class="ink-select-thumb"
+                  :src="entry.option.thumbnail"
+                  alt=""
+                  loading="lazy"
+                  @error="markThumbFailed(entry.option.thumbnail)"
+                />
                 <span class="ink-select-option-main">
                   <span class="ink-select-option-label">{{ entry.option.label }}</span>
                   <span v-if="entry.option.subtitle" class="ink-select-option-subtitle">

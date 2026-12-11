@@ -485,6 +485,23 @@
   white-space: nowrap;
 }
 
+.ink-select-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  object-position: center 20%;
+  flex-shrink: 0;
+  border: 1px solid var(--ink-border);
+  background: var(--ink-bg-base);
+}
+
+.ink-select-trigger--sm .ink-select-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+}
+
 .ink-select-placeholder {
   color: var(--ink-text-muted);
 }
