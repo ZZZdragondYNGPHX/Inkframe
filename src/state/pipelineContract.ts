@@ -1,9 +1,10 @@
-import type { PromptDraft, SentenceAnnotation } from '../core/types';
+import type { BackendType, ModelProfile, PromptDraft, SentenceAnnotation } from '../core/types';
 
 export const SECRET_KEY_PREFIX = {
   llm: 'llm:',
   nai: 'nai:',
   comfyui: 'comfy:',
+  openai: 'openai:',
 } as const;
 
 export function llmSecretKey(connectionId: string): string {
@@ -11,11 +12,27 @@ export function llmSecretKey(connectionId: string): string {
 }
 
 export function naiSecretKey(connectionId: string): string {
-  return `${SECRET_KEY_PREFIX.nai}${connectionId}`;
+  return imageSecretKey('nai', connectionId);
 }
 
 export function comfySecretKey(connectionId: string): string {
-  return `${SECRET_KEY_PREFIX.comfyui}${connectionId}`;
+  return imageSecretKey('comfyui', connectionId);
+}
+
+export function openaiSecretKey(connectionId: string): string {
+  return imageSecretKey('openai', connectionId);
+}
+
+export function imageSecretKey(type: BackendType, connectionId: string): string {
+  return `${SECRET_KEY_PREFIX[type]}${connectionId}`;
+}
+
+export function imageModelOrWorkflow(profile: ModelProfile): string {
+  switch (profile.backendType) {
+    case 'nai': return profile.naiParams?.model ?? '';
+    case 'comfyui': return profile.comfyParams?.workflowJson ?? '';
+    case 'openai': return profile.openaiParams?.model ?? '';
+  }
 }
 
 export interface RetrySaveOptions {

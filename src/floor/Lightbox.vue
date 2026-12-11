@@ -243,6 +243,19 @@ const createdAtText = computed(() => {
 });
 
 const naiParams = computed(() => currentItem.value?.paramsSnapshot?.naiParams ?? null);
+const openaiParams = computed(() => currentItem.value?.paramsSnapshot?.openaiParams ?? null);
+
+function formatBackendLabel(backend: BackendType): string {
+  if (backend === 'nai') return 'NovelAI';
+  if (backend === 'openai') return 'OpenAI 兼容';
+  return 'ComfyUI';
+}
+
+function formatOpenAiSizeParam(sizeParam: 'size' | 'aspect_ratio' | 'none'): string {
+  if (sizeParam === 'size') return '像素尺寸 (size)';
+  if (sizeParam === 'aspect_ratio') return '纵横比 (aspect_ratio)';
+  return '不发送 (none)';
+}
 
 const currentChatId = computed<string>(() => {
   if (activeChatIdRef.value) return activeChatIdRef.value;
@@ -762,7 +775,7 @@ onBeforeUnmount(() => {
             <div class="ink-lightbox-meta-cell">
               <span class="ink-lightbox-meta-label">后端</span>
               <span class="ink-lightbox-meta-value">
-                {{ currentItem.backendType === 'nai' ? 'NovelAI' : 'ComfyUI' }}
+                {{ formatBackendLabel(currentItem.backendType) }}
               </span>
             </div>
             <div class="ink-lightbox-meta-cell">
@@ -845,6 +858,33 @@ onBeforeUnmount(() => {
               <span class="ink-param-chip">
                 <span class="ink-param-chip-k">Variety+</span>
                 <span class="ink-param-chip-v">{{ naiParams.varietyBoost ? '开启' : '关闭' }}</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- OpenAI Image Params Chips -->
+          <div
+            v-if="openaiParams"
+            class="ink-lightbox-params-section"
+            data-ink-openai-params-snapshot
+          >
+            <span class="ink-card-preview-label">OpenAI 兼容参数</span>
+            <div class="ink-lightbox-param-chips">
+              <span class="ink-param-chip">
+                <span class="ink-param-chip-k">接口协议</span>
+                <span class="ink-param-chip-v">
+                  {{ openaiParams.apiMode === 'chat' ? 'Chat 生图' : 'Images API' }}
+                </span>
+              </span>
+              <span class="ink-param-chip">
+                <span class="ink-param-chip-k">画幅方式</span>
+                <span class="ink-param-chip-v">
+                  {{ formatOpenAiSizeParam(openaiParams.sizeParam) }}
+                </span>
+              </span>
+              <span v-if="openaiParams.quality" class="ink-param-chip">
+                <span class="ink-param-chip-k">画质</span>
+                <span class="ink-param-chip-v">{{ openaiParams.quality }}</span>
               </span>
             </div>
           </div>

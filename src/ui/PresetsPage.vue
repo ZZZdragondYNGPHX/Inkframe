@@ -51,6 +51,7 @@ const TARGET_HINT_OPTIONS: InkSelectOption<LlmPresetTargetHint>[] = [
   { value: 'nai', label: 'NovelAI (V4.5 / V5)' },
   { value: 'anima', label: 'ComfyUI Anima（混合）' },
   { value: 'moss', label: 'ComfyUI Moss（自然语言）' },
+  { value: 'openai', label: 'OpenAI 兼容（Nano Banana / Grok）' },
   { value: 'custom', label: '自定义 / 通用' },
 ];
 
@@ -227,7 +228,11 @@ function parseImportedLlmPresets(raw: string): LlmPromptPreset[] {
     }
     const rawHint = obj.targetHint;
     const targetHint: LlmPresetTargetHint =
-      rawHint === 'nai' || rawHint === 'anima' || rawHint === 'moss' || rawHint === 'custom'
+      rawHint === 'nai' ||
+      rawHint === 'anima' ||
+      rawHint === 'moss' ||
+      rawHint === 'openai' ||
+      rawHint === 'custom'
         ? rawHint
         : 'custom';
     let id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : createUid('llm-preset');

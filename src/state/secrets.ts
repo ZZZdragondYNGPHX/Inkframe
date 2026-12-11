@@ -1,5 +1,5 @@
 const STORAGE_KEY = 'inkframe_secrets_v1';
-const sensitiveKeyPattern = '(?:x[_-]?api[_-]?key|api[_-]?key|x[_-]?auth[_-]?token|authorization|proxy[_-]?password|password|secrets?|token|access[_-]?token|refresh[_-]?token|auth[_-]?value|cookie|set[_-]?cookie)';
+const sensitiveKeyPattern = '(?:(?:[a-z0-9]+[_-])*(?:(?:api|subscription|private|secret|access|auth)[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?value|proxy[_-]?password|password|secrets?)|authorization|token|cookie|set[_-]?cookie)';
 const sensitiveKey = new RegExp(`^${sensitiveKeyPattern}$`, 'i');
 const sensitiveText = new RegExp(`(?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}["']?\\s*:`, 'i');
 const jsonCredential = new RegExp(`(["'])(${sensitiveKeyPattern})\\1(\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^,\\s}\\]]+)`, 'gi');
@@ -62,4 +62,13 @@ export function sanitizeSecrets<T>(value: T): T {
     return result;
   };
   return walk(value) as T;
+}
+
+export function assertNoSecrets(value: unknown): void {
+  if (typeof value === 'string' && containsSecretText(value)) throw new Error('配置含密钥字段或敏感请求头；请在本机密钥栏单独填写');
+  if (!value || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(value)) {
+    if (isSecretField(key)) throw new Error('导入配置含密钥字段；请在本机密钥栏单独填写');
+    assertNoSecrets(child);
+  }
 }

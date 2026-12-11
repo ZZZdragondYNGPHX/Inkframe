@@ -59,7 +59,7 @@ export interface GenerateImageResult {
   bytes: Uint8Array;
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
   extension: 'png' | 'jpg' | 'webp';
-  seed: number;
+  seed?: number;
   width: number;
   height: number;
   responseFormat: string;

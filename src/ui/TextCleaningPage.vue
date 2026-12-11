@@ -1,0 +1,848 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import type {
+  TextCleanAction,
+  TextCleanPreset,
+  TextCleanRule,
+} from '../core/types';
+import {
+  BUILTIN_TEXT_CLEAN_PRESETS,
+  applyTextCleanPreset,
+  cleanMessageText,
+  isSafeCleanRegex,
+  isValidCleanTagName,
+} from '../core/textCleaner';
+import { tryGetStContext } from '../st/context';
+import { containsSecretText } from '../state/secrets';
+import { settings } from '../state/settings';
+import {
+  detectChronoWeavePeer,
+  pullTagCleanRulesFromChronoWeave,
+  pushTagCleanRulesToChronoWeave,
+} from '../state/tagCleanSync';
+import {
+  InkButton,
+  InkEmptyState,
+  InkInput,
+  InkSelect,
+  InkSwitch,
+  InkTextarea,
+  SvgIcon,
+  useToast,
+  type InkSelectOption,
+} from './components';
+import { createUid, persistSettings } from './uiState';
+
+const toast = useToast();
+
+const DEFAULT_SANDBOX_SAMPLE = [
+  '<think>先构思雨夜书店的镜头构图、暖黄灯光与角色站位。</think>',
+  '<content>雨点敲打着书店橱窗，她推开木门，风铃轻响了一声。</content>',
+  '<UpdateVariable>mood = calm; location = bookstore</UpdateVariable>',
+  '<ooc>（本段保持温暖治愈基调，不改动人物设定）</ooc>',
+].join('\n');
+
+const ACTION_OPTIONS: InkSelectOption<TextCleanAction>[] = [
+  { value: 'drop_block', label: '整块排除', subtitle: '连同标签与内部文本一并剥离' },
+  { value: 'unwrap_keep', label: '去壳保留', subtitle: '仅剥离外层标签，保留内部正文' },
+];
+
+// ============================================================================
+// 1. Global Cleaning Toggles
+// ============================================================================
+
+function handleEnabledChange(next: boolean): void {
+  const prev = settings.textCleaning.enabled;
+  settings.textCleaning.enabled = next;
+  if (!persistSettings(toast)) {
+    settings.textCleaning.enabled = prev;
+  }
+}
+
+function handleStripInvisibleChange(next: boolean): void {
+  const prev = settings.textCleaning.stripInvisibleChars;
+  settings.textCleaning.stripInvisibleChars = next;
+  if (!persistSettings(toast)) {
+    settings.textCleaning.stripInvisibleChars = prev;
+  }
+}
+
+// ============================================================================
+// 2. ChronoWeave One-Click Sync
+// ============================================================================
+
+const peerState = ref(detectChronoWeavePeer());
+const pushingSync = ref(false);
+
+const peerBadgeText = computed(() => {
+  if (peerState.value.mode === 'bridge') return '已连接 ChronoWeave（实时）';
+  if (peerState.value.mode === 'settings') return '已检测到 ChronoWeave 配置';
+  return '未检测到 ChronoWeave';
+});
+
+const peerBadgeClass = computed(() => {
+  if (peerState.value.mode === 'bridge') return 'ink-badge--success';
+  if (peerState.value.mode === 'settings') return 'ink-badge--info';
+  return 'ink-badge--muted';
+});
+
+function refreshPeerStatus(): void {
+  peerState.value = detectChronoWeavePeer();
+}
+
+function handlePullFromChronoWeave(): void {
+  try {
+    const result = pullTagCleanRulesFromChronoWeave();
+    refreshPeerStatus();
+    toast.success(`已从 ChronoWeave 拉取 ${result.count} 条清洗规则`);
+  } catch (error) {
+    refreshPeerStatus();
+    toast.error(error instanceof Error ? error.message : '从 ChronoWeave 拉取失败');
+  }
+}
+
+async function handlePushToChronoWeave(): Promise<void> {
+  if (pushingSync.value) return;
+  pushingSync.value = true;
+  try {
+    const result = await pushTagCleanRulesToChronoWeave();
+    refreshPeerStatus();
+    toast.success(`已推送 ${result.count} 条清洗规则到 ChronoWeave`);
+  } catch (error) {
+    refreshPeerStatus();
+    toast.error(error instanceof Error ? error.message : '推送到 ChronoWeave 失败');
+  } finally {
+    pushingSync.value = false;
+  }
+}
+
+// ============================================================================
+// 3. Quick Presets (Built-in 4 + Custom Presets)
+// ============================================================================
+
+const newPresetName = ref('');
+
+const allPresets = computed<TextCleanPreset[]>(() => [
+  ...BUILTIN_TEXT_CLEAN_PRESETS,
+  ...settings.textCleaning.presets,
+]);
+
+function handleApplyPreset(preset: TextCleanPreset): void {
+  const prevRules = settings.textCleaning.rules.map((r) => ({ ...r }));
+  const prevStrip = settings.textCleaning.stripInvisibleChars;
+
+  const applied = applyTextCleanPreset(preset);
+  settings.textCleaning.rules = applied.rules;
+  settings.textCleaning.stripInvisibleChars = applied.stripInvisibleChars;
+
+  if (!persistSettings(toast)) {
+    settings.textCleaning.rules = prevRules;
+    settings.textCleaning.stripInvisibleChars = prevStrip;
+    return;
+  }
+  toast.success(`已应用预设「${preset.name}」（${applied.rules.length} 条规则）`);
+}
+
+function handleSaveAsPreset(): void {
+  const name = newPresetName.value.trim();
+  if (!name) {
+    toast.warning('请先输入自定义预设名称');
+    return;
+  }
+  if (containsSecretText(name)) {
+    toast.error('预设名称包含疑似密钥文本，请修改后再保存');
+    return;
+  }
+
+  const normalizedRules = [...settings.textCleaning.rules]
+    .sort((a, b) => a.order - b.order)
+    .map((rule, idx) => ({ ...rule, order: (idx + 1) * 10 }));
+
+  const nextPreset: TextCleanPreset = {
+    id: createUid('clean-preset'),
+    name,
+    builtin: false,
+    stripInvisibleChars: settings.textCleaning.stripInvisibleChars,
+    rules: normalizedRules,
+  };
+
+  settings.textCleaning.presets.push(nextPreset);
+  if (!persistSettings(toast)) {
+    const idx = settings.textCleaning.presets.findIndex((p) => p.id === nextPreset.id);
+    if (idx >= 0) settings.textCleaning.presets.splice(idx, 1);
+    return;
+  }
+
+  newPresetName.value = '';
+  toast.success(`已保存自定义预设「${nextPreset.name}」`);
+}
+
+function handleDeletePreset(preset: TextCleanPreset): void {
+  if (preset.builtin) return;
+  const idx = settings.textCleaning.presets.findIndex((p) => p.id === preset.id);
+  if (idx < 0) return;
+
+  const [removed] = settings.textCleaning.presets.splice(idx, 1);
+  if (!persistSettings(toast)) {
+    if (removed) settings.textCleaning.presets.splice(idx, 0, removed);
+    return;
+  }
+  toast.success(`已删除预设「${preset.name}」`);
+}
+
+// ============================================================================
+// 4. Rules List (Toggle / Reorder / Delete)
+// ============================================================================
+
+const sortedRules = computed<TextCleanRule[]>(() =>
+  [...settings.textCleaning.rules].sort((a, b) => a.order - b.order),
+);
+
+function commitRules(nextRules: TextCleanRule[]): boolean {
+  const prev = settings.textCleaning.rules.map((r) => ({ ...r }));
+  settings.textCleaning.rules = nextRules.map((rule, idx) => ({
+    ...rule,
+    order: (idx + 1) * 10,
+  }));
+  if (!persistSettings(toast)) {
+    settings.textCleaning.rules = prev;
+    return false;
+  }
+  return true;
+}
+
+function handleToggleRule(ruleId: string, enabled: boolean): void {
+  const next = sortedRules.value.map((rule) =>
+    rule.id === ruleId ? { ...rule, enabled } : { ...rule },
+  );
+  commitRules(next);
+}
+
+function handleMoveRule(index: number, delta: -1 | 1): void {
+  const list = sortedRules.value.map((r) => ({ ...r }));
+  const targetIndex = index + delta;
+  if (index < 0 || targetIndex < 0 || targetIndex >= list.length) return;
+  const current = list[index]!;
+  list[index] = list[targetIndex]!;
+  list[targetIndex] = current;
+  commitRules(list);
+}
+
+function handleDeleteRule(rule: TextCleanRule): void {
+  if (rule.builtin) return;
+  const next = sortedRules.value.filter((r) => r.id !== rule.id).map((r) => ({ ...r }));
+  if (commitRules(next)) {
+    toast.success(`已删除规则「${rule.name}」`);
+  }
+}
+
+function ruleMatchSummary(rule: TextCleanRule): string {
+  if (rule.mode === 'tag_name') {
+    const tag = rule.tagName ?? '';
+    return `<${tag}>…</${tag}>`;
+  }
+  const base = `/${rule.pattern ?? ''}/${rule.flags ?? 'gis'}`;
+  return rule.replaceWith !== undefined ? `${base} → ${JSON.stringify(rule.replaceWith)}` : base;
+}
+
+// ============================================================================
+// 5. Add Custom Rule
+// ============================================================================
+
+const newRuleMode = ref<'tag_name' | 'custom_regex'>('tag_name');
+const newRuleName = ref('');
+const newRuleAction = ref<TextCleanAction>('drop_block');
+const newRuleTagName = ref('');
+const newRulePattern = ref('');
+const newRuleFlags = ref('gis');
+const newRuleReplaceWith = ref('');
+const ruleFormError = ref('');
+
+function sanitizeTagName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^<\s*\/?\s*/, '')
+    .replace(/\s*\/?\s*>$/, '')
+    .replace(/^\/+/, '')
+    .trim();
+}
+
+function handleAddRule(): void {
+  ruleFormError.value = '';
+  const nameInput = newRuleName.value.trim();
+
+  if (newRuleMode.value === 'tag_name') {
+    const cleanTag = sanitizeTagName(newRuleTagName.value);
+    if (!cleanTag) {
+      ruleFormError.value = '请输入标签名（例如 ooc、statusbar）';
+      return;
+    }
+    if (!isValidCleanTagName(cleanTag)) {
+      ruleFormError.value = '标签名不得包含空白或尖括号、斜杠、引号、等号';
+      return;
+    }
+    if (containsSecretText(nameInput) || containsSecretText(cleanTag)) {
+      ruleFormError.value = '规则内容包含疑似密钥文本，请修改后再添加';
+      return;
+    }
+
+    const rule: TextCleanRule = {
+      id: createUid('clean-rule'),
+      name: nameInput || `${newRuleAction.value === 'unwrap_keep' ? '保留' : '移除'} <${cleanTag}>`,
+      enabled: true,
+      builtin: false,
+      mode: 'tag_name',
+      tagName: cleanTag,
+      action: newRuleAction.value,
+      order: (sortedRules.value.length + 1) * 10,
+    };
+
+    if (commitRules([...sortedRules.value, rule])) {
+      newRuleName.value = '';
+      newRuleTagName.value = '';
+      toast.success(`已添加规则「${rule.name}」`);
+    }
+    return;
+  }
+
+  const pattern = newRulePattern.value;
+  const flags = newRuleFlags.value.trim() || 'gis';
+  const replaceWith = newRuleReplaceWith.value;
+
+  if (!pattern.trim()) {
+    ruleFormError.value = '请输入正则表达式源码';
+    return;
+  }
+  if (
+    containsSecretText(nameInput) ||
+    containsSecretText(pattern) ||
+    containsSecretText(flags) ||
+    containsSecretText(replaceWith)
+  ) {
+    ruleFormError.value = '规则内容包含疑似密钥文本，请修改后再添加';
+    return;
+  }
+
+  try {
+    new RegExp(pattern, flags);
+  } catch (error) {
+    ruleFormError.value = `正则表达式或 Flags 无效：${error instanceof Error ? error.message : String(error)}`;
+    return;
+  }
+
+  if (!isSafeCleanRegex(pattern)) {
+    ruleFormError.value = '该正则存在回溯风险或超出安全限制，无法保存';
+    return;
+  }
+
+  const rule: TextCleanRule = {
+    id: createUid('clean-rule'),
+    name: nameInput || `自定义正则 /${pattern.slice(0, 24)}/`,
+    enabled: true,
+    builtin: false,
+    mode: 'custom_regex',
+    pattern,
+    flags,
+    action: newRuleAction.value,
+    ...(replaceWith !== '' ? { replaceWith } : {}),
+    order: (sortedRules.value.length + 1) * 10,
+  };
+
+  if (commitRules([...sortedRules.value, rule])) {
+    newRuleName.value = '';
+    newRulePattern.value = '';
+    newRuleFlags.value = 'gis';
+    newRuleReplaceWith.value = '';
+    toast.success(`已添加规则「${rule.name}」`);
+  }
+}
+
+// ============================================================================
+// 6. Real-Time Cleaning Sandbox
+// ============================================================================
+
+const sandboxRaw = ref(DEFAULT_SANDBOX_SAMPLE);
+const selectedChatFloor = ref('');
+
+const chatMessages = computed(() => tryGetStContext()?.chat ?? []);
+
+const chatFloorOptions = computed<InkSelectOption<string>[]>(() => {
+  const list = chatMessages.value;
+  if (!list.length) return [];
+  const options: InkSelectOption<string>[] = [];
+  const start = Math.max(0, list.length - 30);
+  for (let i = list.length - 1; i >= start; i -= 1) {
+    const msg = list[i];
+    if (!msg || typeof msg.mes !== 'string' || !msg.mes.trim()) continue;
+    const speaker = msg.name?.trim() || (msg.is_user ? '用户' : 'AI');
+    const preview = msg.mes.replace(/\s+/g, ' ').trim().slice(0, 42);
+    options.push({
+      value: String(i),
+      label: `#${i} · ${speaker}`,
+      subtitle: preview,
+    });
+  }
+  return options;
+});
+
+function handleLoadChatFloor(value: string | number): void {
+  const key = String(value);
+  selectedChatFloor.value = key;
+  const idx = Number(key);
+  const msg = chatMessages.value[idx];
+  if (msg && typeof msg.mes === 'string') {
+    sandboxRaw.value = msg.mes;
+  }
+}
+
+const sandboxResult = computed(() => cleanMessageText(sandboxRaw.value, settings.textCleaning));
+
+function formatSegmentExcerpt(raw: string): string {
+  const compact = raw.replace(/\s+/g, ' ').trim();
+  return compact.length > 140 ? `${compact.slice(0, 140)}…` : compact;
+}
+</script>
+
+<template>
+  <div class="ink-page" data-ink-page="cleaning">
+    <header class="ink-page-header">
+      <div class="ink-page-heading">
+        <h2 class="ink-page-title">标签清洗</h2>
+        <p class="ink-page-desc">
+          发送给提示词 LLM 前在副本中剥离思维链、状态栏与 OOC 标签，绝不改动原聊天正文
+        </p>
+      </div>
+    </header>
+
+    <!-- 1. Global Cleaning Toggles -->
+    <section class="ink-section ink-section--flush" data-ink-section="cleaning-switches">
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="settings.textCleaning.enabled"
+          label="启用正文清洗"
+          description="关闭后将直接发送原始聊天正文给提示词 LLM"
+          data-ink-switch="cleaning-enabled"
+          @update:model-value="handleEnabledChange"
+        />
+      </div>
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="settings.textCleaning.stripInvisibleChars"
+          label="剥离不可见零宽字符"
+          description="移除零宽空格、双向控制符与盲文空白等隐藏字符"
+          data-ink-switch="cleaning-strip-invisible"
+          @update:model-value="handleStripInvisibleChange"
+        />
+      </div>
+    </section>
+
+    <!-- 2. ChronoWeave One-Click Sync Bar -->
+    <section class="ink-section" data-ink-section="chronoweave-sync">
+      <div class="ink-section-head">
+        <div class="ink-section-heading">
+          <h3 class="ink-section-title">
+            <SvgIcon name="refresh" :size="15" />
+            <span>ChronoWeave 规则同步</span>
+            <span class="ink-badge" :class="peerBadgeClass" data-ink-cw-status>
+              {{ peerBadgeText }}
+            </span>
+          </h3>
+          <p class="ink-section-desc">
+            同步当前清洗规则与不可见字符设置，推送时自动保留 ChronoWeave 的 MVU/状态栏分流通道
+          </p>
+        </div>
+        <div class="ink-page-actions">
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="refresh-cw-peer"
+            @click="refreshPeerStatus"
+          >
+            <SvgIcon name="refresh" :size="13" />
+            <span>刷新</span>
+          </InkButton>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="pull-cw"
+            @click="handlePullFromChronoWeave"
+          >
+            <SvgIcon name="download" :size="13" />
+            <span>从 ChronoWeave 拉取</span>
+          </InkButton>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            :loading="pushingSync"
+            :disabled="pushingSync"
+            data-ink-action="push-cw"
+            @click="handlePushToChronoWeave"
+          >
+            <SvgIcon name="upload" :size="13" />
+            <span>推送到 ChronoWeave</span>
+          </InkButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Quick Presets -->
+    <section class="ink-section" data-ink-section="cleaning-presets">
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">
+          <SvgIcon name="layers" :size="15" />
+          <span>快速布置预设</span>
+        </h3>
+      </div>
+
+      <div class="ink-cleaning-preset-grid">
+        <div
+          v-for="preset in allPresets"
+          :key="preset.id"
+          class="ink-cleaning-preset-card"
+          :data-ink-clean-preset-id="preset.id"
+        >
+          <div class="ink-cleaning-preset-info">
+            <div class="ink-list-title-line">
+              <span class="ink-list-title">{{ preset.name }}</span>
+              <span
+                class="ink-badge"
+                :class="preset.builtin ? 'ink-badge--muted' : 'ink-badge--accent'"
+              >
+                {{ preset.builtin ? '内置' : '自定义' }}
+              </span>
+            </div>
+            <div class="ink-list-meta">
+              <span>{{ preset.rules.length }} 条规则</span>
+              <span>{{ preset.stripInvisibleChars ? '去零宽字符' : '保留零宽字符' }}</span>
+            </div>
+          </div>
+
+          <div class="ink-list-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="apply-clean-preset"
+              @click="handleApplyPreset(preset)"
+            >
+              一键应用
+            </InkButton>
+            <InkButton
+              v-if="!preset.builtin"
+              variant="ghost"
+              size="sm"
+              data-ink-action="delete-clean-preset"
+              @click="handleDeletePreset(preset)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>删除</span>
+            </InkButton>
+          </div>
+        </div>
+      </div>
+
+      <div class="ink-inline-row ink-cleaning-save-preset">
+        <div class="ink-inline-grow">
+          <InkInput
+            v-model="newPresetName"
+            size="sm"
+            placeholder="将当前规则另存为预设，输入预设名称..."
+            data-ink-input="clean-preset-name"
+            @enter="handleSaveAsPreset"
+          />
+        </div>
+        <InkButton
+          variant="secondary"
+          size="sm"
+          data-ink-action="save-clean-preset"
+          @click="handleSaveAsPreset"
+        >
+          <SvgIcon name="plus" :size="13" />
+          <span>保存为预设</span>
+        </InkButton>
+      </div>
+    </section>
+
+    <!-- 4. Active Rules List -->
+    <section class="ink-section" data-ink-section="cleaning-rules">
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">
+          <SvgIcon name="sliders" :size="15" />
+          <span>清洗规则列表</span>
+          <span class="ink-badge ink-badge--muted">{{ sortedRules.length }} 条</span>
+        </h3>
+      </div>
+
+      <InkEmptyState
+        v-if="sortedRules.length === 0"
+        compact
+        icon="sliders"
+        title="暂无清洗规则"
+        description="可以从上方快速布置一套内置预设，或在下方添加自定义规则。"
+      />
+
+      <div v-else class="ink-list" data-ink-clean-rule-list>
+        <div
+          v-for="(rule, idx) in sortedRules"
+          :key="rule.id"
+          class="ink-list-row"
+          :data-ink-clean-rule-id="rule.id"
+        >
+          <div class="ink-cleaning-rule-left">
+            <InkSwitch
+              :model-value="rule.enabled"
+              data-ink-action="toggle-clean-rule"
+              @update:model-value="(val) => handleToggleRule(rule.id, val)"
+            />
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ rule.name }}</span>
+                <span
+                  class="ink-badge"
+                  :class="rule.builtin ? 'ink-badge--muted' : 'ink-badge--accent'"
+                >
+                  {{ rule.builtin ? '内置' : '自定义' }}
+                </span>
+                <span
+                  class="ink-badge"
+                  :class="rule.action === 'drop_block' ? 'ink-badge--warning' : 'ink-badge--info'"
+                >
+                  {{ rule.action === 'drop_block' ? '整块排除' : '去壳保留' }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span class="ink-list-mono">{{ ruleMatchSummary(rule) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ink-list-actions">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              :disabled="idx === 0"
+              aria-label="上移优先级"
+              data-ink-action="move-rule-up"
+              @click="handleMoveRule(idx, -1)"
+            >
+              上移
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              :disabled="idx === sortedRules.length - 1"
+              aria-label="下移优先级"
+              data-ink-action="move-rule-down"
+              @click="handleMoveRule(idx, 1)"
+            >
+              下移
+            </InkButton>
+            <InkButton
+              v-if="!rule.builtin"
+              variant="ghost"
+              size="sm"
+              data-ink-action="delete-clean-rule"
+              @click="handleDeleteRule(rule)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>删除</span>
+            </InkButton>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Add Custom Rule -->
+    <section class="ink-section" data-ink-section="cleaning-add-rule">
+      <div class="ink-editor" data-ink-editor="clean-rule">
+        <div class="ink-editor-head">
+          <h4 class="ink-editor-title">添加自定义规则</h4>
+          <div class="ink-segmented" role="radiogroup" aria-label="规则匹配模式">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': newRuleMode === 'tag_name' }"
+              data-ink-rule-mode="tag_name"
+              @click="newRuleMode = 'tag_name'; ruleFormError = ''"
+            >
+              按标签名
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': newRuleMode === 'custom_regex' }"
+              data-ink-rule-mode="custom_regex"
+              @click="newRuleMode = 'custom_regex'; ruleFormError = ''"
+            >
+              按自定义正则
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkInput
+            v-model="newRuleName"
+            label="规则名称（可选）"
+            placeholder="留空时自动按标签或正则生成名称"
+            data-ink-input="clean-rule-name"
+          />
+          <InkSelect
+            :model-value="newRuleAction"
+            :options="ACTION_OPTIONS"
+            label="处理动作"
+            data-ink-select="clean-rule-action"
+            @update:model-value="(val) => { newRuleAction = val as TextCleanAction; }"
+          />
+        </div>
+
+        <template v-if="newRuleMode === 'tag_name'">
+          <InkInput
+            v-model="newRuleTagName"
+            label="标签名"
+            placeholder="例如：ooc 或 <statusbar>（自动去除尖括号与斜杠）"
+            hint="匹配同名成对或自闭合 HTML/XML 标签，自动忽略大小写"
+            data-ink-input="clean-rule-tag"
+            @enter="handleAddRule"
+          />
+        </template>
+
+        <template v-else>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="newRulePattern"
+              label="正则表达式"
+              placeholder="例如：\\[OOC:[^\\]]*\\]"
+              data-ink-input="clean-rule-pattern"
+            />
+            <InkInput
+              v-model="newRuleFlags"
+              label="Flags"
+              placeholder="gis"
+              hint="默认 gis（全局、忽略大小写、点号匹配换行）"
+              data-ink-input="clean-rule-flags"
+            />
+          </div>
+          <InkInput
+            v-model="newRuleReplaceWith"
+            label="替换文本（可选）"
+            placeholder="留空则按处理动作自动剥离或保留捕获组 $1"
+            data-ink-input="clean-rule-replace"
+          />
+        </template>
+
+        <div
+          v-if="ruleFormError"
+          class="ink-callout ink-callout--danger"
+          role="alert"
+          data-ink-rule-error
+        >
+          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+          <div class="ink-callout-body">
+            <span>{{ ruleFormError }}</span>
+          </div>
+        </div>
+
+        <div class="ink-editor-foot">
+          <InkButton
+            variant="primary"
+            size="sm"
+            data-ink-action="add-clean-rule"
+            @click="handleAddRule"
+          >
+            <SvgIcon name="plus" :size="13" />
+            <span>添加规则</span>
+          </InkButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Real-Time Cleaning Sandbox -->
+    <section class="ink-section" data-ink-section="cleaning-sandbox">
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">
+          <SvgIcon name="terminal" :size="15" />
+          <span>实时清洗预览沙盒</span>
+        </h3>
+        <div v-if="chatFloorOptions.length > 0" class="ink-cleaning-floor-picker">
+          <InkSelect
+            :model-value="selectedChatFloor"
+            :options="chatFloorOptions"
+            size="sm"
+            placeholder="载入当前聊天楼层原文…"
+            data-ink-select="sandbox-chat-floor"
+            @update:model-value="handleLoadChatFloor"
+          />
+        </div>
+      </div>
+
+      <InkTextarea
+        v-model="sandboxRaw"
+        label="测试原文"
+        :rows="5"
+        monospace
+        data-ink-input="sandbox-raw"
+      />
+
+      <div
+        v-if="sandboxResult.warnings.length > 0"
+        class="ink-callout ink-callout--warning"
+        role="alert"
+        data-ink-sandbox-warnings
+      >
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span class="ink-callout-title">清洗规则警告</span>
+          <span v-for="(warn, idx) in sandboxResult.warnings" :key="idx">{{ warn }}</span>
+        </div>
+      </div>
+
+      <div class="ink-cleaning-sandbox-grid">
+        <div class="ink-cleaning-sandbox-pane" data-ink-sandbox-cleaned>
+          <div class="ink-cleaning-pane-head">
+            <span class="ink-detail-label">送入 LLM 的清洗后正文</span>
+            <span class="ink-badge ink-badge--muted ink-badge--mono">
+              {{ sandboxResult.cleanedText.length }} 字
+            </span>
+          </div>
+          <pre class="ink-code-block">{{ sandboxResult.cleanedText || '（清洗后为空）' }}</pre>
+        </div>
+
+        <div class="ink-cleaning-sandbox-pane" data-ink-sandbox-removed>
+          <div class="ink-cleaning-pane-head">
+            <span class="ink-detail-label">命中的移除 / 去壳片段</span>
+            <span class="ink-badge ink-badge--muted ink-badge--mono">
+              {{ sandboxResult.removedSegments.length }} 处
+            </span>
+          </div>
+
+          <div
+            v-if="sandboxResult.removedSegments.length === 0"
+            class="ink-cleaning-empty-hits"
+          >
+            当前规则未命中任何片段
+          </div>
+          <div v-else class="ink-cleaning-hit-list">
+            <div
+              v-for="(seg, idx) in sandboxResult.removedSegments"
+              :key="`${seg.ruleId}-${idx}`"
+              class="ink-cleaning-hit-item"
+              data-ink-sandbox-hit
+            >
+              <div class="ink-list-title-line">
+                <span class="ink-cleaning-hit-rule">{{ seg.ruleName }}</span>
+                <span
+                  class="ink-badge"
+                  :class="seg.action === 'drop_block' ? 'ink-badge--warning' : 'ink-badge--info'"
+                >
+                  {{ seg.action === 'drop_block' ? '整块排除' : '去壳保留' }}
+                </span>
+              </div>
+              <div class="ink-list-mono ink-cleaning-hit-excerpt">
+                {{ formatSegmentExcerpt(seg.raw) }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>

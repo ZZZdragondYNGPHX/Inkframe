@@ -1,14 +1,16 @@
 import { watch } from 'vue';
 import type { AnnotationTargetKey, DebugLogImageDetail, DebugLogLlmDetail, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, ModelProfile, PromptDraft, SentenceAnnotation, StylePreset } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
+import { resolveCleanedQuoteRange } from '../core/textCleaner';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
-import { buildPromptContext } from '../core/promptContext';
+import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type PromptProtocolItem } from '../core/promptProtocol';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
 import { generateNaiImage, randomNaiSeed } from '../backends/nai';
+import { generateOpenAiImage } from '../backends/openai';
 import { generateComfyImage, randomSeed } from '../backends/comfyui';
 import { imageQueues } from '../backends/queue';
-import { BackendError, type GenerateImageResult } from '../backends/types';
+import { BackendError, type GenerateImageRequest, type GenerateImageResult } from '../backends/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext, STMessage } from '../st/types';
 import { addAnnotation, appendCandidate, getMessageBucket, getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, saveMessageData, selectCandidate } from '../st/storage';
@@ -22,7 +24,12 @@ import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime } from './runtime';
 import { addDebugLog, updateDebugLog } from './debugLog';
 import { getSecret } from './secrets';
-import { comfySecretKey, llmSecretKey, naiSecretKey, type FloorActionHandlers } from './pipelineContract';
+import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type FloorActionHandlers } from './pipelineContract';
+
+const imageGenerators = { nai: generateNaiImage, comfyui: generateComfyImage, openai: generateOpenAiImage };
+function generateBackendImage(request: GenerateImageRequest): Promise<GenerateImageResult> {
+  return imageGenerators[request.profile.backendType](request);
+}
 
 const refreshListeners = new Set<(messageId?: number) => void>();
 export function onFloorRefresh(listener: (messageId?: number) => void): () => void {
@@ -65,7 +72,10 @@ function resolveAnnotationInMessage(location: Location, anchor: SentenceAnnotati
     const range = resolveAnchor(domText, anchor, anchorOptions());
     if (range.status !== 'orphaned' || domText === location.text) return { range, sourceText: domText };
   }
-  return { range: resolveAnchor(location.text, anchor, anchorOptions()), sourceText: location.text };
+  const rawRange = resolveAnchor(location.text, anchor, anchorOptions());
+  if (rawRange.status !== 'orphaned') return { range: rawRange, sourceText: location.text };
+  const sourceText = preparePromptSourceText(location.text, settings.textCleaning);
+  return { range: resolveAnchor(sourceText, anchor, anchorOptions()), sourceText };
 }
 function liveAnnotation(location: Location, target: AnnotationTargetKey, runToken: string): SentenceAnnotation | undefined {
   return current(location) && isCurrentRun(target, runToken) ? annotationAt(location, target.annotationId) : undefined;
@@ -96,7 +106,7 @@ function activeProfile(profileId = settings.activeProfileId): ModelProfile {
 function generationParams(profile: ModelProfile, style: StylePreset, draft: PromptDraft, image: GenerateImageResult, durationMs: number): GenerationParamsSnapshot {
   const snapshot: GenerationParamsSnapshot = {
     profileId: profile.id, profileName: profile.name, stylePresetId: style.id, stylePresetName: style.name,
-    backendType: profile.backendType, modelOrWorkflow: profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '',
+    backendType: profile.backendType, modelOrWorkflow: imageModelOrWorkflow(profile),
     promptMode: profile.promptMode, sizePreset: draft.sizePreset, width: image.width, height: image.height, seed: image.seed, durationMs,
   };
   if (profile.backendType === 'nai' && profile.naiParams) {
@@ -105,6 +115,10 @@ function generationParams(profile: ModelProfile, style: StylePreset, draft: Prom
     snapshot.naiParams = { model, steps: medium ? 14 : steps, scale, cfgRescale: medium ? 0 : cfgRescale,
       sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule: model.startsWith('nai-diffusion-5-') ? 'karras' : noiseSchedule,
       useCharCaptions, varietyBoost };
+  }
+  if (profile.backendType === 'openai' && profile.openaiParams) {
+    const { model, apiMode, sizeParam, quality } = profile.openaiParams;
+    snapshot.openaiParams = { model, apiMode, sizeParam, ...(quality ? { quality } : {}) };
   }
   return snapshot;
 }
@@ -137,7 +151,8 @@ async function requestPrompt(location: Location, profile: ModelProfile, controll
   if (!connection) throw new Error('请先配置提示词连接');
   const preset = settings.llmPresets.find(item => item.id === profile.llmPresetId);
   if (!preset) throw new Error('提示词预设不存在');
-  const messages = buildPromptContext({ preset, text: location.text, ...options,
+  const sourceText = preparePromptSourceText(location.text, settings.textCleaning);
+  const messages = buildPromptContext({ preset, text: location.text, textCleaning: settings.textCleaning, ...options,
     previousMessages: location.context.chat?.slice(0, location.messageId), contextPreviousMessages: settings.contextPreviousMessages,
     characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters) });
   let detail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream, messages };
@@ -157,7 +172,7 @@ async function requestPrompt(location: Location, profile: ModelProfile, controll
     updateDebugLog(logId, { httpStatus: result.httpStatus, llmDetail: detail });
     detail = { ...detail, thinkContent: stripThinkBlocks(result.text).thinkContent };
     updateDebugLog(logId, { llmDetail: detail });
-    const parsed = parsePromptResponse(result.text, { ...options, selectionCount: options.selections?.length, sourceText: location.text });
+    const parsed = parsePromptResponse(result.text, { ...options, selectionCount: options.selections?.length, sourceText });
     detail = { ...detail, parsedDraft: parsed.items };
     updateDebugLog(logId, { status: controller.signal.aborted || !current(location) ? 'cancelled' : 'success',
       durationMs: Date.now() - started, llmDetail: detail });
@@ -347,7 +362,9 @@ export function hashMessageText(text: string): string {
 export interface AutoSelectOptions extends PromptBatchOptions { source?: 'manual' | 'auto'; maxSelections?: number }
 export async function runAutoSelectForMessage(messageId: number, options: AutoSelectOptions = {}): Promise<SentenceAnnotation[]> {
   const location = locate(messageId, options), source = options.source ?? 'manual';
-  if (!location || !location.text.trim() || (source === 'auto' && !autoSelect())) return [];
+  if (!location || (source === 'auto' && !autoSelect())) return [];
+  const cleanedText = preparePromptSourceText(location.text, settings.textCleaning);
+  if (!cleanedText.trim()) return [];
   const textHash = hashMessageText(location.text);
   if (source === 'auto' && getMessageBucket(location.message, location.swipeId)?.autoPlannedHash === textHash) return [];
   const controller = new AbortController();
@@ -368,16 +385,17 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
     if (!valid()) return [];
     const occupied: Array<{ start: number; end: number }> = [];
     for (const existing of getMessageBucket(location.message, location.swipeId)?.annotations ?? []) {
-      const resolved = resolveAnnotationInMessage(location, existing.anchor).range;
-      if (resolved.status !== 'orphaned') occupied.push(resolved);
+      const range = resolveAnchor(location.text, existing.anchor, anchorOptions());
+      if (range.status !== 'orphaned') occupied.push(range);
     }
     for (const item of items) {
-      const quote = item.quote!;
-      let start = location.text.indexOf(quote);
-      while (start >= 0 && occupied.some(range => start < range.end && start + quote.length > range.start)) start = location.text.indexOf(quote, start + 1);
-      if (start < 0) continue;
-      const annotation = emptyAnnotation(crypto.randomUUID(), createAnchor(location.text, start, start + quote.length), source, profile);
-      applyPrompt(annotation, item); annotations.push(annotation); occupied.push({ start, end: start + quote.length });
+      const range = resolveCleanedQuoteRange(location.text, settings.textCleaning, item.quote!, occupied);
+      if (!range) continue;
+      // The source span includes any stripped invisible characters or inline wrappers, never dropped blocks.
+      const anchor = createAnchor(location.text, range.start, range.end);
+      occupied.push(range);
+      const annotation = emptyAnnotation(crypto.randomUUID(), anchor, source, profile);
+      applyPrompt(annotation, item); annotations.push(annotation);
     }
     for (const annotation of annotations) {
       const target = targetFor(location, annotation.id), entry = beginRuntime(target, 'prompting');
@@ -468,15 +486,17 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     // Snapshot the paid request; edits to the card during generation affect only the next request.
     const draft: PromptDraft = JSON.parse(JSON.stringify(annotation.draft));
     const profile: ModelProfile = JSON.parse(JSON.stringify(activeProfile(draft.profileId)));
-    const connection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
-    if (!connection) throw new Error('生图连接不存在或后端类型不匹配');
+    const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
+    if (!selectedConnection) throw new Error('生图连接不存在或后端类型不匹配');
+    const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
+    const secret = getSecret(imageSecretKey(profile.backendType, connection.id));
     const selectedStyle = settings.stylePresets.find(item => item.id === (draft.stylePresetId ?? profile.defaultStylePresetId));
     if (!selectedStyle) throw new Error('画风预设不存在');
     const style: StylePreset = JSON.parse(JSON.stringify(selectedStyle));
     const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters);
     const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
     const seed = profile.backendType === 'nai' ? (profile.naiParams?.seed ?? randomNaiSeed()) : randomSeed();
-    const modelOrWorkflow = profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '';
+    const modelOrWorkflow = imageModelOrWorkflow(profile);
     detail = { backendType: profile.backendType, endpoint: connection.endpoint,
       channel: connection.type === 'comfyui' ? connection.channel : undefined, modelOrWorkflow, payload: null };
     logId = addDebugLog({ kind: 'image', status: 'running', chatId: location.chatId, messageId, swipeId,
@@ -484,10 +504,9 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
     const handle = imageQueues[profile.backendType].enqueue(signal => {
       if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-      const request = { profile, connection: JSON.parse(JSON.stringify(connection)),
-        secret: getSecret(profile.backendType === 'nai' ? naiSecretKey(connection.id) : comfySecretKey(connection.id)), prompt, dimensions, seed, signal,
+      const request = { profile, connection, secret, prompt, dimensions, seed, signal,
         onPayloadReady: (payload: unknown, endpoint: string) => { detail = { ...detail!, payload, endpoint }; updateDebugLog(logId!, { imageDetail: detail }); } };
-      return profile.backendType === 'nai' ? generateNaiImage(request) : generateComfyImage(request);
+      return generateBackendImage(request);
     }, { signal: controller.signal, onPosition: position => {
       if (position >= 0 && updateRuntime(target, run.runToken, { phase: position === 0 ? 'generating' : 'queued', queuePosition: position || undefined })) notifyFloorRefresh(messageId);
     } });
@@ -523,7 +542,7 @@ export async function generateStylePreviewImage(style: StylePreset, options: { p
   const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
   if (!selectedConnection) throw new Error('生图连接不存在或后端类型不匹配');
   const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
-  const secret = getSecret(profile.backendType === 'nai' ? naiSecretKey(connection.id) : comfySecretKey(connection.id));
+  const secret = getSecret(imageSecretKey(profile.backendType, connection.id));
   const natural = 'A single anime girl portrait, upper body, looking at the viewer, clean simple background.';
   const draft: PromptDraft = { profileId: profile.id, stylePresetId: styleSnapshot.id, sizePreset: profile.defaultSize,
     customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight,
@@ -532,7 +551,7 @@ export async function generateStylePreviewImage(style: StylePreset, options: { p
   const prompt = assemblePrompt(draft, profile, styleSnapshot);
   const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
   const seed = profile.backendType === 'nai' ? profile.naiParams?.seed ?? randomNaiSeed() : randomSeed();
-  const modelOrWorkflow = profile.backendType === 'nai' ? profile.naiParams?.model ?? '' : profile.comfyParams?.workflowJson ?? '';
+  const modelOrWorkflow = imageModelOrWorkflow(profile);
   let detail: DebugLogImageDetail = { backendType: profile.backendType, endpoint: connection.endpoint,
     channel: connection.type === 'comfyui' ? connection.channel : undefined, modelOrWorkflow, payload: null };
   const started = Date.now();
@@ -541,7 +560,7 @@ export async function generateStylePreviewImage(style: StylePreset, options: { p
     const image = await imageQueues[profile.backendType].enqueue(signal => {
       const request = { profile, connection, secret, prompt, dimensions, seed, signal,
         onPayloadReady: (payload: unknown, endpoint: string) => { detail = { ...detail, payload, endpoint }; updateDebugLog(logId, { imageDetail: detail }); } };
-      return profile.backendType === 'nai' ? generateNaiImage(request) : generateComfyImage(request);
+      return generateBackendImage(request);
     }, { signal: options.signal }).promise;
     detail = { ...detail, endpoint: image.endpoint, payload: image.payloadSent, responseFormat: image.responseFormat };
     updateDebugLog(logId, { imageDetail: detail });

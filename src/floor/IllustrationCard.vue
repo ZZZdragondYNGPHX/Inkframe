@@ -192,8 +192,15 @@ const profileOptions = computed<InkSelectOption<string>[]>(() =>
     subtitle:
       profile.backendType === 'nai'
         ? profile.naiParams?.model ?? 'NovelAI'
-        : `ComfyUI · ${profile.promptMode}`,
-    group: profile.backendType === 'nai' ? 'NovelAI' : 'ComfyUI',
+        : profile.backendType === 'openai'
+          ? profile.openaiParams?.model || 'OpenAI 兼容'
+          : `ComfyUI · ${profile.promptMode}`,
+    group:
+      profile.backendType === 'nai'
+        ? 'NovelAI'
+        : profile.backendType === 'openai'
+          ? 'OpenAI 兼容'
+          : 'ComfyUI',
   })),
 );
 

@@ -80,4 +80,4 @@ export class BackendQueue {
   }
 }
 
-export const imageQueues = { nai: new BackendQueue('nai'), comfyui: new BackendQueue('comfyui') };
+export const imageQueues = { nai: new BackendQueue('nai'), comfyui: new BackendQueue('comfyui'), openai: new BackendQueue('openai') };

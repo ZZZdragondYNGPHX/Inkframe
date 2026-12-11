@@ -90,6 +90,7 @@ const BACKEND_FILTER_OPTIONS: InkSelectOption<'__all__' | BackendType>[] = [
   { value: '__all__', label: '全部后端' },
   { value: 'nai', label: 'NovelAI' },
   { value: 'comfyui', label: 'ComfyUI' },
+  { value: 'openai', label: 'OpenAI 兼容' },
 ];
 
 const starredCount = computed(() =>
@@ -260,7 +261,11 @@ function cardMetaTitle(entry: ImageHistoryEntry): string {
     entry.stylePresetName ||
     entry.paramsSnapshot?.stylePresetName ||
     entry.profileName ||
-    (entry.backendType === 'nai' ? 'NovelAI' : 'ComfyUI')
+    (entry.backendType === 'nai'
+      ? 'NovelAI'
+      : entry.backendType === 'openai'
+        ? 'OpenAI 兼容'
+        : 'ComfyUI')
   );
 }
 

@@ -276,7 +276,13 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
               <div class="ink-kv-item">
                 <span class="ink-kv-label">后端</span>
                 <span class="ink-kv-value">
-                  {{ entry.imageDetail.backendType === 'nai' ? 'NovelAI' : 'ComfyUI' }}
+                  {{
+                    entry.imageDetail.backendType === 'nai'
+                      ? 'NovelAI'
+                      : entry.imageDetail.backendType === 'openai'
+                        ? 'OpenAI 兼容'
+                        : 'ComfyUI'
+                  }}
                 </span>
               </div>
               <div class="ink-kv-item">

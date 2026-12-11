@@ -16,6 +16,7 @@ export type SettingsTabId =
   | 'profiles'
   | 'presets'
   | 'characters'
+  | 'cleaning'
   | 'gallery'
   | 'debug'
   | 'settings';
@@ -31,6 +32,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: 'profiles', label: '模型方案', icon: 'layers' },
   { id: 'presets', label: '预设库', icon: 'palette' },
   { id: 'characters', label: '角色卡', icon: 'user' },
+  { id: 'cleaning', label: '标签清洗', icon: 'sliders' },
   { id: 'gallery', label: '历史画廊', icon: 'image' },
   { id: 'debug', label: '调试日志', icon: 'terminal' },
   { id: 'settings', label: '通用设置', icon: 'settings' },

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import {
   DEFAULT_SIZE_DIMENSIONS,
   NAI_MODEL_IDS,
@@ -8,11 +8,17 @@ import {
   type NaiModelId,
   type NaiNoiseSchedule,
   type NaiSampler,
+  type OpenAiImageApiMode,
+  type OpenAiImageConnection,
+  type OpenAiImageResponseFormat,
+  type OpenAiImageSizeParam,
   type PromptMode,
   type SizePreset,
 } from '../core/types';
 import { substituteWorkflow } from '../backends/comfyui';
-import { containsSecretText } from '../state/secrets';
+import { fetchOpenAiImageModels, parseOpenAiExtraBody } from '../backends/openai';
+import { openaiSecretKey } from '../state/pipelineContract';
+import { containsSecretText, getSecret } from '../state/secrets';
 import { settings } from '../state/settings';
 import {
   InkButton,
@@ -79,8 +85,29 @@ const NAI_SCHEDULE_OPTIONS: InkSelectOption<NaiNoiseSchedule>[] = [
 const PROMPT_MODE_OPTIONS: InkSelectOption<PromptMode>[] = [
   { value: 'tags', label: 'Tag 标签型', subtitle: '适合 NAI V4.5/V5、Danbooru 标签体系' },
   { value: 'hybrid', label: '混合型（Tag + 自然语言）', subtitle: '适合 Anima 前置标签 + 独立 NL 节点' },
-  { value: 'natural', label: '自然语言型', subtitle: '适合 Moss 等自然语言生图模型' },
+  { value: 'natural', label: '自然语言型', subtitle: '适合 Moss、OpenAI 兼容等自然语言生图模型' },
 ];
+
+const OPENAI_RESPONSE_FORMAT_OPTIONS: InkSelectOption<OpenAiImageResponseFormat>[] = [
+  { value: 'auto', label: '自动 / 不传（兼容 GPT-Image）' },
+  { value: 'b64_json', label: 'Base64 (b64_json)' },
+  { value: 'url', label: '图片链接 (url)' },
+];
+
+const OPENAI_SIZE_PARAM_ITEMS: ReadonlyArray<{
+  value: OpenAiImageSizeParam;
+  label: string;
+}> = [
+  { value: 'size', label: '像素尺寸 (size)' },
+  { value: 'aspect_ratio', label: '纵横比 (aspect_ratio)' },
+  { value: 'none', label: '不发送 (none)' },
+];
+
+function backendLabel(backend: BackendType): string {
+  if (backend === 'nai') return 'NovelAI';
+  if (backend === 'openai') return 'OpenAI 兼容';
+  return 'ComfyUI';
+}
 
 const SIZE_PRESET_ITEMS: ReadonlyArray<{
   value: SizePreset;
@@ -138,10 +165,38 @@ interface ProfileDraft {
   naiVarietyBoost?: boolean;
   // ComfyUI
   workflowJson: string;
+  // OpenAI Compatible
+  openaiModel: string;
+  openaiApiMode: OpenAiImageApiMode;
+  openaiSizeParam: OpenAiImageSizeParam;
+  openaiResponseFormat: OpenAiImageResponseFormat;
+  openaiQuality: string;
+  openaiStream: boolean;
+  openaiExtraBodyJson: string;
 }
 
 const profileDraft = ref<ProfileDraft | null>(null);
 const workflowFileInput = ref<HTMLInputElement | null>(null);
+const fetchedOpenAiModels = ref<string[]>([]);
+const fetchingOpenAiModels = ref(false);
+
+let fetchModelsToken = 0;
+let fetchModelsAbortController: AbortController | null = null;
+
+function invalidateFetchOpenAiModels(): void {
+  fetchModelsToken += 1;
+  fetchModelsAbortController?.abort();
+  fetchModelsAbortController = null;
+  fetchingOpenAiModels.value = false;
+}
+
+onBeforeUnmount(() => {
+  invalidateFetchOpenAiModels();
+});
+
+const fetchedOpenAiModelOptions = computed<InkSelectOption<string>[]>(() =>
+  fetchedOpenAiModels.value.map((model) => ({ value: model, label: model })),
+);
 
 const isV5Model = computed(() =>
   Boolean(profileDraft.value?.naiModel.startsWith('nai-diffusion-5-')),
@@ -181,6 +236,55 @@ const stylePresetOptions = computed<InkSelectOption<string>[]>(() =>
 const workflowHasSecrets = computed(() => {
   const raw = profileDraft.value?.workflowJson ?? '';
   return raw.trim().length > 0 && containsSecretText(raw);
+});
+
+const openaiExtraBodyHasSecrets = computed(() => {
+  const raw = profileDraft.value?.openaiExtraBodyJson ?? '';
+  return raw.trim().length > 0 && containsSecretText(raw);
+});
+
+const openaiExtraBodyValidation = computed<{ status: 'empty' | 'ok' | 'error'; message: string }>(() => {
+  const raw = profileDraft.value?.openaiExtraBodyJson ?? '';
+  if (!raw.trim()) {
+    return {
+      status: 'empty',
+      message: '可选 JSON 对象，将合并到生图请求体（例如 {"style": "vivid"}）',
+    };
+  }
+  if (containsSecretText(raw)) {
+    return {
+      status: 'error',
+      message: '附加请求参数包含疑似密钥字段，请移除后再保存',
+    };
+  }
+  try {
+    parseOpenAiExtraBody(raw);
+    return {
+      status: 'ok',
+      message: '附加请求参数 JSON 格式有效',
+    };
+  } catch (error) {
+    return {
+      status: 'error',
+      message: error instanceof Error ? error.message : '附加请求参数必须为合法 JSON 对象',
+    };
+  }
+});
+
+const isSaveDisabled = computed(() => {
+  const draft = profileDraft.value;
+  if (!draft) return true;
+  if (draft.backendType === 'comfyui') {
+    return workflowHasSecrets.value || workflowValidation.value.status === 'error';
+  }
+  if (draft.backendType === 'openai') {
+    return (
+      !draft.openaiModel.trim() ||
+      openaiExtraBodyHasSecrets.value ||
+      openaiExtraBodyValidation.value.status === 'error'
+    );
+  }
+  return false;
 });
 
 const placeholderStates = computed(() => {
@@ -255,16 +359,116 @@ function applyNaiModelLocks(draft: ProfileDraft, model: NaiModelId): void {
 function handleBackendChange(nextBackend: BackendType): void {
   const draft = profileDraft.value;
   if (!draft || draft.backendType === nextBackend) return;
+  invalidateFetchOpenAiModels();
   draft.backendType = nextBackend;
+  fetchedOpenAiModels.value = [];
   const matchingConn = settings.imageConnections.find((c) => c.type === nextBackend);
   draft.connectionId = matchingConn?.id ?? '';
   if (nextBackend === 'nai') {
     draft.promptMode = 'tags';
     applyNaiModelLocks(draft, draft.naiModel);
+  } else if (nextBackend === 'openai') {
+    draft.promptMode = 'natural';
+    if (settings.llmPresets.some((p) => p.id === 'openai-natural')) {
+      draft.llmPresetId = 'openai-natural';
+    }
+  }
+}
+
+function handleConnectionChange(val: string | number): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  const nextId = String(val);
+  if (draft.connectionId === nextId) return;
+  invalidateFetchOpenAiModels();
+  draft.connectionId = nextId;
+  fetchedOpenAiModels.value = [];
+}
+
+function cancelProfileEdit(): void {
+  invalidateFetchOpenAiModels();
+  fetchedOpenAiModels.value = [];
+  profileDraft.value = null;
+}
+
+function applyOpenAiQuickTemplate(kind: 'nano-banana' | 'grok-imagine' | 'gpt-image'): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  if (kind === 'nano-banana') {
+    draft.openaiApiMode = 'chat';
+    draft.openaiSizeParam = 'aspect_ratio';
+    draft.openaiModel = 'gemini-2.5-flash-image';
+    draft.openaiStream = false;
+  } else if (kind === 'grok-imagine') {
+    draft.openaiApiMode = 'images';
+    draft.openaiSizeParam = 'aspect_ratio';
+    draft.openaiResponseFormat = 'b64_json';
+    draft.openaiModel = 'grok-imagine-image';
+  } else {
+    draft.openaiApiMode = 'images';
+    draft.openaiSizeParam = 'size';
+    draft.openaiResponseFormat = 'auto';
+    draft.openaiModel = 'gpt-image-1.5';
+  }
+}
+
+async function handleFetchOpenAiProfileModels(): Promise<void> {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  const conn = settings.imageConnections.find(
+    (c): c is OpenAiImageConnection => c.type === 'openai' && c.id === draft.connectionId,
+  );
+  if (!conn) {
+    toast.warning('请先绑定一个 OpenAI 兼容生图连接');
+    return;
+  }
+  let secret = '';
+  try {
+    secret = getSecret(openaiSecretKey(conn.id));
+  } catch {
+    secret = '';
+  }
+  invalidateFetchOpenAiModels();
+  const token = fetchModelsToken;
+  const expectedDraftId = draft.id;
+  const expectedConnectionId = draft.connectionId;
+  const controller = new AbortController();
+  fetchModelsAbortController = controller;
+  fetchingOpenAiModels.value = true;
+  try {
+    const models = await fetchOpenAiImageModels(conn, secret, controller.signal);
+    if (
+      token !== fetchModelsToken ||
+      profileDraft.value?.id !== expectedDraftId ||
+      profileDraft.value.connectionId !== expectedConnectionId
+    ) {
+      return;
+    }
+    fetchedOpenAiModels.value = models;
+    if (models.length > 0 && !profileDraft.value.openaiModel.trim()) {
+      profileDraft.value.openaiModel = models[0]!;
+    }
+    toast.success(`已拉取 ${models.length} 个可用模型`);
+  } catch (error) {
+    if (
+      token !== fetchModelsToken ||
+      profileDraft.value?.id !== expectedDraftId ||
+      profileDraft.value.connectionId !== expectedConnectionId
+    ) {
+      return;
+    }
+    toast.error(`拉取模型失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (token === fetchModelsToken) {
+      fetchModelsAbortController = null;
+      fetchingOpenAiModels.value = false;
+    }
   }
 }
 
 function startCreateProfile(): void {
+  invalidateFetchOpenAiModels();
+  fetchedOpenAiModels.value = [];
   const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
   profileDraft.value = {
     id: createUid('profile'),
@@ -286,11 +490,21 @@ function startCreateProfile(): void {
     naiNoiseSchedule: 'karras',
     naiUseCharCaptions: true,
     workflowJson: '',
+    openaiModel: 'gpt-image-1.5',
+    openaiApiMode: 'images',
+    openaiSizeParam: 'size',
+    openaiResponseFormat: 'auto',
+    openaiQuality: '',
+    openaiStream: false,
+    openaiExtraBodyJson: '',
   };
 }
 
 function startEditProfile(profile: ModelProfile): void {
+  invalidateFetchOpenAiModels();
+  fetchedOpenAiModels.value = [];
   const nai = profile.naiParams;
+  const openai = profile.openaiParams;
   const draft: ProfileDraft = {
     id: profile.id,
     isNew: false,
@@ -313,6 +527,13 @@ function startEditProfile(profile: ModelProfile): void {
     naiSeed: nai?.seed,
     naiVarietyBoost: nai?.varietyBoost,
     workflowJson: profile.comfyParams?.workflowJson ?? '',
+    openaiModel: openai?.model ?? 'gpt-image-1.5',
+    openaiApiMode: openai?.apiMode ?? 'images',
+    openaiSizeParam: openai?.sizeParam ?? 'size',
+    openaiResponseFormat: openai?.responseFormat ?? 'auto',
+    openaiQuality: openai?.quality ?? '',
+    openaiStream: openai?.stream ?? false,
+    openaiExtraBodyJson: openai?.extraBodyJson ?? '',
   };
   applyNaiModelLocks(draft, draft.naiModel);
   profileDraft.value = draft;
@@ -330,6 +551,20 @@ function saveProfileDraft(): void {
     toast.error(workflowValidation.value.message || '工作流格式有误，请修正后再保存');
     return;
   }
+  if (draft.backendType === 'openai') {
+    if (!draft.openaiModel.trim()) {
+      toast.error('请填写 OpenAI 兼容生图模型名称');
+      return;
+    }
+    if (openaiExtraBodyHasSecrets.value) {
+      toast.error('附加请求参数包含疑似密钥字段，请移除后再保存');
+      return;
+    }
+    if (openaiExtraBodyValidation.value.status === 'error') {
+      toast.error(openaiExtraBodyValidation.value.message || '附加请求参数格式有误');
+      return;
+    }
+  }
 
   const clampDim = (raw: string): number =>
     Math.max(64, Math.min(2048, Math.round(Number(raw) || 1024)));
@@ -344,6 +579,9 @@ function saveProfileDraft(): void {
 
   const isMedium = draft.naiModel === 'nai-diffusion-5-full-medium';
   const isV5 = draft.naiModel.startsWith('nai-diffusion-5-');
+
+  const trimmedQuality = draft.openaiQuality.trim();
+  const trimmedExtraBody = draft.openaiExtraBodyJson.trim();
 
   const next: ModelProfile = {
     id: draft.id,
@@ -374,11 +612,25 @@ function saveProfileDraft(): void {
             ...(draft.naiSeed !== undefined ? { seed: draft.naiSeed } : {}),
           },
         }
-      : {
-          comfyParams: {
-            workflowJson: draft.workflowJson,
-          },
-        }),
+      : draft.backendType === 'openai'
+        ? {
+            openaiParams: {
+              model: draft.openaiModel.trim(),
+              apiMode: draft.openaiApiMode,
+              sizeParam: draft.openaiSizeParam,
+              ...(draft.openaiApiMode === 'images'
+                ? { responseFormat: draft.openaiResponseFormat }
+                : {}),
+              ...(trimmedQuality ? { quality: trimmedQuality } : {}),
+              ...(draft.openaiApiMode === 'chat' ? { stream: draft.openaiStream } : {}),
+              ...(trimmedExtraBody ? { extraBodyJson: trimmedExtraBody } : {}),
+            },
+          }
+        : {
+            comfyParams: {
+              workflowJson: draft.workflowJson,
+            },
+          }),
   };
 
   const idx = settings.profiles.findIndex((p) => p.id === next.id);
@@ -403,7 +655,7 @@ function saveProfileDraft(): void {
   }
 
   toast.success(`已保存模型方案「${next.name}」`);
-  profileDraft.value = null;
+  cancelProfileEdit();
 }
 
 function setDefaultProfile(profile: ModelProfile): void {
@@ -430,7 +682,7 @@ async function deleteProfile(profile: ModelProfile): Promise<void> {
     settings.activeProfileId = settings.profiles[0]?.id ?? '';
   }
   if (profileDraft.value?.id === profile.id) {
-    profileDraft.value = null;
+    cancelProfileEdit();
   }
   if (persistSettings(toast)) {
     toast.success(`已删除模型方案「${profile.name}」`);
@@ -508,7 +760,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
               当前默认
             </span>
             <span class="ink-badge ink-badge--info">
-              {{ profile.backendType === 'nai' ? 'NovelAI' : 'ComfyUI' }}
+              {{ backendLabel(profile.backendType) }}
             </span>
             <span
               v-if="profile.backendType === 'nai' && profile.naiParams?.model === 'nai-diffusion-5-full-medium'"
@@ -522,6 +774,10 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             <span v-if="profile.backendType === 'nai' && profile.naiParams" class="ink-list-mono">
               {{ profile.naiParams.model }}
             </span>
+            <template v-else-if="profile.backendType === 'openai' && profile.openaiParams">
+              <span class="ink-list-mono">{{ profile.openaiParams.model }}</span>
+              <span>{{ profile.openaiParams.apiMode === 'chat' ? 'Chat 生图' : 'Images API' }}</span>
+            </template>
             <span>格式：{{ profile.promptMode }}</span>
             <span>画幅：{{ sizeSummary(profile) }}</span>
           </div>
@@ -570,7 +826,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           size="sm"
           icon-only
           aria-label="取消编辑"
-          @click="profileDraft = null"
+          @click="cancelProfileEdit"
         >
           <SvgIcon name="close" :size="15" />
         </InkButton>
@@ -605,6 +861,15 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             >
               ComfyUI 工作流
             </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.backendType === 'openai' }"
+              data-ink-backend-btn="openai"
+              @click="handleBackendChange('openai')"
+            >
+              OpenAI 兼容
+            </button>
           </div>
         </div>
       </div>
@@ -616,7 +881,8 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           label="绑定生图连接"
           placeholder="选择连接..."
           empty-text="请先在 API 连接库中添加对应后端连接"
-          @update:model-value="(val) => { if (profileDraft) profileDraft.connectionId = String(val); }"
+          data-ink-select="profile-connection"
+          @update:model-value="handleConnectionChange"
         />
         <InkSelect
           :model-value="profileDraft.promptMode"
@@ -777,6 +1043,163 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         />
       </div>
 
+      <!-- OpenAI-Compatible Image Specific Settings -->
+      <div
+        v-else-if="profileDraft.backendType === 'openai'"
+        class="ink-editor-subblock"
+        data-ink-openai-panel
+      >
+        <div class="ink-section-head">
+          <h5 class="ink-editor-subtitle">OpenAI 兼容生图参数</h5>
+          <div class="ink-page-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-openai-preset="nano-banana"
+              @click="applyOpenAiQuickTemplate('nano-banana')"
+            >
+              Nano Banana (Chat)
+            </InkButton>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-openai-preset="grok-imagine"
+              @click="applyOpenAiQuickTemplate('grok-imagine')"
+            >
+              Grok Imagine (Images)
+            </InkButton>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-openai-preset="gpt-image"
+              @click="applyOpenAiQuickTemplate('gpt-image')"
+            >
+              GPT-Image (Images)
+            </InkButton>
+          </div>
+        </div>
+
+        <div class="ink-field">
+          <span class="ink-field-label">接口协议</span>
+          <div class="ink-segmented" role="radiogroup" aria-label="OpenAI 生图接口协议">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.openaiApiMode === 'images' }"
+              data-ink-openai-api-mode="images"
+              @click="profileDraft.openaiApiMode = 'images'"
+            >
+              Images API (/images/generations)
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.openaiApiMode === 'chat' }"
+              data-ink-openai-api-mode="chat"
+              @click="profileDraft.openaiApiMode = 'chat'"
+            >
+              Chat 生图 (/chat/completions)
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-inline-row">
+          <div class="ink-inline-grow">
+            <InkInput
+              v-model="profileDraft.openaiModel"
+              label="模型名称"
+              placeholder="例如：gemini-2.5-flash-image / grok-imagine-image / gpt-image-1.5"
+              data-ink-input="openai-profile-model"
+            />
+          </div>
+          <InkButton
+            variant="secondary"
+            size="md"
+            :loading="fetchingOpenAiModels"
+            data-ink-action="fetch-openai-profile-models"
+            @click="handleFetchOpenAiProfileModels"
+          >
+            <SvgIcon name="refresh" :size="14" />
+            <span>拉取模型</span>
+          </InkButton>
+        </div>
+
+        <InkSelect
+          v-if="fetchedOpenAiModelOptions.length > 0"
+          :model-value="profileDraft.openaiModel"
+          :options="fetchedOpenAiModelOptions"
+          label="从已拉取列表快速选择模型"
+          placeholder="选择一个模型..."
+          data-ink-select="openai-fetched-models"
+          @update:model-value="(val) => { if (profileDraft) profileDraft.openaiModel = String(val); }"
+        />
+
+        <div class="ink-field">
+          <span class="ink-field-label">画幅传参方式</span>
+          <div class="ink-segmented" role="radiogroup" aria-label="画幅传参方式">
+            <button
+              v-for="item in OPENAI_SIZE_PARAM_ITEMS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': profileDraft.openaiSizeParam === item.value }"
+              :data-ink-openai-size-param="item.value"
+              @click="profileDraft.openaiSizeParam = item.value"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkSelect
+            v-if="profileDraft.openaiApiMode === 'images'"
+            :model-value="profileDraft.openaiResponseFormat"
+            :options="OPENAI_RESPONSE_FORMAT_OPTIONS"
+            label="响应格式"
+            data-ink-select="openai-response-format"
+            @update:model-value="(val) => { if (profileDraft) profileDraft.openaiResponseFormat = val as OpenAiImageResponseFormat; }"
+          />
+          <InkInput
+            v-model="profileDraft.openaiQuality"
+            label="画质 / 分辨率（可选）"
+            placeholder="例如：high / hd / 2K，留空不传"
+            data-ink-input="openai-quality"
+          />
+        </div>
+
+        <InkSwitch
+          v-if="profileDraft.openaiApiMode === 'chat'"
+          v-model="profileDraft.openaiStream"
+          label="流式接收 (stream)"
+          description="部分 Chat 生图中转站需要开启流式以防网关超时"
+          data-ink-switch="openai-stream"
+        />
+
+        <div
+          v-if="openaiExtraBodyHasSecrets"
+          class="ink-callout ink-callout--danger"
+          role="alert"
+          data-ink-openai-secret-warning
+        >
+          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+          <div class="ink-callout-body">
+            <span>检测到疑似密钥字段，请移除后再保存（密钥应在「API 连接」单独填写）。</span>
+          </div>
+        </div>
+
+        <InkTextarea
+          v-model="profileDraft.openaiExtraBodyJson"
+          label="附加请求参数 JSON（可选）"
+          placeholder='{"style": "vivid"}'
+          monospace
+          :rows="4"
+          :error="openaiExtraBodyValidation.status === 'error' ? openaiExtraBodyValidation.message : undefined"
+          :hint="openaiExtraBodyValidation.status !== 'error' ? openaiExtraBodyValidation.message : undefined"
+          data-ink-input="openai-extra-body"
+        />
+      </div>
+
       <!-- ComfyUI Workflow Editor -->
       <div v-else class="ink-editor-subblock" data-ink-comfy-panel>
         <div class="ink-section-head">
@@ -844,11 +1267,11 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
       </div>
 
       <div class="ink-editor-foot">
-        <InkButton variant="ghost" size="sm" @click="profileDraft = null">取消</InkButton>
+        <InkButton variant="ghost" size="sm" @click="cancelProfileEdit">取消</InkButton>
         <InkButton
           variant="primary"
           size="sm"
-          :disabled="profileDraft.backendType === 'comfyui' && (workflowHasSecrets || workflowValidation.status === 'error')"
+          :disabled="isSaveDisabled"
           data-ink-action="save-profile"
           @click="saveProfileDraft"
         >

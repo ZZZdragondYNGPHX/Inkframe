@@ -1,11 +1,13 @@
+import { parseOpenAiExtraBody } from '../backends/openai';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings } from '../core/presets';
+import { isValidCleanTagName } from '../core/textCleaner';
 import { NAI_MODEL_IDS, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { isServerImagePath } from '../st/files';
-import { containsSecretText, deleteSecret, isSecretField, readSecrets, setSecret } from './secrets';
-import { comfySecretKey, llmSecretKey, naiSecretKey } from './pipelineContract';
+import { assertNoSecrets, containsSecretText, deleteSecret, readSecrets, setSecret } from './secrets';
+import { imageSecretKey, llmSecretKey } from './pipelineContract';
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown, label: string): RecordValue {
@@ -55,6 +57,24 @@ function character(entry: unknown): RecordValue {
   return card;
 }
 
+function cleaningRules(value: unknown): RecordValue[] {
+  return rows(value, '正文清洗规则', entry => {
+    const rule = pick(entry, ['id', 'name', 'enabled', 'builtin', 'mode', 'tagName', 'pattern', 'flags', 'action', 'replaceWith', 'order'], '清洗规则');
+    bool(rule.enabled, 'enabled');
+    if (rule.builtin !== undefined) bool(rule.builtin, 'builtin');
+    oneOf(rule.mode, ['tag_name', 'custom_regex'], 'mode');
+    oneOf(rule.action, ['drop_block', 'unwrap_keep'], 'action');
+    number(rule.order, -1_000_000, 1_000_000, 'order');
+    for (const key of ['tagName', 'pattern', 'flags', 'replaceWith']) if (rule[key] !== undefined) text(rule[key], key);
+    if (rule.mode === 'tag_name' && (typeof rule.tagName !== 'string' || !isValidCleanTagName(rule.tagName))) throw new Error('tagName 必须为有效标签名');
+    if (rule.mode === 'custom_regex') {
+      if (typeof rule.pattern !== 'string' || !rule.pattern) throw new Error('pattern 不得为空');
+      try { new RegExp(rule.pattern, rule.flags as string | undefined); } catch { throw new Error('清洗正则或 flags 无效'); }
+    }
+    return rule;
+  });
+}
+
 export function validateSettings(input: unknown): InkframeSettings {
   const value = { ...createDefaultSettings(), ...object(input, '配置') } as RecordValue;
   oneOf(value.version, [1], 'version');
@@ -64,6 +84,22 @@ export function validateSettings(input: unknown): InkframeSettings {
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
   number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
   number(value.imageHistoryLimit, 50, 5000, 'imageHistoryLimit', true);
+  const cleaning = pick(value.textCleaning, ['enabled', 'stripInvisibleChars', 'rules', 'presets'], 'textCleaning');
+  if (cleaning.enabled === undefined) cleaning.enabled = true;
+  if (cleaning.stripInvisibleChars === undefined) cleaning.stripInvisibleChars = true;
+  bool(cleaning.enabled, 'textCleaning.enabled'); bool(cleaning.stripInvisibleChars, 'stripInvisibleChars');
+  cleaning.rules = cleaningRules(cleaning.rules);
+  cleaning.presets = rows(cleaning.presets === undefined ? [] : cleaning.presets, '正文清洗预设', entry => {
+    const preset = pick(entry, ['id', 'name', 'description', 'builtin', 'stripInvisibleChars', 'rules'], '清洗预设');
+    text(preset.name, '预设名称');
+    if (!(preset.name as string).trim()) throw new Error('预设名称不得为空');
+    if (preset.description !== undefined) text(preset.description, 'description');
+    if (preset.builtin !== undefined) bool(preset.builtin, 'builtin');
+    bool(preset.stripInvisibleChars, 'stripInvisibleChars');
+    preset.rules = cleaningRules(preset.rules);
+    return preset;
+  });
+  value.textCleaning = cleaning;
   value.llmConnections = rows(value.llmConnections, 'LLM 连接', entry => {
     const row = pick(entry, ['id', 'name', 'mode', 'baseUrl', 'model', 'stream', 'temperature', 'maxTokens', 'timeoutMs'], 'LLM 连接');
     oneOf(row.mode, ['custom', 'st_main'], 'LLM mode');
@@ -74,15 +110,15 @@ export function validateSettings(input: unknown): InkframeSettings {
   });
   value.imageConnections = rows(value.imageConnections, '生图连接', entry => {
     const row = pick(entry, ['id', 'name', 'type', 'endpoint', 'autoAppendPath', 'channel', 'authHeaderName', 'timeoutMs'], '生图连接');
-    oneOf(row.type, ['nai', 'comfyui'], 'backend'); text(row.endpoint, 'endpoint'); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
+    oneOf(row.type, ['nai', 'comfyui', 'openai'], 'backend'); text(row.endpoint, 'endpoint'); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
     if (containsSecretText(row.endpoint as string)) throw new Error('生图连接地址不得包含密钥或凭据，请在本机密钥栏单独填写');
-    if (row.type === 'nai') { bool(row.autoAppendPath, 'autoAppendPath'); delete row.channel; delete row.authHeaderName; }
+    if (row.type !== 'comfyui') { bool(row.autoAppendPath, 'autoAppendPath'); delete row.channel; delete row.authHeaderName; }
     else { oneOf(row.channel, ['st_proxy', 'direct'], 'ComfyUI channel'); if (row.authHeaderName !== undefined) text(row.authHeaderName, 'authHeaderName'); delete row.autoAppendPath; }
     return row;
   });
   value.profiles = rows(value.profiles, '模型方案', entry => {
-    const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams'], '方案');
-    oneOf(row.backendType, ['nai', 'comfyui'], 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
+    const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams', 'openaiParams'], '方案');
+    oneOf(row.backendType, ['nai', 'comfyui', 'openai'], 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
     for (const key of ['connectionId', 'llmPresetId', 'defaultStylePresetId']) text(row[key], key);
     for (const key of ['defaultCustomWidth', 'defaultCustomHeight']) if (row[key] !== undefined) number(row[key], 64, 2048, key, true);
     if (row.backendType === 'nai') {
@@ -91,20 +127,34 @@ export function validateSettings(input: unknown): InkframeSettings {
       number(params.steps, 1, 50, 'steps', true); number(params.scale, 0, 100, 'scale'); number(params.cfgRescale, 0, 1, 'cfgRescale'); bool(params.useCharCaptions, 'useCharCaptions');
       if (params.seed !== undefined) number(params.seed, 0, Number.MAX_SAFE_INTEGER - 1, 'seed', true);
       if (params.varietyBoost !== undefined) bool(params.varietyBoost, 'varietyBoost');
-      row.naiParams = params; delete row.comfyParams;
+      row.naiParams = params; delete row.comfyParams; delete row.openaiParams;
+    } else if (row.backendType === 'openai') {
+      const params = pick(row.openaiParams, ['model', 'apiMode', 'sizeParam', 'responseFormat', 'quality', 'stream', 'extraBodyJson'], 'OpenAI 生图参数');
+      text(params.model, 'OpenAI model');
+      if (!(params.model as string).trim()) throw new Error('OpenAI model 不得为空');
+      oneOf(params.apiMode, ['images', 'chat'], 'apiMode');
+      oneOf(params.sizeParam, ['size', 'aspect_ratio', 'none'], 'sizeParam');
+      if (params.responseFormat !== undefined) oneOf(params.responseFormat, ['auto', 'b64_json', 'url'], 'responseFormat');
+      if (params.quality !== undefined) text(params.quality, 'quality');
+      if (params.stream !== undefined) bool(params.stream, 'stream');
+      if (params.extraBodyJson !== undefined) {
+        text(params.extraBodyJson, 'extraBodyJson');
+        parseOpenAiExtraBody(params.extraBodyJson as string);
+      }
+      row.openaiParams = params; delete row.naiParams; delete row.comfyParams;
     } else {
       row.comfyParams = pick(row.comfyParams, ['workflowJson'], 'ComfyUI 参数');
       const workflowJson = (row.comfyParams as RecordValue).workflowJson;
       text(workflowJson, 'workflowJson');
       assertNoSecrets(workflowJson);
-      delete row.naiParams;
+      delete row.naiParams; delete row.openaiParams;
     }
     return row;
   });
   value.llmPresets = rows(value.llmPresets, 'LLM 预设', entry => {
     const row = pick(entry, ['id', 'name', 'note', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
     if (row.note !== undefined) { text(row.note, 'note'); assertNoSecrets(row.note); }
-    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'custom'], 'targetHint');
+    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'openai', 'custom'], 'targetHint');
     for (const key of ['systemRules', 'extraRules', 'contextTemplate']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
@@ -156,14 +206,6 @@ export async function saveChatSettings(context = getStContext()): Promise<void> 
   context.chatMetadata.inkframe = { version: 1, characters: rows(chatSettings.characters, '聊天角色', character), ...(chatSettings.autoSelectOverride !== undefined ? { autoSelectOverride: chatSettings.autoSelectOverride } : {}), ...(chatSettings.autoGenerateOverride !== undefined ? { autoGenerateOverride: chatSettings.autoGenerateOverride } : {}) };
   await context.saveMetadata?.();
 }
-function assertNoSecrets(value: unknown): void {
-  if (typeof value === 'string' && containsSecretText(value)) throw new Error('配置含密钥字段或敏感请求头；请在本机密钥栏单独填写');
-  if (!value || typeof value !== 'object') return;
-  for (const [key, child] of Object.entries(value)) {
-    if (isSecretField(key)) throw new Error('导入配置含密钥字段；请在本机密钥栏单独填写');
-    assertNoSecrets(child);
-  }
-}
 export function exportSettings(value: InkframeSettings = settings): string {
   return JSON.stringify(validateSettings(value), null, 2);
 }
@@ -195,7 +237,7 @@ function buildConnectionFingerprints(config: InkframeSettings): Record<string, s
     map[llmSecretKey(conn.id)] = `llm|${conn.mode}|${normalizeEndpointForSecretCheck(conn.baseUrl)}`;
   }
   for (const conn of config.imageConnections) {
-    const key = conn.type === 'nai' ? naiSecretKey(conn.id) : comfySecretKey(conn.id);
+    const key = imageSecretKey(conn.type, conn.id);
     const extra = conn.type === 'comfyui' ? `|${conn.channel}|${conn.authHeaderName ?? ''}` : '';
     map[key] = `${conn.type}${extra}|${normalizeEndpointForSecretCheck(conn.endpoint)}`;
   }

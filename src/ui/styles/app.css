@@ -599,6 +599,20 @@
   word-break: break-all;
 }
 
+.ink-endpoint-preview--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.ink-endpoint-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .ink-endpoint-preview-err {
   color: var(--ink-danger);
 }
@@ -1423,6 +1437,118 @@
 }
 
 /* --------------------------------------------------------------------------
+ * Text Cleaning Page (Presets, Rules & Live Sandbox)
+ * -------------------------------------------------------------------------- */
+.ink-cleaning-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ink-cleaning-preset-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--ink-radius-md);
+  border: 1px solid var(--ink-border);
+  background: var(--ink-bg-elevated);
+  flex-wrap: wrap;
+  transition: border-color var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-cleaning-preset-card:hover {
+  border-color: var(--ink-border-strong);
+}
+
+.ink-cleaning-preset-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ink-cleaning-save-preset {
+  align-items: center;
+}
+
+.ink-cleaning-rule-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ink-cleaning-floor-picker {
+  min-width: 240px;
+  max-width: 340px;
+  flex: 1;
+}
+
+.ink-cleaning-sandbox-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ink-cleaning-sandbox-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ink-cleaning-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ink-cleaning-empty-hits {
+  padding: 18px 12px;
+  border-radius: var(--ink-radius-sm);
+  border: 1px dashed var(--ink-border);
+  background: var(--ink-bg-subtle);
+  color: var(--ink-text-muted);
+  font-size: var(--ink-text-xs);
+  text-align: center;
+}
+
+.ink-cleaning-hit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ink-cleaning-hit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: var(--ink-radius-sm);
+  border: 1px solid var(--ink-border);
+  background: var(--ink-bg-elevated);
+}
+
+.ink-cleaning-hit-rule {
+  font-size: var(--ink-text-xs);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+}
+
+.ink-cleaning-hit-excerpt {
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+/* --------------------------------------------------------------------------
  * Floating AnnotationBar Dock inside App.vue
  * -------------------------------------------------------------------------- */
 .ink-app-ann-bar-dock {
@@ -1538,5 +1664,15 @@
   .ink-gallery-grid {
     grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
     gap: 10px;
+  }
+
+  .ink-cleaning-preset-grid,
+  .ink-cleaning-sandbox-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ink-cleaning-floor-picker {
+    max-width: none;
+    width: 100%;
   }
 }

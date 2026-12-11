@@ -45,7 +45,12 @@ const profileOptions = computed<InkSelectOption<string>[]>(() =>
   settings.profiles.map((profile) => ({
     value: profile.id,
     label: profile.name,
-    subtitle: profile.backendType === 'nai' ? 'NovelAI' : 'ComfyUI',
+    subtitle:
+      profile.backendType === 'nai'
+        ? 'NovelAI'
+        : profile.backendType === 'openai'
+          ? 'OpenAI 兼容'
+          : 'ComfyUI',
   })),
 );
 

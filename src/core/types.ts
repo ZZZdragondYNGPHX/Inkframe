@@ -6,7 +6,7 @@
 export type ThemeMode = 'auto' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export type BackendType = 'nai' | 'comfyui';
+export type BackendType = 'nai' | 'comfyui' | 'openai';
 export type PromptMode = 'tags' | 'hybrid' | 'natural';
 export type SizePreset = 'portrait' | 'landscape' | 'square' | 'custom';
 
@@ -60,7 +60,16 @@ export interface ComfyConnection {
   timeoutMs: number;
 }
 
-export type ImageConnection = NaiConnection | ComfyConnection;
+export interface OpenAiImageConnection {
+  id: string;
+  type: 'openai';
+  name: string;
+  endpoint: string;
+  autoAppendPath: boolean;
+  timeoutMs: number;
+}
+
+export type ImageConnection = NaiConnection | ComfyConnection | OpenAiImageConnection;
 
 // ============================================================================
 // 2. Model Profiles & Backend Params (NAI V4.5 / V5 ONLY + ComfyUI)
@@ -108,6 +117,19 @@ export interface ComfyProfileParams {
   workflowJson: string;
 }
 
+export type OpenAiImageApiMode = 'images' | 'chat';
+export type OpenAiImageSizeParam = 'size' | 'aspect_ratio' | 'none';
+export type OpenAiImageResponseFormat = 'auto' | 'b64_json' | 'url';
+export interface OpenAiImageParams {
+  model: string;
+  apiMode: OpenAiImageApiMode;
+  sizeParam: OpenAiImageSizeParam;
+  responseFormat?: OpenAiImageResponseFormat;
+  quality?: string;
+  stream?: boolean;
+  extraBodyJson?: string;
+}
+
 export interface ModelProfile {
   id: string;
   name: string;
@@ -121,13 +143,14 @@ export interface ModelProfile {
   defaultCustomHeight?: number;
   naiParams?: NaiSamplingParams;
   comfyParams?: ComfyProfileParams;
+  openaiParams?: OpenAiImageParams;
 }
 
 // ============================================================================
 // 3. LLM Prompt Presets & Style Presets
 // ============================================================================
 
-export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'custom';
+export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'openai' | 'custom';
 
 export interface LlmPromptPreset {
   id: string;
@@ -174,12 +197,58 @@ export interface CharacterCard {
 // 5. Settings & Chat Metadata
 // ============================================================================
 
+export type TextCleanAction = 'drop_block' | 'unwrap_keep';
+export interface TextCleanRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  builtin?: boolean;
+  mode: 'tag_name' | 'custom_regex';
+  tagName?: string;
+  pattern?: string;
+  flags?: string;
+  action: TextCleanAction;
+  replaceWith?: string;
+  order: number;
+}
+export interface TextCleanPreset {
+  id: string;
+  name: string;
+  description?: string;
+  builtin?: boolean;
+  stripInvisibleChars: boolean;
+  rules: TextCleanRule[];
+}
+export interface TextCleaningConfig {
+  enabled: boolean;
+  stripInvisibleChars: boolean;
+  rules: TextCleanRule[];
+  presets: TextCleanPreset[];
+}
+export interface RemovedTextSegment {
+  ruleId: string;
+  ruleName: string;
+  action: TextCleanAction;
+  raw: string;
+  content: string;
+}
+export interface TextCleanResult {
+  raw: string;
+  /** Original UTF-16 offsets; -1 denotes text synthesized by a replacement. */
+  sourceOffsets: number[];
+  cleanedText: string;
+  removedSegments: RemovedTextSegment[];
+  appliedRuleIds: string[];
+  warnings: string[];
+}
+
 export interface InkframeSettings {
   version: 1;
   theme: ThemeMode;
   showFloatingBall: boolean;
   activeLlmConnectionId: string;
   activeProfileId: string;
+  textCleaning: TextCleaningConfig;
   contextPreviousMessages: number; // 0..5, default 1
   autoSelectOnAssistantMessage: boolean;
   autoSelectMaxSentences: number; // 1..5, default 2
@@ -277,6 +346,7 @@ export interface GenerationParamsSnapshot {
   height?: number;
   seed?: number;
   durationMs?: number;
+  openaiParams?: { model: string; apiMode: OpenAiImageApiMode; sizeParam: OpenAiImageSizeParam; quality?: string };
   naiParams?: {
     model: NaiModelId;
     steps: number;

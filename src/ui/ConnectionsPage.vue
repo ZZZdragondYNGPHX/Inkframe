@@ -1,16 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import type {
+  BackendType,
   ComfyChannel,
   ComfyConnection,
+  ImageConnection,
   LlmConnection,
   LlmConnectionMode,
   NaiConnection,
+  OpenAiImageConnection,
 } from '../core/types';
 import { resolveNaiEndpoint } from '../backends/nai';
+import {
+  fetchOpenAiImageModels,
+  resolveOpenAiImageEndpoint,
+} from '../backends/openai';
 import { fetchLlmModels, testLlmConnection } from '../st/llmProxy';
 import { getSecret } from '../state/secrets';
-import { comfySecretKey, llmSecretKey, naiSecretKey } from '../state/pipelineContract';
+import {
+  comfySecretKey,
+  imageSecretKey,
+  llmSecretKey,
+  naiSecretKey,
+  openaiSecretKey,
+} from '../state/pipelineContract';
 import { removeConnectionSecret, saveConnectionSecret, settings } from '../state/settings';
 import {
   InkButton,
@@ -38,6 +51,9 @@ const naiConnections = computed(() =>
 const comfyConnections = computed(() =>
   settings.imageConnections.filter((conn): conn is ComfyConnection => conn.type === 'comfyui'),
 );
+const openaiConnections = computed(() =>
+  settings.imageConnections.filter((conn): conn is OpenAiImageConnection => conn.type === 'openai'),
+);
 
 function hasLocalSecret(secretKey: string): boolean {
   void secretRevision.value;
@@ -56,7 +72,7 @@ function readLocalSecretSafe(secretKey: string): string {
   }
 }
 
-function defaultImageConnectionId(type: 'nai' | 'comfyui'): string {
+function defaultImageConnectionId(type: BackendType): string {
   const activeProfile = settings.profiles.find((p) => p.id === settings.activeProfileId);
   if (activeProfile && activeProfile.backendType === type && activeProfile.connectionId) {
     return activeProfile.connectionId;
@@ -90,11 +106,36 @@ const fetchingModels = ref(false);
 const testingLlm = ref(false);
 const llmTestResult = ref<{ ok: boolean; message: string } | null>(null);
 
+let llmFetchToken = 0;
+let llmFetchAbortController: AbortController | null = null;
+let llmTestToken = 0;
+let llmTestAbortController: AbortController | null = null;
+
+function invalidateLlmFetch(): void {
+  llmFetchToken += 1;
+  llmFetchAbortController?.abort();
+  llmFetchAbortController = null;
+  fetchingModels.value = false;
+}
+
+function invalidateLlmTest(): void {
+  llmTestToken += 1;
+  llmTestAbortController?.abort();
+  llmTestAbortController = null;
+  testingLlm.value = false;
+}
+
+function invalidateLlmAsync(): void {
+  invalidateLlmFetch();
+  invalidateLlmTest();
+}
+
 const fetchedModelOptions = computed<InkSelectOption<string>[]>(() =>
   fetchedModels.value.map((m) => ({ value: m, label: m })),
 );
 
 function startCreateLlm(): void {
+  invalidateLlmAsync();
   fetchedModels.value = [];
   llmTestResult.value = null;
   llmDraft.value = {
@@ -113,6 +154,7 @@ function startCreateLlm(): void {
 }
 
 function startEditLlm(conn: LlmConnection): void {
+  invalidateLlmAsync();
   fetchedModels.value = [];
   llmTestResult.value = null;
   llmDraft.value = {
@@ -130,7 +172,17 @@ function startEditLlm(conn: LlmConnection): void {
   };
 }
 
+function handleLlmModeChange(nextMode: LlmConnectionMode): void {
+  const draft = llmDraft.value;
+  if (!draft || draft.mode === nextMode) return;
+  invalidateLlmAsync();
+  draft.mode = nextMode;
+  fetchedModels.value = [];
+  llmTestResult.value = null;
+}
+
 function cancelLlmEdit(): void {
+  invalidateLlmAsync();
   llmDraft.value = null;
   fetchedModels.value = [];
   llmTestResult.value = null;
@@ -223,46 +275,68 @@ async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
 async function handleFetchLlmModels(): Promise<void> {
   const draft = llmDraft.value;
   if (!draft) return;
+  invalidateLlmAsync();
+  const token = llmFetchToken;
+  const expectedDraftId = draft.id;
+  const controller = new AbortController();
+  llmFetchAbortController = controller;
   fetchingModels.value = true;
   llmTestResult.value = null;
   try {
     const models = await fetchLlmModels({
       connection: buildLlmFromDraft(draft),
       secret: draft.secret.trim(),
+      signal: controller.signal,
     });
+    if (token !== llmFetchToken || llmDraft.value?.id !== expectedDraftId) return;
     fetchedModels.value = models;
-    if (models.length > 0 && !draft.model.trim()) {
-      draft.model = models[0]!;
+    if (models.length > 0 && !llmDraft.value.model.trim()) {
+      llmDraft.value.model = models[0]!;
     }
     toast.success(`已拉取 ${models.length} 个可用模型`);
   } catch (error) {
+    if (token !== llmFetchToken || llmDraft.value?.id !== expectedDraftId) return;
     const msg = error instanceof Error ? error.message : String(error);
     toast.error(`拉取模型失败：${msg}`);
   } finally {
-    fetchingModels.value = false;
+    if (token === llmFetchToken) {
+      llmFetchAbortController = null;
+      fetchingModels.value = false;
+    }
   }
 }
 
 async function handleTestLlmConnection(): Promise<void> {
   const draft = llmDraft.value;
   if (!draft) return;
+  invalidateLlmAsync();
+  const token = llmTestToken;
+  const expectedDraftId = draft.id;
+  const controller = new AbortController();
+  llmTestAbortController = controller;
   testingLlm.value = true;
   llmTestResult.value = null;
   try {
     const result = await testLlmConnection({
       connection: buildLlmFromDraft(draft),
       secret: draft.secret.trim(),
+      signal: controller.signal,
     });
+    if (token !== llmTestToken || llmDraft.value?.id !== expectedDraftId) return;
     fetchedModels.value = result.models;
     const msg = `连通正常（发现 ${result.models.length} 个模型）`;
     llmTestResult.value = { ok: true, message: msg };
     toast.success(msg);
   } catch (error) {
+    if (token !== llmTestToken || llmDraft.value?.id !== expectedDraftId) return;
     const msg = error instanceof Error ? error.message : String(error);
     llmTestResult.value = { ok: false, message: msg };
     toast.error(`连通性测试失败：${msg}`);
   } finally {
-    testingLlm.value = false;
+    if (token === llmTestToken) {
+      llmTestAbortController = null;
+      testingLlm.value = false;
+    }
   }
 }
 
@@ -447,10 +521,178 @@ function saveComfyDraft(): void {
 }
 
 // ============================================================================
+// 4. OpenAI-Compatible Image Connection Editor
+// ============================================================================
+
+interface OpenAiDraft {
+  id: string;
+  isNew: boolean;
+  name: string;
+  endpoint: string;
+  autoAppendPath: boolean;
+  secret: string;
+  timeoutSec: string;
+}
+
+const openaiDraft = ref<OpenAiDraft | null>(null);
+const testingOpenAi = ref(false);
+const openaiTestResult = ref<{ ok: boolean; message: string; models?: string[] } | null>(null);
+
+let openaiTestToken = 0;
+let openaiTestAbortController: AbortController | null = null;
+
+function invalidateOpenAiTest(): void {
+  openaiTestToken += 1;
+  openaiTestAbortController?.abort();
+  openaiTestAbortController = null;
+  testingOpenAi.value = false;
+}
+
+onBeforeUnmount(() => {
+  invalidateLlmAsync();
+  invalidateOpenAiTest();
+});
+
+function buildOpenAiFromDraft(draft: OpenAiDraft): OpenAiImageConnection {
+  const timeoutSec = Math.max(1, Math.min(3600, Math.round(Number(draft.timeoutSec) || 120)));
+  return {
+    id: draft.id,
+    type: 'openai',
+    name: draft.name.trim() || '未命名 OpenAI 兼容生图',
+    endpoint: draft.endpoint.trim(),
+    autoAppendPath: draft.autoAppendPath,
+    timeoutMs: timeoutSec * 1000,
+  };
+}
+
+const openaiResolvedPreview = computed<{
+  ok: boolean;
+  imagesUrl?: string;
+  chatUrl?: string;
+  error?: string;
+}>(() => {
+  const draft = openaiDraft.value;
+  if (!draft) return { ok: true, imagesUrl: '', chatUrl: '' };
+  if (!draft.endpoint.trim()) {
+    return { ok: false, error: '请输入 HTTP(S) Base URL' };
+  }
+  const previewConn = buildOpenAiFromDraft(draft);
+  try {
+    return {
+      ok: true,
+      imagesUrl: resolveOpenAiImageEndpoint(previewConn, 'images'),
+      chatUrl: resolveOpenAiImageEndpoint(previewConn, 'chat'),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : '地址格式无效',
+    };
+  }
+});
+
+function startCreateOpenAi(): void {
+  invalidateOpenAiTest();
+  openaiTestResult.value = null;
+  openaiDraft.value = {
+    id: createUid('openai'),
+    isNew: true,
+    name: `OpenAI 兼容生图 ${openaiConnections.value.length + 1}`,
+    endpoint: 'https://api.openai.com/v1',
+    autoAppendPath: true,
+    secret: '',
+    timeoutSec: '120',
+  };
+}
+
+function startEditOpenAi(conn: OpenAiImageConnection): void {
+  invalidateOpenAiTest();
+  openaiTestResult.value = null;
+  openaiDraft.value = {
+    id: conn.id,
+    isNew: false,
+    name: conn.name,
+    endpoint: conn.endpoint,
+    autoAppendPath: conn.autoAppendPath,
+    secret: readLocalSecretSafe(openaiSecretKey(conn.id)),
+    timeoutSec: String(Math.max(1, Math.round(conn.timeoutMs / 1000))),
+  };
+}
+
+function cancelOpenAiEdit(): void {
+  invalidateOpenAiTest();
+  openaiDraft.value = null;
+  openaiTestResult.value = null;
+}
+
+function saveOpenAiDraft(): void {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  const next = buildOpenAiFromDraft(draft);
+
+  const idx = settings.imageConnections.findIndex((c) => c.id === next.id);
+  const previous = idx >= 0 ? { ...settings.imageConnections[idx]! } : null;
+  if (idx >= 0) {
+    settings.imageConnections.splice(idx, 1, next);
+  } else {
+    settings.imageConnections.push(next);
+  }
+
+  if (!persistSettings(toast)) {
+    if (previous && idx >= 0) {
+      settings.imageConnections.splice(idx, 1, previous);
+    } else if (idx === -1) {
+      const addedIdx = settings.imageConnections.findIndex((c) => c.id === next.id);
+      if (addedIdx >= 0) settings.imageConnections.splice(addedIdx, 1);
+    }
+    return;
+  }
+
+  // Strictly persist API key ONLY in localStorage via secrets store (never on settings).
+  saveConnectionSecret(openaiSecretKey(next.id), draft.secret);
+  secretRevision.value += 1;
+  toast.success(`已保存 OpenAI 兼容连接「${next.name}」`);
+  cancelOpenAiEdit();
+}
+
+async function handleTestOpenAiModels(): Promise<void> {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  invalidateOpenAiTest();
+  const token = openaiTestToken;
+  const expectedDraftId = draft.id;
+  const controller = new AbortController();
+  openaiTestAbortController = controller;
+  testingOpenAi.value = true;
+  openaiTestResult.value = null;
+  try {
+    const models = await fetchOpenAiImageModels(
+      buildOpenAiFromDraft(draft),
+      draft.secret.trim(),
+      controller.signal,
+    );
+    if (token !== openaiTestToken || openaiDraft.value?.id !== expectedDraftId) return;
+    const msg = `连通正常（发现 ${models.length} 个模型）`;
+    openaiTestResult.value = { ok: true, message: msg, models };
+    toast.success(msg);
+  } catch (error) {
+    if (token !== openaiTestToken || openaiDraft.value?.id !== expectedDraftId) return;
+    const msg = error instanceof Error ? error.message : String(error);
+    openaiTestResult.value = { ok: false, message: msg };
+    toast.error(`测试拉取模型失败：${msg}`);
+  } finally {
+    if (token === openaiTestToken) {
+      openaiTestAbortController = null;
+      testingOpenAi.value = false;
+    }
+  }
+}
+
+// ============================================================================
 // Shared Image Connection Actions (Set Default / Delete)
 // ============================================================================
 
-function setDefaultImageConnection(conn: NaiConnection | ComfyConnection): void {
+function setDefaultImageConnection(conn: ImageConnection): void {
   const activeProfile = settings.profiles.find((p) => p.id === settings.activeProfileId);
   const targetProfile =
     activeProfile && activeProfile.backendType === conn.type
@@ -476,8 +718,13 @@ function setDefaultImageConnection(conn: NaiConnection | ComfyConnection): void 
   }
 }
 
-async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Promise<void> {
-  const label = conn.type === 'nai' ? 'NovelAI 站点' : 'ComfyUI 服务器';
+async function deleteImageConnection(conn: ImageConnection): Promise<void> {
+  const label =
+    conn.type === 'nai'
+      ? 'NovelAI 站点'
+      : conn.type === 'openai'
+        ? 'OpenAI 兼容生图连接'
+        : 'ComfyUI 服务器';
   const accepted = await confirm({
     title: `删除${label}`,
     message: `确定删除「${conn.name}」吗？同时会清理本机保存的对应密钥。`,
@@ -490,7 +737,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
   if (idx >= 0) {
     settings.imageConnections.splice(idx, 1);
   }
-  removeConnectionSecret(conn.type === 'nai' ? naiSecretKey(conn.id) : comfySecretKey(conn.id));
+  removeConnectionSecret(imageSecretKey(conn.type, conn.id));
   secretRevision.value += 1;
 
   const fallbackId =
@@ -503,6 +750,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
 
   if (conn.type === 'nai' && naiDraft.value?.id === conn.id) naiDraft.value = null;
   if (conn.type === 'comfyui' && comfyDraft.value?.id === conn.id) comfyDraft.value = null;
+  if (conn.type === 'openai' && openaiDraft.value?.id === conn.id) cancelOpenAiEdit();
 
   if (persistSettings(toast)) {
     toast.success(`已删除「${conn.name}」并清理本机密钥`);
@@ -650,7 +898,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
                 class="ink-segmented-btn"
                 :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'custom' }"
                 data-ink-llm-mode="custom"
-                @click="llmDraft.mode = 'custom'"
+                @click="handleLlmModeChange('custom')"
               >
                 自定义 OpenAI 兼容反代
               </button>
@@ -659,7 +907,7 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
                 class="ink-segmented-btn"
                 :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'st_main' }"
                 data-ink-llm-mode="st_main"
-                @click="llmDraft.mode = 'st_main'"
+                @click="handleLlmModeChange('st_main')"
               >
                 跟随酒馆主 API
               </button>
@@ -1173,6 +1421,228 @@ async function deleteImageConnection(conn: NaiConnection | ComfyConnection): Pro
         <div class="ink-editor-foot">
           <InkButton variant="ghost" size="sm" @click="comfyDraft = null">取消</InkButton>
           <InkButton variant="primary" size="sm" data-ink-action="save-comfy" @click="saveComfyDraft">
+            保存连接
+          </InkButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- Group 4: OpenAI-Compatible Image Connections                       -->
+    <!-- ================================================================== -->
+    <section class="ink-section" data-ink-section="openai">
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">
+          <SvgIcon name="link" :size="15" />
+          <span>OpenAI 兼容生图</span>
+        </h3>
+        <InkButton
+          variant="secondary"
+          size="sm"
+          data-ink-action="add-openai"
+          @click="startCreateOpenAi"
+        >
+          <SvgIcon name="plus" :size="14" />
+          <span>新建连接</span>
+        </InkButton>
+      </div>
+
+      <InkEmptyState
+        v-if="openaiConnections.length === 0 && !openaiDraft"
+        compact
+        icon="link"
+        title="暂无 OpenAI 兼容生图连接"
+      >
+        <InkButton variant="primary" size="sm" @click="startCreateOpenAi">
+          <SvgIcon name="plus" :size="14" />
+          <span>新建连接</span>
+        </InkButton>
+      </InkEmptyState>
+
+      <div v-else-if="openaiConnections.length > 0" class="ink-list">
+        <div
+          v-for="conn in openaiConnections"
+          :key="conn.id"
+          class="ink-list-row"
+          :class="{ 'ink-list-row--editing': openaiDraft?.id === conn.id }"
+          :data-ink-openai-id="conn.id"
+        >
+          <div class="ink-list-main">
+            <div class="ink-list-title-line">
+              <span class="ink-list-title">{{ conn.name }}</span>
+              <span
+                v-if="defaultImageConnectionId('openai') === conn.id"
+                class="ink-badge ink-badge--accent"
+              >
+                默认
+              </span>
+              <span
+                class="ink-badge"
+                :class="
+                  hasLocalSecret(openaiSecretKey(conn.id))
+                    ? 'ink-badge--success'
+                    : 'ink-badge--warning'
+                "
+              >
+                {{ hasLocalSecret(openaiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
+              </span>
+            </div>
+            <div class="ink-list-meta">
+              <span class="ink-list-mono">{{ conn.endpoint }}</span>
+              <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+              <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+            </div>
+          </div>
+
+          <div class="ink-list-actions">
+            <InkButton
+              v-if="defaultImageConnectionId('openai') !== conn.id"
+              variant="ghost"
+              size="sm"
+              data-ink-action="set-default-openai"
+              @click="setDefaultImageConnection(conn)"
+            >
+              设为默认
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="edit-openai"
+              @click="startEditOpenAi(conn)"
+            >
+              <SvgIcon name="edit" :size="13" />
+              <span>编辑</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="delete-openai"
+              @click="deleteImageConnection(conn)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>删除</span>
+            </InkButton>
+          </div>
+        </div>
+      </div>
+
+      <!-- OpenAI Image Editor -->
+      <div v-if="openaiDraft" class="ink-editor" data-ink-editor="openai">
+        <div class="ink-editor-head">
+          <h4 class="ink-editor-title">
+            {{ openaiDraft.isNew ? '新建 OpenAI 兼容生图连接' : '编辑 OpenAI 兼容生图连接' }}
+          </h4>
+          <InkButton variant="ghost" size="sm" icon-only aria-label="取消编辑" @click="cancelOpenAiEdit">
+            <SvgIcon name="close" :size="15" />
+          </InkButton>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkInput
+            v-model="openaiDraft.name"
+            label="连接名称"
+            placeholder="例如：Nano Banana 中转 / Grok / OpenAI 官方"
+            data-ink-input="openai-name"
+          />
+          <InkInput
+            v-model="openaiDraft.endpoint"
+            type="url"
+            label="Base URL"
+            placeholder="https://api.openai.com/v1 或 https://api.x.ai/v1 或中转站地址"
+            data-ink-input="openai-endpoint"
+          />
+        </div>
+
+        <InkSwitch
+          v-model="openaiDraft.autoAppendPath"
+          label="自动补全 /images/generations 或 /chat/completions"
+          data-ink-switch="openai-auto-append"
+        />
+
+        <div class="ink-endpoint-preview ink-endpoint-preview--stack" data-ink-openai-resolved>
+          <template v-if="openaiResolvedPreview.ok">
+            <div class="ink-endpoint-preview-row">
+              <span class="ink-endpoint-preview-label">Images API 预览</span>
+              <span class="ink-endpoint-preview-url" data-ink-openai-preview-images>
+                {{ openaiResolvedPreview.imagesUrl }}
+              </span>
+            </div>
+            <div class="ink-endpoint-preview-row">
+              <span class="ink-endpoint-preview-label">Chat 生图预览</span>
+              <span class="ink-endpoint-preview-url" data-ink-openai-preview-chat>
+                {{ openaiResolvedPreview.chatUrl }}
+              </span>
+            </div>
+          </template>
+          <span v-else class="ink-endpoint-preview-err">{{ openaiResolvedPreview.error }}</span>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkInput
+            v-model="openaiDraft.secret"
+            type="password"
+            label="API Key（本机保存）"
+            placeholder="sk-..."
+            autocomplete="off"
+            hint="仅存本机浏览器，不随设置导出"
+            data-ink-input="openai-secret"
+          />
+          <InkInput
+            v-model="openaiDraft.timeoutSec"
+            type="number"
+            label="超时时间（秒）"
+            :min="1"
+            :max="3600"
+            step="10"
+          />
+        </div>
+
+        <div class="ink-page-actions">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            :loading="testingOpenAi"
+            data-ink-action="test-openai-models"
+            @click="handleTestOpenAiModels"
+          >
+            <SvgIcon name="refresh" :size="13" />
+            <span>测试并拉取模型</span>
+          </InkButton>
+        </div>
+
+        <div
+          v-if="openaiTestResult"
+          class="ink-callout"
+          :class="openaiTestResult.ok ? 'ink-callout--accent' : 'ink-callout--danger'"
+          data-ink-openai-test-result
+        >
+          <SvgIcon
+            :name="openaiTestResult.ok ? 'check' : 'alert'"
+            :size="15"
+            class="ink-callout-icon"
+          />
+          <div class="ink-callout-body">
+            <span class="ink-callout-title">{{ openaiTestResult.message }}</span>
+            <span
+              v-if="openaiTestResult.models && openaiTestResult.models.length > 0"
+              class="ink-list-mono"
+            >
+              {{ openaiTestResult.models.slice(0, 12).join(', ')
+              }}{{ openaiTestResult.models.length > 12 ? ` …（共 ${openaiTestResult.models.length} 个）` : '' }}
+            </span>
+          </div>
+        </div>
+
+        <div class="ink-callout ink-callout--warning">
+          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+          <div class="ink-callout-body">
+            <span>由浏览器直连目标接口，需目标站点开启 CORS 跨域或通过同源反代访问。</span>
+          </div>
+        </div>
+
+        <div class="ink-editor-foot">
+          <InkButton variant="ghost" size="sm" @click="cancelOpenAiEdit">取消</InkButton>
+          <InkButton variant="primary" size="sm" data-ink-action="save-openai" @click="saveOpenAiDraft">
             保存连接
           </InkButton>
         </div>

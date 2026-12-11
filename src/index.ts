@@ -12,6 +12,7 @@ import { closeLightbox, openLightbox } from './floor/lightboxState';
 import { createFloorActionHandlers, handleSwipeDeleted, hashMessageText, onFloorRefresh, runAutoSelectForMessage } from './state/pipeline';
 import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime';
 import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings } from './state/settings';
+import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
 import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
 import { observeChat } from './st/chatObserver';
 import { getChatId, getStContext, tryGetStContext } from './st/context';
@@ -57,6 +58,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
   cleanups = owned;
   try {
     loadSettings(context);
+    owned.push(registerInkframeTagCleanBridge());
     void loadImageHistory().catch(() => {});
     ensureHostStyles();
     owned.push(() => removeHostStyles());

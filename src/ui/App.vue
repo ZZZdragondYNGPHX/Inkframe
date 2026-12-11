@@ -24,6 +24,7 @@ import GalleryPage from './GalleryPage.vue';
 import PresetsPage from './PresetsPage.vue';
 import ProfilesPage from './ProfilesPage.vue';
 import SettingsPage from './SettingsPage.vue';
+import TextCleaningPage from './TextCleaningPage.vue';
 import {
   SETTINGS_NAV_ITEMS,
   closeSettings,
@@ -165,6 +166,7 @@ function handleAnnotationClearRangeAnchor(): void {
             <ProfilesPage v-else-if="uiState.activeTab === 'profiles'" />
             <PresetsPage v-else-if="uiState.activeTab === 'presets'" />
             <CharactersPage v-else-if="uiState.activeTab === 'characters'" />
+            <TextCleaningPage v-else-if="uiState.activeTab === 'cleaning'" />
             <GalleryPage v-else-if="uiState.activeTab === 'gallery'" />
             <DebugLogPage v-else-if="uiState.activeTab === 'debug'" />
             <SettingsPage v-else />
