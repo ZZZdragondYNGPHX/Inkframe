@@ -181,6 +181,8 @@ export interface CharacterCard {
   id: string;
   name: string;
   avatarImage?: string;
+  /** Optional server-stored portrait path used as visual identity anchor (falls back to avatarImage when enabled). */
+  referenceImage?: string;
   aliases: string[];
   briefNote?: string;
   staticTraits: {
@@ -254,6 +256,12 @@ export interface InkframeSettings {
   autoSelectMaxSentences: number; // 1..5, default 2
   autoGenerateAfterPrompt: boolean;
   imageHistoryLimit: number;
+  /** V2: Enable causal visual continuity ledger & cross-floor ripple tracking (default true). */
+  continuityEnabled?: boolean;
+  /** V2: Enable native spatial coordinates in Director Stage when supported (default true). */
+  directorUseCoordsByDefault?: boolean;
+  /** V2: Auto-attach character referenceImage/avatarImage as visual reference (opt-in due to backend ref cost). */
+  autoAttachCharacterRefs?: boolean;
   llmConnections: LlmConnection[];
   imageConnections: ImageConnection[];
   profiles: ModelProfile[];
@@ -266,6 +274,8 @@ export interface InkframeChatMetadata {
   version: 1;
   autoSelectOverride?: boolean;
   autoGenerateOverride?: boolean;
+  continuityOverride?: boolean;
+  chronicle?: ChronicleConfig;
   characters: CharacterCard[];
 }
 
@@ -293,10 +303,20 @@ export interface TextAnchor {
   semanticDismissedQuote?: string;
 }
 
+export type DynamicResolutionMode = 'default' | 'resolved' | 'empty';
+
+export type DynamicResolution =
+  | { mode: 'default' }
+  | { mode: 'resolved'; text: string }
+  | { mode: 'empty' };
+
 export interface DraftCharacterSlot {
+  slotId?: string;
   cardId?: string;
   name: string;
   dynamicOverride?: string;
+  /** Explicit dynamic handling: 'empty' suppresses defaultDynamic fallback (e.g. removed coat). */
+  dynamicMode?: DynamicResolutionMode;
   negative?: string;
 }
 
@@ -310,13 +330,15 @@ export interface PromptDraft {
   nlPrompt?: string;
   negativeOverride?: string;
   characters: DraftCharacterSlot[];
+  /** V2: Optional structured director framing, blocking coordinates & visual references. */
+  shot?: ShotSpec;
 }
 
 export interface FinalPromptSnapshot {
   positive: string;
   nl?: string;
   negative: string;
-  charCaptions?: Array<{ positive: string; negative: string }>;
+  charCaptions?: Array<{ positive: string; negative: string; center?: { x: number; y: number } }>;
 }
 
 export interface ImageCandidate {
@@ -329,8 +351,12 @@ export interface ImageCandidate {
   seed?: number;
   width?: number;
   height?: number;
+  /** Exact quote text frozen when this candidate was generated (prevents floor vs gallery mismatch after re-sync). */
+  quoteSnapshot?: string;
   finalPromptSnapshot: FinalPromptSnapshot;
   paramsSnapshot?: GenerationParamsSnapshot;
+  lineage?: CandidateLineage;
+  critique?: VisualCritique;
 }
 
 export interface GenerationParamsSnapshot {
@@ -400,12 +426,320 @@ export interface SentenceAnnotation {
 
 export interface SwipeInkframeBucket {
   autoPlannedHash?: string;
+  swipeUid?: string;
+  ledger?: LedgerNode[];
+  storyboards?: StoryboardPage[];
+  sceneAnchorImage?: string;
+  sceneAnchorMeta?: {
+    sceneId: string;
+    sourceCandidateId?: string;
+    cutOffset?: number;
+  };
   annotations: SentenceAnnotation[];
 }
 
 export interface MessageInkframeData {
   version: 1;
+  messageUid?: string;
   bySwipe: Record<string, SwipeInkframeBucket>;
+}
+
+// ============================================================================
+// 9. V2 Causal Visual Continuity Ledger, Director Stage, Critique, Storyboard & Chronicle
+// ============================================================================
+
+export type VisualFactCategory =
+  | 'wardrobe'
+  | 'hair'
+  | 'condition'
+  | 'held_item'
+  | 'location'
+  | 'time_of_day'
+  | 'weather'
+  | 'lighting'
+  | 'atmosphere'
+  | 'prop';
+
+export type VisualFactScope = 'persistent' | 'scene' | 'shot';
+export type VisualFactSource = 'explicit' | 'inferred' | 'user';
+export type VisualEventOperation = 'set' | 'clear' | 'transfer' | 'enter_scene' | 'leave_scene';
+
+export interface VisualEvidenceRef {
+  messageId?: number;
+  messageUid?: string;
+  swipeId?: string;
+  swipeUid?: string;
+  quote: string;
+  start?: number;
+  end?: number;
+}
+
+export interface VisualFact {
+  id: string;
+  /** 'scene' for scene facts, 'char:<nameOrId>' for character facts, 'obj:<key>' for tracked props. */
+  entityId: string;
+  entityLabel: string;
+  category: VisualFactCategory;
+  field: string;
+  value: string;
+  scope: VisualFactScope;
+  source: VisualFactSource;
+  sourceEventId?: string;
+  pinned?: boolean;
+  evidence?: VisualEvidenceRef;
+  updatedAt: number;
+}
+
+export interface VisualEvent {
+  id: string;
+  operation: VisualEventOperation;
+  entityId: string;
+  entityLabel: string;
+  category: VisualFactCategory;
+  field: string;
+  value?: string;
+  /** Target entity for atomic 'transfer' operations (e.g. prop handed to another character). */
+  targetEntityId?: string;
+  targetEntityLabel?: string;
+  scope: VisualFactScope;
+  source: VisualFactSource;
+  /** Optional stable annotation owner for shot-scoped events so deleting an annotation drops its shot fact. */
+  annotationId?: string;
+  /** UTF-16 offset within the message where this event takes effect (intra-floor ordering). */
+  effectiveOffset: number;
+  evidenceQuote?: string;
+  createdAt: number;
+}
+
+export interface LedgerNode {
+  id: string;
+  schemaVersion: 1;
+  messageUid: string;
+  swipeUid: string;
+  sourceHash: string;
+  parentDigest: string;
+  nodeDigest: string;
+  readThrough: number;
+  coverage: 'complete' | 'partial' | 'manual';
+  events: VisualEvent[];
+  createdAt: number;
+}
+
+export interface VisualState {
+  sceneId: string;
+  historyDigest: string;
+  scene: Record<string, VisualFact>;
+  characters: Record<string, Record<string, VisualFact>>;
+  /** Explicitly cleared character fields (prevents defaultDynamic fallback resurrection). */
+  clearedCharacterFields: Record<string, string[]>;
+  objects: Record<string, VisualFact>;
+}
+
+export interface UsedFactSnapshot {
+  factId: string;
+  entityId: string;
+  entityLabel: string;
+  category: VisualFactCategory;
+  field: string;
+  value: string;
+  sourceMessageId?: number;
+  sourceQuote?: string;
+}
+
+export type ImpactReason =
+  | 'fact_changed'
+  | 'fact_cleared'
+  | 'fact_transferred'
+  | 'history_diverged'
+  | 'reference_missing';
+
+export interface ImpactDetail {
+  factId: string;
+  entityLabel: string;
+  field: string;
+  previousValue: string;
+  currentValue?: string;
+  reason: ImpactReason;
+  sourceMessageId?: number;
+  sourceQuote?: string;
+}
+
+export interface AnnotationImpact {
+  annotationId: string;
+  messageId: number;
+  swipeId: string;
+  candidateId?: string;
+  severity: 'high' | 'medium';
+  reasons: ImpactDetail[];
+  summary: string;
+}
+
+export type ShotFraming = 'auto' | 'close' | 'medium' | 'wide';
+export type ShotAngle = 'auto' | 'eye' | 'high' | 'low' | 'dutch';
+export type ShotRelation = 'new' | 'continue' | 'reverse' | 'detail' | 'scene_cut';
+export type SubjectDepth = 'front' | 'middle' | 'back';
+
+export interface ShotSubjectLayout {
+  slotId: string;
+  characterId?: string;
+  name: string;
+  /** Normalized stage center coordinates in [0.05, 0.95]. */
+  x: number;
+  y: number;
+  /** Relative normalized extent in [0.1, 1.0]. */
+  w: number;
+  h: number;
+  depth: SubjectDepth;
+  /** 'viewer' | 'left' | 'right' | another subject's slotId */
+  gazeTarget?: string;
+}
+
+export type VisualReferenceRole =
+  | 'identity'
+  | 'outfit'
+  | 'style'
+  | 'environment'
+  | 'composition'
+  | 'base'
+  | 'mask';
+
+export interface VisualReference {
+  id: string;
+  role: VisualReferenceRole;
+  /** Server-stored relative image path (never Base64 in persisted state). */
+  path: string;
+  characterId?: string;
+  sourceCandidateId?: string;
+  strength?: number;
+  fidelity?: number;
+  required?: boolean;
+  label?: string;
+}
+
+export interface ShotSpec {
+  framing: ShotFraming;
+  angle: ShotAngle;
+  relation: ShotRelation;
+  useCoords: boolean;
+  parentCandidateId?: string;
+  subjects: ShotSubjectLayout[];
+  references: VisualReference[];
+  editStrength?: number;
+  editNoise?: number;
+  editInstruction?: string;
+}
+
+export interface BackendCapabilities {
+  imageInputs: boolean;
+  identityReference: 'none' | 'global' | 'perSubject';
+  spatialControl: 'text' | 'centers' | 'regions';
+  editing: 'none' | 'instruction' | 'mask';
+  maxReferences: number;
+  notes: string[];
+}
+
+export type CritiqueStatus = 'pass' | 'fail' | 'uncertain' | 'not_visible';
+
+export interface CritiquePredicate {
+  id: string;
+  factId?: string;
+  category: string;
+  predicate: string;
+  weight: number;
+  precondition?: string;
+}
+
+export interface CritiqueFinding {
+  id: string;
+  predicateId: string;
+  factId?: string;
+  category: string;
+  predicate: string;
+  weight: number;
+  status: CritiqueStatus;
+  observation: string;
+  source: 'manual' | 'vision';
+  confidence?: number;
+  repairMode?: 'prompt' | 'edit' | 'inpaint';
+  repairHint?: string;
+}
+
+export interface VisualCritique {
+  candidateId: string;
+  createdAt: number;
+  source: 'manual' | 'vision';
+  findings: CritiqueFinding[];
+  /** Passed weight / judgeable weight in [0, 1]. */
+  passRate: number;
+  /** Judgeable weight / total weight in [0, 1]. */
+  coverageRate: number;
+}
+
+export interface CandidateLineage {
+  parentCandidateId?: string;
+  operation: 'generate' | 'img2img' | 'edit' | 'inpaint';
+  historyDigest?: string;
+  usedFacts?: UsedFactSnapshot[];
+  referencePaths?: string[];
+  critiqueId?: string;
+}
+
+export type StoryboardTemplateId = 'ln-spread' | 'duet-split' | 'hero-inset' | 'four-koma';
+export type StoryboardReadingOrder = 'ltr' | 'rtl' | 'vertical';
+export type StoryboardBubbleStyle = 'speech' | 'narration' | 'sfx' | 'caption';
+
+export interface StoryboardOverlay {
+  id: string;
+  style: StoryboardBubbleStyle;
+  text: string;
+  /** Normalized position [0, 1] inside the panel rect. */
+  x: number;
+  y: number;
+  maxWidth?: number;
+  speaker?: string;
+  tailX?: number;
+  tailY?: number;
+}
+
+export interface StoryboardPanel {
+  id: string;
+  annotationId?: string;
+  candidateId?: string;
+  imagePath?: string;
+  quote?: string;
+  crop: {
+    cx: number;
+    cy: number;
+    zoom: number;
+  };
+  overlays: StoryboardOverlay[];
+}
+
+export interface StoryboardPage {
+  id: string;
+  title: string;
+  template: StoryboardTemplateId;
+  readingOrder: StoryboardReadingOrder;
+  createdAt: number;
+  updatedAt: number;
+  exportedPath?: string;
+  panels: StoryboardPanel[];
+}
+
+export interface ChronicleChapter {
+  id: string;
+  title: string;
+  startMessageId: number;
+}
+
+export interface ChronicleConfig {
+  bookTitle?: string;
+  authorNote?: string;
+  coverImage?: string;
+  chapters: ChronicleChapter[];
+  lastReadMessageId?: number;
+  readingTheme?: 'ink' | 'paper' | 'sepia';
+  fontSize?: number;
 }
 
 // ============================================================================
@@ -433,6 +767,8 @@ export interface AnnotationRuntimeEntry {
   target: AnnotationTargetKey;
   phase: 'prompting' | 'queued' | 'generating' | 'error';
   failedPhase?: 'prompting' | 'generating' | 'saving';
+  /** True only when a prompt/anchor save failed and a cached pending payload is awaiting retrySave without re-calling LLM. */
+  retryPromptSave?: boolean;
   runToken: string;
   queuePosition?: number;
   errorMessage?: string;
@@ -447,11 +783,22 @@ export interface AnnotationRuntimeEntry {
 export type DebugLogKind = 'llm' | 'image';
 export type DebugLogStatus = 'running' | 'success' | 'cancelled' | 'error';
 
+export type LlmContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export type LlmMessageContent = string | LlmContentPart[];
+
+export interface LlmMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: LlmMessageContent;
+}
+
 export interface DebugLogLlmDetail {
   url: string;
   model: string;
   stream: boolean;
-  messages: Array<{ role: string; content: string }>;
+  messages: Array<{ role: string; content: LlmMessageContent }>;
   rawResponse?: string;
   thinkContent?: string;
   parsedDraft?: unknown;

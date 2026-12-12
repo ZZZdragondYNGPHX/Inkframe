@@ -24,6 +24,8 @@ import {
   useToast,
   type InkSelectOption,
 } from './components';
+import { openBookReaderModal } from './studioState';
+import { closeSettings } from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -256,6 +258,11 @@ function handleRetryLoad(): void {
   void loadImageHistory({ force: true }).catch(() => {});
 }
 
+function handleOpenBookReader(): void {
+  closeSettings();
+  openBookReaderModal();
+}
+
 function cardMetaTitle(entry: ImageHistoryEntry): string {
   return (
     entry.stylePresetName ||
@@ -295,6 +302,15 @@ function formatShortTime(ts: number): string {
         <h2 class="ink-page-title">历史画廊</h2>
       </div>
       <div class="ink-page-actions">
+        <InkButton
+          variant="secondary"
+          size="sm"
+          data-ink-action="open-chronicle-book"
+          @click="handleOpenBookReader"
+        >
+          <SvgIcon name="book" :size="13" />
+          <span>插画本</span>
+        </InkButton>
         <InkButton
           variant="ghost"
           size="sm"

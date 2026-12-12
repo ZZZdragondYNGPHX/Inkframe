@@ -1,8 +1,13 @@
-import { reactive } from 'vue';
+import { markRaw, reactive, toRaw } from 'vue';
+import type { GenerateImageResult } from '../backends/types';
 import type { AnnotationRuntimeEntry, AnnotationTargetKey, ImageCandidate } from '../core/types';
 import type { PromptProtocolItem } from '../core/promptProtocol';
 
+export type PendingImage = Pick<GenerateImageResult, 'bytes' | 'mimeType' | 'extension' | 'seed' | 'width' | 'height'>
+  & Required<Pick<ImageCandidate, 'quoteSnapshot' | 'lineage' | 'finalPromptSnapshot' | 'paramsSnapshot' | 'profileId' | 'backendType' | 'modelOrWorkflow'>>;
+
 interface RuntimeEntry extends AnnotationRuntimeEntry {
+  pendingImage?: PendingImage;
   pendingCandidate?: ImageCandidate;
   pendingDraft?: PromptProtocolItem;
   pendingAnchorSync?: { domText?: string };
@@ -15,7 +20,8 @@ export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRunti
   const old = runtimeEntries.get(key);
   if (old && old.phase !== 'error') return undefined;
   const entry: RuntimeEntry = { key, target: { ...target }, phase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
-    ...(options.reusePending ? { pendingCandidate: old?.pendingCandidate, pendingDraft: old?.pendingDraft, pendingAnchorSync: old?.pendingAnchorSync } : {}) };
+    ...(options.reusePending ? { pendingImage: old?.pendingImage, pendingCandidate: old?.pendingCandidate,
+      pendingDraft: old?.pendingDraft, pendingAnchorSync: old?.pendingAnchorSync, retryPromptSave: old?.retryPromptSave } : {}) };
   runtimeEntries.set(key, entry);
   return entry;
 }
@@ -24,24 +30,30 @@ export function transitionRuntime(target: AnnotationTargetKey, fromToken: string
   const key = runtimeKey(target), old = runtimeEntries.get(key);
   if (!old || old.runToken !== fromToken) return;
   const entry: RuntimeEntry = { key, target: { ...target }, phase: nextPhase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
-    pendingCandidate: old.pendingCandidate, pendingDraft: old.pendingDraft, pendingAnchorSync: old.pendingAnchorSync };
+    pendingImage: old.pendingImage, pendingCandidate: old.pendingCandidate, pendingDraft: old.pendingDraft, pendingAnchorSync: old.pendingAnchorSync };
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingCandidate' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingImage' | 'pendingCandidate' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
-  Object.assign(entry, patch);
+  const changes = { ...patch };
+  if (patch.pendingImage) changes.pendingImage = markRaw(toRaw(patch.pendingImage));
+  if (patch.pendingCandidate) changes.pendingCandidate = markRaw(toRaw(patch.pendingCandidate));
+  if (patch.pendingDraft) changes.pendingDraft = markRaw(toRaw(patch.pendingDraft));
+  Object.assign(entry, changes);
   return true;
 }
 export function clearPendingRuntime(target: AnnotationTargetKey): void {
   const key = runtimeKey(target);
   const entry = runtimeEntries.get(key);
   if (!entry) return;
+  entry.pendingImage = undefined;
   entry.pendingCandidate = undefined;
   entry.pendingDraft = undefined;
   entry.pendingAnchorSync = undefined;
-  if (entry.phase === 'error' && entry.failedPhase === 'saving') runtimeEntries.delete(key);
+  entry.retryPromptSave = undefined;
+  if (entry.phase === 'error' && (entry.failedPhase === 'saving' || entry.failedPhase === 'prompting')) runtimeEntries.delete(key);
 }
 export function finishRuntime(target: AnnotationTargetKey, runToken: string): boolean {
   if (!isCurrentRun(target, runToken)) return false;

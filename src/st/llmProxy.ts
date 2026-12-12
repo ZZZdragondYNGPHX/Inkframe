@@ -1,5 +1,4 @@
-import type { LlmConnection } from '../core/types';
-import type { PromptMessage } from '../core/promptContext';
+import type { LlmConnection, LlmMessage } from '../core/types';
 import { BackendError } from '../backends/types';
 import { checkedFetch, createRequestScope, normalizeRequestError } from '../backends/nai';
 import { getStHeaders, getStMainLlmConfig, type StMainLlmConfig } from './context';
@@ -12,7 +11,7 @@ export interface LlmProxyOptions {
   mainConfig?: StMainLlmConfig;
 }
 export interface LlmGenerateOptions extends LlmProxyOptions {
-  messages: PromptMessage[];
+  messages: LlmMessage[];
   onPayloadReady?: (payload: unknown, endpoint: string) => void;
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -111,16 +110,23 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
   let reasoning = '';
   let done = false;
   let finished = false;
+  const assembled = () => reasoning ? `<think>${reasoning}</think>\n${text}` : text;
   const consume = (block: string) => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
-    if (!data) return;
-    if (data.trim() === '[DONE]') { done = true; return; }
+    if (!data) return false;
+    if (data.trim() === '[DONE]') { done = true; return true; }
     let parsed: unknown;
-    try { parsed = JSON.parse(data); } catch { invalid(data); }
+    try { parsed = JSON.parse(data); }
+    catch {
+      if (!text && !reasoning) invalid(data);
+      // Keep the assembled channels next to the unfinished event so a split credential can be redacted.
+      invalid(`流式响应意外中断：data: ${JSON.stringify({ text, reasoning })}\n\n${block}`);
+    }
     const chunk = responseChunk(parsed, data);
     text += chunk.text;
     reasoning += chunk.reasoning;
     finished ||= chunk.finished;
+    return true;
   };
   const abort = () => { void reader.cancel().catch(error => console.warn('Inkframe LLM 流取消失败', String(error))); };
   signal?.addEventListener('abort', abort, { once: true });
@@ -133,17 +139,20 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
       rawResponse += decoded;
       buffer += decoded;
       let boundary: RegExpExecArray | null;
-      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+      while ((boundary = /\r?\n[ \t]*\r?\n/.exec(buffer))) {
         consume(buffer.slice(0, boundary.index));
         buffer = buffer.slice(boundary.index + boundary[0].length);
         if (done) break;
       }
-      if (chunk.done) { if (buffer.trim()) consume(buffer); break; }
+      if (chunk.done) {
+        if (!done && consume(buffer)) buffer = '';
+        break;
+      }
     }
-    if (!done && !finished) invalid(`流式响应意外中断：${rawResponse}`);
+    if (!done && !finished) invalid(`流式响应意外中断：${text || reasoning ? assembled() + buffer : rawResponse}`);
     if (!text.trim()) invalid(rawResponse || '提示词 API 返回空内容');
     if (done) await reader.cancel();
-    return { text: reasoning ? `<think>${reasoning}</think>\n${text}` : text, rawResponse };
+    return { text: assembled(), rawResponse };
   } finally { signal?.removeEventListener('abort', abort); reader.releaseLock(); }
 }
 

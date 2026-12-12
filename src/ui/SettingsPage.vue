@@ -4,6 +4,7 @@ import type { ThemeMode } from '../core/types';
 import { tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { pruneImageHistory } from '../state/imageHistory';
+import { notifyFloorRefresh, refreshBranchImpacts } from '../state/pipeline';
 import {
   chatSettings,
   exportSettings,
@@ -118,6 +119,34 @@ async function handleAutoGenerateOverride(state: TriState): Promise<void> {
     chatSettings.autoGenerateOverride = state === 'on';
   }
   await persistChatSettings(toast);
+}
+
+function handleContinuityGlobalChange(checked: boolean): void {
+  settings.continuityEnabled = checked;
+  persistSettings(toast);
+  refreshBranchImpacts();
+  notifyFloorRefresh();
+}
+
+async function handleContinuityOverride(state: TriState): Promise<void> {
+  if (state === 'inherit') {
+    delete chatSettings.continuityOverride;
+  } else {
+    chatSettings.continuityOverride = state === 'on';
+  }
+  await persistChatSettings(toast);
+  refreshBranchImpacts();
+  notifyFloorRefresh();
+}
+
+function handleDirectorCoordsDefaultChange(checked: boolean): void {
+  settings.directorUseCoordsByDefault = checked;
+  persistSettings(toast);
+}
+
+function handleAutoAttachCharacterRefsChange(checked: boolean): void {
+  settings.autoAttachCharacterRefs = checked;
+  persistSettings(toast);
 }
 
 function handleContextMessagesChange(event: Event): void {
@@ -327,6 +356,63 @@ async function handleImportFile(event: Event): Promise<void> {
             {{ item.label }}
           </button>
         </div>
+      </div>
+    </section>
+
+    <!-- 2b. V2 Visual Continuity & Director Stage -->
+    <section class="ink-section" data-ink-section="v2-director">
+      <h3 class="ink-section-title">视觉连续性与导演台</h3>
+
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="settings.continuityEnabled ?? true"
+          label="启用因果视觉账本与跨楼联动"
+          description="追踪服装、道具与场景变化，前文改写或切 swipe 时自动标记受影响插画"
+          data-ink-switch="continuity-enabled"
+          @update:model-value="handleContinuityGlobalChange"
+        />
+      </div>
+
+      <div class="ink-setting-row">
+        <div class="ink-setting-info">
+          <span class="ink-setting-label">当前聊天 · 视觉账本</span>
+        </div>
+        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天视觉账本">
+          <button
+            v-for="item in TRI_STATE_OPTIONS"
+            :key="item.value"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{
+              'ink-segmented-btn--active':
+                overrideToTriState(chatSettings.continuityOverride) === item.value,
+            }"
+            :data-ink-continuity-override="item.value"
+            @click="handleContinuityOverride(item.value)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="settings.directorUseCoordsByDefault ?? true"
+          label="导演台默认启用原生站位坐标"
+          description="在支持空间坐标的后端（如 NovelAI V4.5 / V5）下自动注入角色站位中心"
+          data-ink-switch="director-coords-default"
+          @update:model-value="handleDirectorCoordsDefaultChange"
+        />
+      </div>
+
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="Boolean(settings.autoAttachCharacterRefs)"
+          label="生图时自动挂载角色基准参考图"
+          description="部分后端参考图额外计费，按需开启"
+          data-ink-switch="auto-attach-char-refs"
+          @update:model-value="handleAutoAttachCharacterRefsChange"
+        />
       </div>
     </section>
 

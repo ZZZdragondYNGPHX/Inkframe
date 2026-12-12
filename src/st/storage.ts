@@ -1,7 +1,14 @@
-import type { ImageCandidate, MessageInkframeData, SentenceAnnotation, SwipeInkframeBucket } from '../core/types';
+import { isProxy } from 'vue';
+import { createLedgerNode } from '../core/continuity';
+import type { ImageCandidate, LedgerNode, MessageInkframeData, SentenceAnnotation, StoryboardPage, SwipeInkframeBucket, VisualCritique } from '../core/types';
 import { getStContext } from './context';
 import { isServerImagePath } from './files';
 import type { STContext, STMessage } from './types';
+
+// These values cross the host's structuredClone and JSONL boundaries. Nested Vue proxies must also be detached.
+function plainCopy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 export function getSwipeId(message: STMessage): string { return String(message.swipe_id ?? 0); }
 export function getMessageInkframe(message: STMessage, create = false): MessageInkframeData | undefined {
@@ -30,6 +37,81 @@ export function getMessageBucket(message: STMessage, swipeId = getSwipeId(messag
   Object.defineProperty(data.bySwipe, swipeId, { value: bucket, enumerable: true, configurable: true, writable: true });
   return bucket;
 }
+
+export function ensureMessageUid(message: STMessage): string {
+  return getMessageInkframe(message, true)!.messageUid ??= crypto.randomUUID();
+}
+export function ensureSwipeUid(message: STMessage, swipeId = getSwipeId(message)): string {
+  return getMessageBucket(message, swipeId, true)!.swipeUid ??= crypto.randomUUID();
+}
+function upsertById<T extends { id: string }>(items: T[], item: T): void {
+  const index = items.findIndex(existing => existing.id === item.id);
+  if (index < 0) items.push(item);
+  else items[index] = item;
+}
+export function appendLedgerNode(message: STMessage, node: LedgerNode, swipeId = getSwipeId(message)): void {
+  const data = getMessageInkframe(message, true)!;
+  if (data.messageUid && data.messageUid !== node.messageUid) throw new Error('账本节点与消息不匹配');
+  const bucket = getMessageBucket(message, swipeId, true)!;
+  if (bucket.swipeUid && bucket.swipeUid !== node.swipeUid) throw new Error('账本节点与 swipe 不匹配');
+  data.messageUid ??= node.messageUid;
+  bucket.swipeUid ??= node.swipeUid;
+  upsertById(bucket.ledger ??= [], plainCopy(node));
+}
+export function removeLedgerEvent(message: STMessage, eventId: string, swipeId = getSwipeId(message)): boolean {
+  const bucket = getMessageBucket(message, swipeId);
+  if (!bucket?.ledger) return false;
+  let changed = false;
+  const nodes = new Map<string, LedgerNode>();
+  for (const node of bucket.ledger) {
+    const events = node.events.filter(event => event.id !== eventId);
+    // Node identities include their events. Preserve coverage even when the last event is removed.
+    const next = events.length === node.events.length ? node : createLedgerNode({ ...node, events });
+    if (next !== node) changed = true;
+    nodes.set(next.id, next);
+  }
+  if (changed) bucket.ledger = [...nodes.values()];
+  return changed;
+}
+export function upsertStoryboardPage(message: STMessage, page: StoryboardPage, swipeId = getSwipeId(message)): void {
+  const paths = [page.exportedPath, ...page.panels.map(panel => panel.imagePath)];
+  if (paths.some(path => path !== undefined && path !== '' && !isServerImagePath(path))) {
+    throw new Error('分镜页及画格必须使用酒馆服务端图片路径，禁止 Base64');
+  }
+  const bucket = getMessageBucket(message, swipeId, true)!;
+  upsertById(bucket.storyboards ??= [], plainCopy(page));
+}
+export function removeStoryboardPage(message: STMessage, pageId: string, swipeId = getSwipeId(message)): boolean {
+  const pages = getMessageBucket(message, swipeId)?.storyboards;
+  if (!pages) return false;
+  const index = pages.findIndex(page => page.id === pageId);
+  if (index < 0) return false;
+  pages.splice(index, 1);
+  return true;
+}
+export function setSceneAnchorImage(message: STMessage, imagePath: string | undefined, swipeId = getSwipeId(message),
+  meta?: SwipeInkframeBucket['sceneAnchorMeta']): void {
+  if (imagePath === undefined) {
+    const bucket = getMessageBucket(message, swipeId);
+    if (bucket) {
+      delete bucket.sceneAnchorImage;
+      delete bucket.sceneAnchorMeta;
+    }
+    return;
+  }
+  if (!isServerImagePath(imagePath)) throw new Error('场景基准图必须使用酒馆服务端图片路径，禁止 Base64');
+  const bucket = getMessageBucket(message, swipeId, true)!;
+  bucket.sceneAnchorImage = imagePath;
+  if (meta) bucket.sceneAnchorMeta = plainCopy(meta);
+  else delete bucket.sceneAnchorMeta;
+}
+export function setCandidateCritique(annotation: SentenceAnnotation, candidateId: string, critique: VisualCritique): void {
+  const candidate = annotation.candidates.find(item => item.id === candidateId);
+  if (!candidate) throw new Error('候选图片不存在');
+  if (critique.candidateId !== candidateId) throw new Error('质检结果与候选图片不匹配');
+  candidate.critique = plainCopy(critique);
+}
+
 function reindexInkframeData(data: MessageInkframeData, deletedSwipeId: number): boolean {
   const buckets = data.bySwipe;
   let changed = Object.hasOwn(buckets, String(deletedSwipeId));
@@ -69,11 +151,22 @@ export function reindexBucketsAfterSwipeDelete(message: STMessage, deletedSwipeI
   }
   return changed;
 }
-export function addAnnotation(message: STMessage, annotation: SentenceAnnotation, swipeId = getSwipeId(message)): void {
+function containsProxy(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (isProxy(value)) return true;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  const items = Array.isArray(value) ? value : Object.values(value);
+  return items.some(item => containsProxy(item, seen));
+}
+
+export function addAnnotation(message: STMessage, annotation: SentenceAnnotation, swipeId = getSwipeId(message)): SentenceAnnotation {
   const bucket = getMessageBucket(message, swipeId, true)!;
   if (bucket.annotations.some(item => item.id === annotation.id)) throw new Error('标注 id 已存在');
   for (const candidate of annotation.candidates) if (!isServerImagePath(candidate.path)) throw new Error('候选图片必须使用酒馆服务端相对路径');
-  bucket.annotations.push(annotation);
+  const stored = containsProxy(annotation) ? plainCopy(annotation) : annotation;
+  bucket.annotations.push(stored);
+  return stored;
 }
 export function removeAnnotation(message: STMessage, annotationId: string, swipeId = getSwipeId(message)): boolean {
   const bucket = getMessageBucket(message, swipeId);
@@ -86,7 +179,7 @@ export function removeAnnotation(message: STMessage, annotationId: string, swipe
 export function appendCandidate(annotation: SentenceAnnotation, candidate: ImageCandidate): void {
   if (!isServerImagePath(candidate.path)) throw new Error('候选图片必须先保存到酒馆服务端，禁止 Base64');
   if (annotation.candidates.some(item => item.id === candidate.id)) return;
-  annotation.candidates.push(candidate);
+  annotation.candidates.push(plainCopy(candidate));
   if (!annotation.selectedCandidateId && !annotation.manuallyHidden) annotation.selectedCandidateId = candidate.id;
 }
 export function selectCandidate(annotation: SentenceAnnotation, candidateId: string | null): void {

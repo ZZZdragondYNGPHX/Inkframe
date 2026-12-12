@@ -1,19 +1,29 @@
-import { watch } from 'vue';
-import type { AnnotationTargetKey, DebugLogImageDetail, DebugLogLlmDetail, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, ModelProfile, PromptDraft, SentenceAnnotation, StylePreset } from '../core/types';
+import { reactive, toRaw, watch } from 'vue';
+import type { AnnotationImpact, AnnotationTargetKey, CandidateLineage, CharacterCard, CritiqueFinding, DebugLogImageDetail,
+  DebugLogLlmDetail, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, LlmMessage, ModelProfile, PromptDraft,
+  SentenceAnnotation, ShotSpec, StoryboardPage, StylePreset, SwipeInkframeBucket, VisualCritique, VisualEvent, VisualReference, VisualState } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
-import { resolveCleanedQuoteRange } from '../core/textCleaner';
-import { findCharacter, mergeCharacterCards } from '../core/charExpand';
+import { cleanMessageText, resolveCleanedQuoteRange } from '../core/textCleaner';
+import { expandCharacterSlot, findCharacter, mergeCharacterCards } from '../core/charExpand';
+import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, createManualFactEvent, isVisibleMessage, normalizeCharacterEntityId,
+  normalizeObjectEntityId, replayVisualStateUpTo, resolveVisibleAnchor, snapshotUsedFacts } from '../core/continuity';
+import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
+  parseVisionCritiqueResponse } from '../core/critique';
+import { createDefaultShotSpec, resolveEffectiveNaiModel } from '../core/director';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
-import { parsePromptResponse, stripThinkBlocks, type PromptProtocolItem } from '../core/promptProtocol';
+import { parsePromptResponse, stripThinkBlocks, type ContinuityProtocolEvent, type PromptProtocolItem } from '../core/promptProtocol';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
-import { generateNaiImage, randomNaiSeed } from '../backends/nai';
+import { createRequestScope, generateNaiImage, normalizeRequestError, randomNaiSeed } from '../backends/nai';
 import { generateOpenAiImage } from '../backends/openai';
 import { generateComfyImage, randomSeed } from '../backends/comfyui';
+import { loadVisualReference, loadVisualReferences, toDataUrl } from '../backends/imageMedia';
 import { imageQueues } from '../backends/queue';
 import { BackendError, type GenerateImageRequest, type GenerateImageResult } from '../backends/types';
-import { getChatId, getStContext, tryGetStContext } from '../st/context';
+import { getChatId, getStContext, getStHeaders, tryGetStContext } from '../st/context';
 import type { STContext, STMessage } from '../st/types';
-import { addAnnotation, appendCandidate, getMessageBucket, getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, saveMessageData, selectCandidate } from '../st/storage';
+import { addAnnotation, appendCandidate, appendLedgerNode, ensureMessageUid, ensureSwipeUid, getMessageBucket, getMessageInkframe,
+  getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, removeLedgerEvent, removeStoryboardPage, saveMessageData,
+  selectCandidate, setCandidateCritique, setSceneAnchorImage, upsertStoryboardPage } from '../st/storage';
 import { isServerImagePath, uploadImage } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
@@ -21,14 +31,17 @@ import { enterAnnotationMode } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
 import { chatSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
-import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime } from './runtime';
-import { addDebugLog, updateDebugLog } from './debugLog';
+import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage } from './runtime';
+import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
 import { getSecret } from './secrets';
 import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type FloorActionHandlers } from './pipelineContract';
 
 const imageGenerators = { nai: generateNaiImage, comfyui: generateComfyImage, openai: generateOpenAiImage };
+function imageRequestHeaders(): Record<string, string> {
+  try { return getStHeaders(); } catch { return {}; }
+}
 function generateBackendImage(request: GenerateImageRequest): Promise<GenerateImageResult> {
-  return imageGenerators[request.profile.backendType](request);
+  return imageGenerators[request.profile.backendType]({ ...request, getStHeaders: imageRequestHeaders });
 }
 
 const refreshListeners = new Set<(messageId?: number) => void>();
@@ -38,6 +51,31 @@ export function onFloorRefresh(listener: (messageId?: number) => void): () => vo
 }
 export function notifyFloorRefresh(messageId?: number): void { for (const listener of refreshListeners) listener(messageId); }
 
+export function isContinuityEnabled(): boolean {
+  return chatSettings.continuityOverride ?? settings.continuityEnabled ?? true;
+}
+const branchOptions = () => ({ characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters),
+  textCleaning: settings.textCleaning });
+const activeChat = () => typeof window === 'undefined' ? undefined : tryGetStContext()?.chat;
+export const branchImpacts = reactive(new Map<string, AnnotationImpact>());
+export function refreshBranchImpacts(context?: STContext): Map<string, AnnotationImpact> {
+  const chat = context ? context.chat : activeChat();
+  const impacts = analyzeBranchImpact(isContinuityEnabled() ? chat ?? [] : [], branchOptions());
+  for (const key of branchImpacts.keys()) if (!impacts.has(key)) branchImpacts.delete(key);
+  for (const [key, impact] of impacts) branchImpacts.set(key, impact);
+  return branchImpacts;
+}
+export function getVisualStateForMessage(messageId: number, upToOffset?: number, annotationId?: string): VisualState {
+  return replayVisualStateUpTo(activeChat() ?? [], { upToMessageId: messageId, upToOffset, annotationId, ...branchOptions() });
+}
+
+export interface MessageTargetGuard {
+  chatId?: string;
+  messageRef?: STMessage;
+  messageUid?: string;
+  swipeUid?: string;
+  expectedUpdatedAt?: number;
+}
 interface Location {
   context: STContext;
   message: STMessage;
@@ -45,20 +83,32 @@ interface Location {
   messageId: number;
   swipeId: string;
   text: string;
+  messageUid?: string;
+  swipeUid?: string;
 }
 export interface PromptBatchOptions { chatId?: string; swipeId?: string; expectedMessageText?: string; domText?: string }
 function locate(messageId: number, options: PromptBatchOptions = {}): Location | undefined {
   const context = getStContext();
   const message = context.chat?.[messageId];
-  if (!message) return;
+  if (!isVisibleMessage(message)) return;
   const chatId = getChatId(context), swipeId = getSwipeId(message);
   if ((options.chatId !== undefined && options.chatId !== chatId) || (options.swipeId !== undefined && options.swipeId !== swipeId)) return;
-  return { context, message, messageId, chatId, swipeId, text: message.mes };
+  return { context, message, messageId, chatId, swipeId, text: message.mes,
+    messageUid: getMessageInkframe(message)?.messageUid, swipeUid: getMessageBucket(message, swipeId)?.swipeUid };
+}
+function requireLocation(messageId: number, swipeId?: string, guard?: MessageTargetGuard): Location {
+  const location = locate(messageId, { swipeId, chatId: guard?.chatId });
+  if (!location || (guard?.messageRef !== undefined && toRaw(guard.messageRef) !== toRaw(location.message)) ||
+      (guard?.messageUid !== undefined && guard.messageUid !== location.messageUid) ||
+      (guard?.swipeUid !== undefined && guard.swipeUid !== location.swipeUid)) throw new Error('目标楼层不存在、已隐藏或已切换分支');
+  return location;
 }
 function current(location: Location): boolean {
   const context = tryGetStContext();
   return !!context && getChatId(context) === location.chatId && context.chat?.[location.messageId] === location.message &&
-    getSwipeId(location.message) === location.swipeId && location.message.mes === location.text;
+    isVisibleMessage(location.message) && getSwipeId(location.message) === location.swipeId && location.message.mes === location.text &&
+    (location.messageUid === undefined || getMessageInkframe(location.message)?.messageUid === location.messageUid) &&
+    (location.swipeUid === undefined || getMessageBucket(location.message, location.swipeId)?.swipeUid === location.swipeUid);
 }
 function targetFor(location: Location, annotationId: string): AnnotationTargetKey {
   return { chatId: location.chatId, messageId: location.messageId, swipeId: location.swipeId, annotationId };
@@ -66,38 +116,197 @@ function targetFor(location: Location, annotationId: string): AnnotationTargetKe
 function annotationAt(location: Location, annotationId: string): SentenceAnnotation | undefined {
   return getMessageBucket(location.message, location.swipeId)?.annotations.find(annotation => annotation.id === annotationId);
 }
-const anchorOptions = () => ({ characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters) });
 function resolveAnnotationInMessage(location: Location, anchor: SentenceAnnotation['anchor'], domText?: string) {
+  const options = branchOptions();
   if (domText !== undefined) {
-    const range = resolveAnchor(domText, anchor, anchorOptions());
+    const range = resolveAnchor(domText, anchor, options);
     if (range.status !== 'orphaned' || domText === location.text) return { range, sourceText: domText };
   }
-  const rawRange = resolveAnchor(location.text, anchor, anchorOptions());
+  const rawRange = resolveAnchor(location.text, anchor, options);
   if (rawRange.status !== 'orphaned') return { range: rawRange, sourceText: location.text };
-  const sourceText = preparePromptSourceText(location.text, settings.textCleaning);
-  return { range: resolveAnchor(sourceText, anchor, anchorOptions()), sourceText };
+  const { cleanedText, sourceOffsets } = cleanMessageText(location.text, settings.textCleaning);
+  return { range: resolveAnchor(cleanedText, anchor, options), sourceText: cleanedText, sourceOffsets };
+}
+function annotationOccupancy(location: Location, domText?: string) {
+  const options = branchOptions(), clean = cleanMessageText(location.text, options.textCleaning);
+  function project(anchor: SentenceAnnotation['anchor']) {
+    const visible = resolveVisibleAnchor(clean, anchor, options.characters);
+    if (visible) {
+      const start = clean.sourceOffsets[visible.start], last = clean.sourceOffsets[visible.end - 1];
+      if (start !== undefined && start >= 0 && last !== undefined && last >= start) {
+        return { start, end: last + 1, sourceText: location.text };
+      }
+    }
+    // A selection crossing Markdown markup may only exist in the rendered text.
+    const { range, sourceText } = resolveAnnotationInMessage(location, anchor, domText);
+    if (range.status !== 'orphaned') return { start: range.start, end: range.end, sourceText };
+  }
+  const existing = getMessageBucket(location.message, location.swipeId)?.annotations ?? [];
+  const ids = new Set(existing.map(item => item.id));
+  const occupied = existing.map(item => project(item.anchor)).filter(range => range !== undefined);
+  function reserve({ id, anchor }: Pick<SentenceAnnotation, 'id' | 'anchor'>) {
+    if (ids.has(id)) return false;
+    const range = project(anchor);
+    if (!range || occupied.some(item => item.sourceText === range.sourceText && range.start < item.end && item.start < range.end)) return false;
+    ids.add(id);
+    occupied.push(range);
+    return true;
+  }
+  const raw: Array<{ start: number; end: number }> = occupied.filter(range => range.sourceText === location.text);
+  return { ids, raw, reserve };
+}
+function annotationOffset(location: Location, annotation: SentenceAnnotation): number | undefined {
+  const clean = cleanMessageText(location.text, settings.textCleaning);
+  const range = resolveVisibleAnchor(clean, annotation.anchor, branchOptions().characters);
+  if (!range) return;
+  const last = clean.sourceOffsets[range.end - 1];
+  if (last !== undefined && last >= 0) return last + 1;
 }
 function liveAnnotation(location: Location, target: AnnotationTargetKey, runToken: string): SentenceAnnotation | undefined {
   return current(location) && isCurrentRun(target, runToken) ? annotationAt(location, target.annotationId) : undefined;
 }
 
-// Every persistent message mutation uses this chain. Mutations and refresh are synchronous;
-// saves are serialized so an older save cannot finish after a newer one.
-let saveTail: Promise<void> = Promise.resolve();
-function writeMessage(location: Location, mutate: () => void, rollback?: () => void): Promise<void> {
-  mutate();
-  notifyFloorRefresh(location.messageId);
-  const save = saveTail.then(async () => {
-    try { await saveMessageData(location.context); }
-    catch (error) {
-      rollback?.();
+function saveScope({ chatId, messageId, swipeId }: Pick<Location, 'chatId' | 'messageId' | 'swipeId'>): string {
+  return JSON.stringify([chatId, messageId, swipeId]);
+}
+
+// Reserve each turn before invoking listeners. Only a fully drained queue resets earlier failures.
+let saveTail: Promise<ReadonlySet<string>> | undefined;
+async function serializeSave(scope: string, write: () => Promise<void>): Promise<void> {
+  const previous = saveTail;
+  let release!: (failedScopes: ReadonlySet<string>) => void;
+  const turn = saveTail = new Promise<ReadonlySet<string>>(resolve => { release = resolve; });
+  const failedScopes = previous ? await previous : new Set<string>();
+  let saved = false;
+  try {
+    await write();
+    saved = true;
+  } finally {
+    if (saveTail === turn) saveTail = undefined;
+    release(saved ? failedScopes : new Set(failedScopes).add(scope));
+  }
+}
+
+function writeMessage(location: Location, mutate: () => void, rollback?: (bucket?: SwipeInkframeBucket) => void, canSave?: () => boolean,
+  onSaved?: () => void): Promise<void> {
+  return serializeSave(saveScope(location), async () => {
+    if (!current(location) || (canSave && !canSave())) throw new DOMException('目标楼层或分支已改变，任务已失效', 'AbortError');
+    const { message, swipeId } = location;
+    let targetBucket = getMessageBucket(message, swipeId);
+    const hadExtra = !!message.extra, hadData = !!getMessageInkframe(message), hadBucket = !!targetBucket;
+    try {
+      try { mutate(); }
+      finally { targetBucket ??= getMessageBucket(message, swipeId); }
+      notifyFloorRefresh(location.messageId);
+      await saveMessageData(location.context);
+    } catch (error) {
+      // A deleted swipe can leave a different bucket at the same numeric index during the host save.
+      const bucket = getMessageBucket(message, swipeId), data = getMessageInkframe(message);
+      if (bucket === targetBucket) {
+        rollback?.(targetBucket);
+        if (!hadBucket && data && bucket && !bucket.annotations.length && Object.keys(bucket).length === 1) delete data.bySwipe[swipeId];
+        if (!hadData && message.extra && data && !data.messageUid && !Object.keys(data.bySwipe).length) delete message.extra.inkframe;
+        if (!hadExtra && message.extra && !Object.keys(message.extra).length) delete message.extra;
+      }
+      refreshBranchImpacts();
       notifyFloorRefresh(location.messageId);
       throw error;
     }
+    onSaved?.();
   });
-  saveTail = save.then(() => {}, () => {});
-  return save;
 }
+
+function appendEvents(location: Location, events: VisualEvent[], parentDigest: string, coverage: 'manual' | 'partial') {
+  const { message, swipeId } = location;
+  const data = getMessageInkframe(message, true)!, bucket = getMessageBucket(message, swipeId, true)!;
+  const hadMessageUid = !!data.messageUid, hadSwipeUid = !!bucket.swipeUid, hadLedger = !!bucket.ledger;
+  const messageUid = ensureMessageUid(message), swipeUid = ensureSwipeUid(message, swipeId);
+  const node = createLedgerNode({ messageUid, swipeUid, parentDigest, events, coverage,
+    sourceHash: computeMessageSourceHash(message, messageUid, swipeUid, settings.textCleaning), readThrough: message.mes.length });
+  const existing = bucket.ledger?.find(item => item.id === node.id);
+  appendLedgerNode(message, node, swipeId);
+  const written = bucket.ledger!.find(item => item.id === node.id)!;
+  return () => {
+    const index = bucket.ledger?.indexOf(written) ?? -1;
+    if (index < 0) return;
+    if (existing) bucket.ledger![index] = existing;
+    else bucket.ledger!.splice(index, 1);
+    if (!bucket.ledger!.length) {
+      if (!hadLedger) delete bucket.ledger;
+      if (!hadSwipeUid) delete bucket.swipeUid;
+      if (!hadMessageUid && !Object.values(data.bySwipe).some(other => other.ledger?.length)) delete data.messageUid;
+    }
+  };
+}
+
+function protocolEvent(event: ContinuityProtocolEvent, cards: CharacterCard[], effectiveOffset: number, evidenceQuote: string): VisualEvent {
+  const { entity, operation, category, field, value, targetEntity } = event;
+  const scene = entity === 'scene', object = entity.startsWith('obj:');
+  const entityId = scene ? 'scene' : object ? normalizeObjectEntityId(entity) : normalizeCharacterEntityId(entity, cards);
+  const entityLabel = scene ? '场景' : object ? entity.slice(4).trim() : findCharacter(cards, entity)?.name ?? entity.slice(1);
+  return { id: crypto.randomUUID(), operation, entityId, entityLabel, category, field, value,
+    targetEntityId: targetEntity && normalizeCharacterEntityId(targetEntity, cards),
+    targetEntityLabel: targetEntity && (findCharacter(cards, targetEntity)?.name ?? targetEntity.replace(/^@/, '')),
+    scope: event.scope ?? (scene || operation === 'enter_scene' ? 'scene' : 'persistent'),
+    source: 'explicit', effectiveOffset, evidenceQuote, createdAt: Date.now() };
+}
+
+type PromptItem = PromptProtocolItem & { parentDigest?: string };
+interface PromptEntry { annotation: SentenceAnnotation; item: PromptItem }
+function appendPromptEvents(location: Location, entries: PromptEntry[]) {
+  const parentDigest = entries[0]?.item.parentDigest;
+  if (!parentDigest || !isContinuityEnabled() || !entries.some(entry => entry.item.continuityEvents?.length)) return;
+  const { characters, textCleaning } = branchOptions();
+  const events: VisualEvent[] = [];
+  for (const { annotation, item } of entries) {
+    if (!item.continuityEvents?.length) continue;
+    const cut = annotationOffset(location, annotation);
+    const quote = item.quote ?? annotation.anchor.exact;
+    for (const event of item.continuityEvents) {
+      const evidence = event.evidenceQuote;
+      // Prefer this occurrence of a repeated selection. Resolve separate evidence in the original UTF-16 coordinates.
+      const range = evidence?.trim() ? resolveCleanedQuoteRange(location.text, textCleaning, evidence) : undefined;
+      if (event.evidenceQuote !== undefined && !range) continue;
+      const offset = evidence && !quote.includes(evidence) ? range?.end : cut ?? range?.end;
+      if (offset === undefined) continue;
+      const fact = protocolEvent(event, characters, offset, evidence ?? quote);
+      if (fact.scope === 'shot') fact.annotationId = annotation.id;
+      events.push(fact);
+    }
+  }
+  if (events.length) return appendEvents(location, events, parentDigest, 'partial');
+}
+
+export async function addManualContinuityEvent(messageId: number, input: Parameters<typeof createManualFactEvent>[0],
+  options: { swipeId?: string; guard?: MessageTargetGuard } = {}): Promise<VisualEvent> {
+  const location = requireLocation(messageId, options.swipeId, options.guard);
+  const event = createManualFactEvent({ ...input, createdAt: input.createdAt ?? Date.now(),
+    effectiveOffset: input.effectiveOffset ?? location.text.length });
+  let rollback: (() => void) | undefined;
+  await writeMessage(location, () => {
+    rollback = appendEvents(location, [event], getVisualStateForMessage(messageId - 1).historyDigest, 'manual');
+  }, () => rollback?.());
+  refreshBranchImpacts();
+  notifyFloorRefresh();
+  return event;
+}
+
+export async function removeManualContinuityEvent(messageId: number, eventId: string,
+  options: { swipeId?: string; guard?: MessageTargetGuard } = {}): Promise<boolean> {
+  const location = requireLocation(messageId, options.swipeId, options.guard);
+  const bucket = getMessageBucket(location.message, location.swipeId);
+  const hasEvent = () => bucket?.ledger?.some(node => node.events.some(event => event.id === eventId));
+  if (!bucket || !hasEvent()) return false;
+  let previous: typeof bucket.ledger;
+  await writeMessage(location, () => {
+    previous = bucket.ledger;
+    removeLedgerEvent(location.message, eventId, location.swipeId);
+  }, () => { bucket.ledger = previous; }, () => getMessageBucket(location.message, location.swipeId) === bucket && !!hasEvent());
+  refreshBranchImpacts();
+  notifyFloorRefresh();
+  return true;
+}
+
 function activeProfile(profileId = settings.activeProfileId): ModelProfile {
   const profile = settings.profiles.find(item => item.id === profileId);
   if (!profile) throw new Error('请先选择有效的模型方案');
@@ -106,11 +315,12 @@ function activeProfile(profileId = settings.activeProfileId): ModelProfile {
 function generationParams(profile: ModelProfile, style: StylePreset, draft: PromptDraft, image: GenerateImageResult, durationMs: number): GenerationParamsSnapshot {
   const snapshot: GenerationParamsSnapshot = {
     profileId: profile.id, profileName: profile.name, stylePresetId: style.id, stylePresetName: style.name,
-    backendType: profile.backendType, modelOrWorkflow: imageModelOrWorkflow(profile),
+    backendType: profile.backendType, modelOrWorkflow: resolveEffectiveNaiModel(profile, draft.shot) ?? imageModelOrWorkflow(profile),
     promptMode: profile.promptMode, sizePreset: draft.sizePreset, width: image.width, height: image.height, seed: image.seed, durationMs,
   };
   if (profile.backendType === 'nai' && profile.naiParams) {
-    const { model, steps, scale, cfgRescale, sampler, noiseSchedule, useCharCaptions, varietyBoost } = profile.naiParams;
+    const { steps, scale, cfgRescale, sampler, noiseSchedule, useCharCaptions, varietyBoost } = profile.naiParams;
+    const model = snapshot.modelOrWorkflow.replace(/-inpainting$/, '') as typeof profile.naiParams.model;
     const medium = model === 'nai-diffusion-5-full-medium';
     snapshot.naiParams = { model, steps: medium ? 14 : steps, scale, cfgRescale: medium ? 0 : cfgRescale,
       sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule: model.startsWith('nai-diffusion-5-') ? 'karras' : noiseSchedule,
@@ -128,10 +338,17 @@ function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], sourc
       customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight, basePrompt: '', characters: [] },
     candidates: [], selectedCandidateId: null };
 }
+function syncShotSubjects(draft: PromptDraft): void {
+  const previous = draft.shot;
+  const layout = createDefaultShotSpec(draft.characters, { previousShot: previous, relation: previous ? 'continue' : 'new',
+    useCoords: settings.directorUseCoordsByDefault });
+  draft.shot = previous ? { ...previous, subjects: layout.subjects } : layout;
+}
 function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): void {
   const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
   Object.assign(annotation.draft, { basePrompt: item.basePrompt, nlPrompt: item.nlPrompt,
     characters: item.characters.map(slot => ({ ...slot, cardId: findCharacter(cards, slot.name)?.id })) });
+  if (annotation.draft.shot && item.characters.length) syncShotSubjects(annotation.draft);
   if (item.semanticUnits?.length) {
     annotation.anchor.semanticUnits = item.semanticUnits.map(unit => ({ ...unit, ...(unit.aliases ? { aliases: [...unit.aliases] } : {}) }));
     delete annotation.anchor.semanticDismissedQuote;
@@ -140,54 +357,71 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
 const autoGenerate = () => chatSettings.autoGenerateOverride ?? settings.autoGenerateAfterPrompt;
 const autoSelect = () => chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage;
 function errorInfo(error: unknown) {
-  return { errorSummary: error instanceof Error ? error.message : String(error),
+  return { errorSummary: sanitizeDebugText(error instanceof Error ? error.message : String(error)),
     ...(error instanceof BackendError && error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}),
-    errorRaw: error instanceof BackendError ? error.rawDetail ?? error.message : String(error) };
+    errorRaw: sanitizeDebugText(error instanceof BackendError ? error.rawDetail ?? error.message : String(error)) };
 }
 
-async function requestPrompt(location: Location, profile: ModelProfile, controller: AbortController,
-  options: { selections?: string[]; mode: 'manual' | 'auto'; maxSelections?: number }, annotationIds: string[]) {
+async function requestLoggedLlm<T>(location: Location, annotationIds: string[], messages: LlmMessage[], signal: AbortSignal | undefined,
+  parse: (text: string) => T, valid: () => boolean): Promise<T> {
   const connection = settings.llmConnections.find(item => item.id === settings.activeLlmConnectionId);
   if (!connection) throw new Error('请先配置提示词连接');
-  const preset = settings.llmPresets.find(item => item.id === profile.llmPresetId);
-  if (!preset) throw new Error('提示词预设不存在');
-  const sourceText = preparePromptSourceText(location.text, settings.textCleaning);
-  const messages = buildPromptContext({ preset, text: location.text, textCleaning: settings.textCleaning, ...options,
-    previousMessages: location.context.chat?.slice(0, location.messageId), contextPreviousMessages: settings.contextPreviousMessages,
-    characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters) });
   let detail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream, messages };
   const started = Date.now();
   const logId = addDebugLog({ kind: 'llm', status: 'running', chatId: location.chatId, messageId: location.messageId,
     swipeId: location.swipeId, annotationIds, llmDetail: detail });
   try {
-    controller.signal.throwIfAborted();
+    signal?.throwIfAborted();
     const result = await generateLlmPrompt({ connection: JSON.parse(JSON.stringify(connection)), secret: getSecret(llmSecretKey(connection.id)),
-      signal: controller.signal, messages,
+      signal, messages,
       onPayloadReady: (payload, endpoint) => {
+        if (!valid()) throw new DOMException('任务已失效', 'AbortError');
         const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
         detail = { ...detail, url: sent.custom_url || sent.reverse_proxy || endpoint, model: sent.model ?? connection.model };
         updateDebugLog(logId, { llmDetail: detail });
       } });
-    detail = { ...detail, rawResponse: result.rawResponse };
+    signal?.throwIfAborted();
+    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
+    // collectLlmSse already joined provider-specific content and reasoning deltas.
+    const rawResponse = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
+    detail = { ...detail, rawResponse: sanitizeDebugText(rawResponse) };
     updateDebugLog(logId, { httpStatus: result.httpStatus, llmDetail: detail });
     detail = { ...detail, thinkContent: stripThinkBlocks(result.text).thinkContent };
     updateDebugLog(logId, { llmDetail: detail });
-    const parsed = parsePromptResponse(result.text, { ...options, selectionCount: options.selections?.length, sourceText });
-    detail = { ...detail, parsedDraft: parsed.items };
-    updateDebugLog(logId, { status: controller.signal.aborted || !current(location) ? 'cancelled' : 'success',
-      durationMs: Date.now() - started, llmDetail: detail });
-    return parsed.items;
+    const parsed = parse(result.text);
+    updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, llmDetail: { ...detail, parsedDraft: parsed } });
+    return parsed;
   } catch (error) {
     const { errorRaw, ...info } = errorInfo(error);
-    updateDebugLog(logId, { status: controller.signal.aborted || !current(location) ? 'cancelled' : 'error',
+    updateDebugLog(logId, { status: signal?.aborted || !valid() ? 'cancelled' : 'error',
       durationMs: Date.now() - started, ...info, llmDetail: { ...detail, errorRaw } });
     throw error;
   }
 }
 
+function sameParent(location: Location, parentDigest?: string): boolean {
+  return parentDigest === undefined || getVisualStateForMessage(location.messageId - 1).historyDigest === parentDigest;
+}
+
+async function requestPrompt(location: Location, profile: ModelProfile, controller: AbortController,
+  options: { selections?: string[]; mode: 'manual' | 'auto'; maxSelections?: number }, annotationIds: string[]): Promise<PromptItem[]> {
+  const preset = settings.llmPresets.find(item => item.id === profile.llmPresetId);
+  if (!preset) throw new Error('提示词预设不存在');
+  const sourceText = preparePromptSourceText(location.text, settings.textCleaning);
+  const continuityEnabled = isContinuityEnabled();
+  const continuityState = continuityEnabled ? getVisualStateForMessage(location.messageId - 1) : undefined;
+  const parentDigest = continuityState?.historyDigest;
+  const messages = buildPromptContext({ preset, text: location.text, ...branchOptions(), ...options, continuityEnabled, continuityState,
+    previousMessages: location.context.chat?.slice(0, location.messageId), contextPreviousMessages: settings.contextPreviousMessages });
+  const items = await requestLoggedLlm(location, annotationIds, messages, controller.signal,
+    text => parsePromptResponse(text, { ...options, selectionCount: options.selections?.length, sourceText }).items,
+    () => current(location) && sameParent(location, parentDigest));
+  return items.map(item => ({ ...item, parentDigest }));
+}
+
 async function promptAnnotations(location: Location, annotations: SentenceAnnotation[], initialSave?: () => Promise<void>, options: { retrySave?: boolean } = {}): Promise<SentenceAnnotation[]> {
   const controller = new AbortController();
-  const runs: Array<{ target: AnnotationTargetKey; runToken: string; annotation: SentenceAnnotation; pendingDraft?: PromptProtocolItem }> = [];
+  const runs: Array<{ target: AnnotationTargetKey; runToken: string; annotation: SentenceAnnotation; pendingDraft?: PromptItem }> = [];
   const cancel = () => {
     if (runs.every(run => !isCurrentRun(run.target, run.runToken))) controller.abort();
     notifyFloorRefresh(location.messageId);
@@ -205,9 +439,10 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
     if (!current(location) || controller.signal.aborted) return [];
     const activeRuns = runs.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!activeRuns.length) return [];
-    let items: PromptProtocolItem[];
-    if (options.retrySave && activeRuns.every(run => run.pendingDraft)) {
+    let items: PromptItem[];
+    if (options.retrySave) {
       items = activeRuns.map(run => run.pendingDraft!);
+      if (!sameParent(location, items[0]?.parentDigest)) throw new DOMException('前文已改变', 'AbortError');
     } else {
       items = await requestPrompt(location, activeProfile(activeRuns[0]!.annotation.draft.profileId), controller,
         { mode: 'manual', selections: activeRuns.map(run => run.annotation.anchor.exact) }, activeRuns.map(run => run.annotation.id));
@@ -215,13 +450,15 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
     const validRuns = activeRuns.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!validRuns.length) return [];
     const snapshots = new Map<string, { draft: PromptDraft; writtenBasePrompt: string; writtenNlPrompt: string | undefined;
-      writtenCharacters: PromptDraft['characters']; semanticUnits: SentenceAnnotation['anchor']['semanticUnits'];
+      writtenCharacters: PromptDraft['characters']; writtenShot?: ShotSpec; semanticUnits: SentenceAnnotation['anchor']['semanticUnits'];
       semanticDismissedQuote?: string; writtenUnits: SentenceAnnotation['anchor']['semanticUnits'] }>();
+    let rollbackEvents: (() => void) | undefined;
     await writeMessage(location, () => {
+      const entries: PromptEntry[] = [];
       for (let index = 0; index < activeRuns.length; index++) {
         const run = activeRuns[index]!, annotation = liveAnnotation(location, run.target, run.runToken);
         if (annotation) {
-          const previous = { draft: JSON.parse(JSON.stringify(annotation.draft)) as PromptDraft,
+          const previous = { draft: { ...annotation.draft },
             writtenBasePrompt: '', writtenNlPrompt: undefined as string | undefined, writtenCharacters: [] as PromptDraft['characters'],
             semanticUnits: annotation.anchor.semanticUnits, semanticDismissedQuote: annotation.anchor.semanticDismissedQuote,
             writtenUnits: undefined as SentenceAnnotation['anchor']['semanticUnits'] };
@@ -230,11 +467,14 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
           previous.writtenNlPrompt = annotation.draft.nlPrompt;
           previous.writtenCharacters = annotation.draft.characters;
           if (items[index]!.semanticUnits?.length) previous.writtenUnits = annotation.anchor.semanticUnits;
-          snapshots.set(annotation.id, previous);
+          snapshots.set(annotation.id, { ...previous, writtenShot: annotation.draft.shot });
           updateRuntime(run.target, run.runToken, { pendingDraft: items[index]! });
+          entries.push({ annotation, item: items[index]! });
         }
       }
+      rollbackEvents = appendPromptEvents(location, entries);
     }, () => {
+      rollbackEvents?.();
       for (let index = 0; index < activeRuns.length; index++) {
         const run = activeRuns[index]!, annotation = annotationAt(location, run.target.annotationId);
         const previous = snapshots.get(run.target.annotationId);
@@ -245,6 +485,7 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
             else annotation.draft.nlPrompt = previous.draft.nlPrompt;
           }
           if (annotation.draft.characters === previous.writtenCharacters) annotation.draft.characters = previous.draft.characters;
+          if (previous.writtenShot && annotation.draft.shot === previous.writtenShot) annotation.draft.shot = previous.draft.shot;
           if (previous.writtenUnits) {
             if (annotation.anchor.semanticUnits === previous.writtenUnits) {
               if (previous.semanticUnits === undefined) delete annotation.anchor.semanticUnits;
@@ -256,22 +497,28 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
           }
         }
       }
-    });
+    }, () => sameParent(location, items[0]?.parentDigest) && validRuns.some(run => liveAnnotation(location, run.target, run.runToken)));
+    if (rollbackEvents) refreshBranchImpacts();
+    const generate = autoGenerate() && sameParent(location, items[0]?.parentDigest);
     const imageTasks: Promise<void>[] = [];
     for (const run of validRuns) {
-      updateRuntime(run.target, run.runToken, { pendingDraft: undefined });
+      updateRuntime(run.target, run.runToken, { pendingDraft: undefined, retryPromptSave: undefined });
       const annotation = liveAnnotation(location, run.target, run.runToken);
       if (!annotation) continue;
       landed.push(annotation);
-      if (autoGenerate()) imageTasks.push(generateImageForAnnotation(location.messageId, location.swipeId, annotation.id,
+      if (generate) imageTasks.push(generateImageForAnnotation(location.messageId, location.swipeId, annotation.id,
         { trigger: 'auto', expectedRunToken: run.runToken }));
       else finishRuntime(run.target, run.runToken);
     }
     await Promise.all(imageTasks);
   } catch (error) {
     for (const run of runs) if (liveAnnotation(location, run.target, run.runToken)) {
-      if (controller.signal.aborted) finishRuntime(run.target, run.runToken);
-      else updateRuntime(run.target, run.runToken, { phase: 'error', failedPhase: 'prompting', errorMessage: errorInfo(error).errorSummary });
+      if (controller.signal.aborted || error instanceof DOMException && error.name === 'AbortError') finishRuntime(run.target, run.runToken);
+      else {
+        const pending = runtimeEntries.get(runtimeKey(run.target));
+        updateRuntime(run.target, run.runToken, { phase: 'error', failedPhase: 'prompting',
+          retryPromptSave: !!(pending?.pendingDraft || pending?.pendingAnchorSync), errorMessage: errorInfo(error).errorSummary });
+      }
     }
   } finally {
     for (const run of runs) if (!current(location) || !annotationAt(location, run.target.annotationId)) finishRuntime(run.target, run.runToken);
@@ -286,33 +533,40 @@ export async function runPromptBatchForSelections(messageId: number, selections:
   if (options.expectedMessageText !== undefined && location.message.mes !== options.expectedMessageText) throw new Error('消息正文已修改，请重新选择标注片段');
   if (!selections.length) return [];
   const profile = activeProfile();
-  const resolveRange = (anchor: SentenceAnnotation['anchor']) => resolveAnnotationInMessage(location, anchor, options.domText).range;
-  const existing = getMessageBucket(location.message, location.swipeId)?.annotations ?? [];
-  const ids = new Set(existing.map(item => item.id));
-  const occupied: Array<{ start: number; end: number }> = [];
-  for (const annotation of existing) {
-    const range = resolveRange(annotation.anchor);
-    if (range.status !== 'orphaned') occupied.push(range);
-  }
-  const annotations = selections.filter(selection => {
-    if (ids.has(selection.id)) return false;
-    const range = resolveRange(selection.anchor);
-    if (range.status === 'orphaned' || occupied.some(item => range.start < item.end && item.start < range.end)) return false;
-    ids.add(selection.id); occupied.push(range); return true;
-  })
+  const occupied = annotationOccupancy(location, options.domText);
+  const annotations = selections.filter(selection => occupied.reserve(selection))
     .map(selection => emptyAnnotation(selection.id, selection.anchor, 'manual', profile));
   if (!annotations.length) return [];
-  return promptAnnotations(location, annotations, () => writeMessage(location, () => {
-    for (const annotation of annotations) addAnnotation(location.message, annotation, location.swipeId);
-  }));
+  return promptAnnotations(location, annotations, async () => {
+    const added: SentenceAnnotation[] = [];
+    await writeMessage(location, () => {
+      for (const annotation of annotations) added.push(addAnnotation(location.message, annotation, location.swipeId));
+    }, () => {
+      for (const annotation of added) {
+        if (annotationAt(location, annotation.id) === annotation) removeAnnotation(location.message, annotation.id, location.swipeId);
+      }
+    }, () => {
+      const currentRanges = annotationOccupancy(location, options.domText);
+      return annotations.every(item => currentRanges.reserve(item));
+    });
+    refreshBranchImpacts();
+  });
 }
 
 export async function rerunPromptForAnnotation(messageId: number, swipeId: string, annotationId: string, options: { retrySave?: boolean } = {}): Promise<void> {
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
+  const pending = location && runtimeEntries.get(runtimeKey(targetFor(location, annotationId)));
+  if (pending && pending.phase !== 'error') return;
+  if (options.retrySave) {
+    if (pending?.retryPromptSave && saveTail) await saveTail;
+    if (!location || !annotation || !current(location) || annotationAt(location, annotationId) !== annotation ||
+        !(pending?.pendingDraft || pending?.pendingAnchorSync) || !isCurrentRun(pending.target, pending.runToken)) {
+      throw new Error('待保存的提示词草稿已失效，请确认后手动重新写词');
+    }
+  }
   if (!location || !annotation) return;
-  const pendingAnchorSync = runtimeEntries.get(runtimeKey(targetFor(location, annotationId)))?.pendingAnchorSync;
-  if (pendingAnchorSync) await syncAnnotationAnchorAndRerunPrompt(messageId, swipeId, annotationId, pendingAnchorSync);
+  if (pending?.pendingAnchorSync && !pending.pendingDraft) await syncAnnotationAnchorAndRerunPrompt(messageId, swipeId, annotationId, pending.pendingAnchorSync);
   else await promptAnnotations(location, [annotation], undefined, options);
 }
 
@@ -334,7 +588,8 @@ export async function syncAnnotationAnchorAndRerunPrompt(messageId: number, swip
     await writeMessage(location, () => {
       annotation.anchor = createAnchor(sourceText, range.start, range.end);
       applied = annotation.anchor;
-    }, () => { if (annotation.anchor === applied) annotation.anchor = previous; });
+    }, () => { if (annotation.anchor === applied) annotation.anchor = previous; },
+    () => liveAnnotation(location, target, runToken) === annotation && annotation.anchor === previous);
     updateRuntime(target, runToken, { pendingAnchorSync: undefined });
   });
 }
@@ -345,12 +600,16 @@ export async function dismissAnnotationDrift(messageId: number, swipeId: string,
   if (!location || !annotation) return;
   const { range } = resolveAnnotationInMessage(location, annotation.anchor, options.domText);
   if (range.status === 'orphaned') throw new Error('原句已失锚，请重新选择正文');
-  const anchor = annotation.anchor, previous = anchor.semanticDismissedQuote;
-  await writeMessage(location, () => { anchor.semanticDismissedQuote = range.matchedText; }, () => {
+  const anchor = annotation.anchor;
+  let previous: string | undefined;
+  await writeMessage(location, () => {
+    previous = anchor.semanticDismissedQuote;
+    anchor.semanticDismissedQuote = range.matchedText;
+  }, () => {
     if (anchor.semanticDismissedQuote !== range.matchedText) return;
     if (previous === undefined) delete anchor.semanticDismissedQuote;
     else anchor.semanticDismissedQuote = previous;
-  });
+  }, () => annotationAt(location, annotationId) === annotation && annotation.anchor === anchor);
 }
 
 /** Stable per-swipe automatic selection fingerprint; never used to block manual requests. */
@@ -375,49 +634,61 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
   const stopWatchingAutoSelect = source === 'auto' ? watch(autoSelect, enabled => {
     if (!enabled && isCurrentRun(target, run.runToken)) cancelRuntime(target);
   }, { flush: 'sync' }) : undefined;
-  const annotations: SentenceAnnotation[] = [];
-  const annotationRuns: Array<{ target: AnnotationTargetKey; runToken: string }> = [];
+  const committedAnnotations: Array<PromptEntry & { target: AnnotationTargetKey; runToken: string }> = [];
   notifyFloorRefresh(messageId);
   try {
     const profile = activeProfile();
     const items = await requestPrompt(location, profile, controller,
       { mode: 'auto', maxSelections: Math.max(1, Math.min(5, options.maxSelections ?? settings.autoSelectMaxSentences)) }, []);
     if (!valid()) return [];
-    const occupied: Array<{ start: number; end: number }> = [];
-    for (const existing of getMessageBucket(location.message, location.swipeId)?.annotations ?? []) {
-      const range = resolveAnchor(location.text, existing.anchor, anchorOptions());
-      if (range.status !== 'orphaned') occupied.push(range);
-    }
-    for (const item of items) {
-      const range = resolveCleanedQuoteRange(location.text, settings.textCleaning, item.quote!, occupied);
-      if (!range) continue;
-      // The source span includes any stripped invisible characters or inline wrappers, never dropped blocks.
-      const anchor = createAnchor(location.text, range.start, range.end);
-      occupied.push(range);
-      const annotation = emptyAnnotation(crypto.randomUUID(), anchor, source, profile);
-      applyPrompt(annotation, item); annotations.push(annotation);
-    }
-    for (const annotation of annotations) {
-      const target = targetFor(location, annotation.id), entry = beginRuntime(target, 'prompting');
-      if (entry) annotationRuns.push({ target, runToken: entry.runToken });
-    }
+    let previousHash: string | undefined;
+    let rollbackEvents: (() => void) | undefined;
     await writeMessage(location, () => {
-      for (const annotation of annotations) addAnnotation(location.message, annotation, location.swipeId);
+      const bucket = getMessageBucket(location.message, location.swipeId);
+      previousHash = bucket?.autoPlannedHash;
+      const { ids, raw: occupied } = annotationOccupancy(location, options.domText);
+      for (const item of items) {
+        const range = resolveCleanedQuoteRange(location.text, settings.textCleaning, item.quote!, occupied);
+        if (!range) continue;
+        const id = crypto.randomUUID();
+        if (ids.has(id)) continue;
+        const anchor = createAnchor(location.text, range.start, range.end);
+        const annotation = emptyAnnotation(id, anchor, source, profile);
+        applyPrompt(annotation, item);
+        const target = targetFor(location, id), entry = beginRuntime(target, 'prompting');
+        if (!entry) continue;
+        const stored = addAnnotation(location.message, annotation, location.swipeId);
+        committedAnnotations.push({ annotation: stored, item, target, runToken: entry.runToken });
+        ids.add(id);
+        occupied.push(range);
+      }
       if (source === 'auto') getMessageBucket(location.message, location.swipeId, true)!.autoPlannedHash = textHash;
-    });
+      rollbackEvents = appendPromptEvents(location, committedAnnotations);
+    }, bucket => {
+      rollbackEvents?.();
+      if (source === 'auto' && bucket?.autoPlannedHash === textHash) {
+        if (previousHash === undefined) delete bucket.autoPlannedHash;
+        else bucket.autoPlannedHash = previousHash;
+      }
+      for (const { annotation } of committedAnnotations) {
+        if (annotationAt(location, annotation.id) === annotation) removeAnnotation(location.message, annotation.id, location.swipeId);
+      }
+    }, () => valid() && sameParent(location, items[0]?.parentDigest));
+    refreshBranchImpacts();
     if (!valid()) return [];
     finishRuntime(target, run.runToken);
+    const generate = autoGenerate() && sameParent(location, items[0]?.parentDigest);
     const imageTasks: Promise<void>[] = [];
-    for (const entry of annotationRuns) {
-      if (!liveAnnotation(location, entry.target, entry.runToken)) continue;
-      if (autoGenerate()) imageTasks.push(generateImageForAnnotation(messageId, location.swipeId, entry.target.annotationId,
+    for (const entry of committedAnnotations) {
+      if (liveAnnotation(location, entry.target, entry.runToken) !== entry.annotation) continue;
+      if (generate) imageTasks.push(generateImageForAnnotation(messageId, location.swipeId, entry.target.annotationId,
         { trigger: 'auto', expectedRunToken: entry.runToken }));
       else finishRuntime(entry.target, entry.runToken);
     }
     await Promise.all(imageTasks);
   } catch (error) {
     if (valid()) updateRuntime(target, run.runToken, { phase: 'error', failedPhase: 'prompting', errorMessage: errorInfo(error).errorSummary });
-    for (const entry of annotationRuns) if (liveAnnotation(location, entry.target, entry.runToken)) {
+    for (const entry of committedAnnotations) if (liveAnnotation(location, entry.target, entry.runToken) === entry.annotation) {
       updateRuntime(entry.target, entry.runToken, { phase: 'error', failedPhase: 'prompting', errorMessage: errorInfo(error).errorSummary });
     }
     return [];
@@ -425,18 +696,60 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
     stopWatchingAutoSelect?.();
     // Automatic planning has no persistent card to own an error runtime.
     finishRuntime(target, run.runToken);
-    for (const entry of annotationRuns) {
+    for (const entry of committedAnnotations) {
       if (!current(location) || runtimeEntries.get(runtimeKey(entry.target))?.phase !== 'error') finishRuntime(entry.target, entry.runToken);
     }
     notifyFloorRefresh(messageId);
   }
-  return annotations;
+  return committedAnnotations.map(entry => entry.annotation);
+}
+
+function effectiveReferences(location: Location, draft: PromptDraft, cards: CharacterCard[], state?: VisualState, cut?: number): VisualReference[] {
+  const refs = [...(draft.shot?.references ?? [])];
+  if (settings.autoAttachCharacterRefs) {
+    for (const slot of draft.characters) {
+      const card = findCharacter(cards, slot.name, slot.cardId);
+      const path = card?.referenceImage || card?.avatarImage;
+      if (!card || !path || refs.some(ref => ref.role === 'identity' &&
+          (ref.characterId === card.id || !ref.characterId && (ref.path === path || ref.label === card.name)))) continue;
+      refs.push({ id: 'ref-identity-' + card.id, role: 'identity', path, characterId: card.id, label: card.name });
+    }
+  }
+  if (state && cut && draft.shot?.relation === 'continue' && !refs.some(ref => ref.role === 'environment')) {
+    for (let id = location.messageId; id >= 0; id--) {
+      const message = location.context.chat?.[id];
+      if (!isVisibleMessage(message)) continue;
+      const bucket = getMessageBucket(message), path = bucket?.sceneAnchorImage, meta = bucket?.sceneAnchorMeta;
+      if (!path || !meta || meta.sceneId !== state.sceneId || meta.cutOffset === undefined ||
+          meta.cutOffset < 0 || meta.cutOffset > (id === location.messageId ? cut : message.mes.length) ||
+          getVisualStateForMessage(id, meta.cutOffset).sceneId !== meta.sceneId) continue;
+      if (meta.sourceCandidateId) {
+        const source = bucket.annotations.find(item => item.candidates.some(candidate => candidate.id === meta.sourceCandidateId && candidate.path === path));
+        const origin = locate(id);
+        if (!source || !origin || annotationOffset(origin, source) !== meta.cutOffset) continue;
+      }
+      refs.push({ id: 'ref-environment', role: 'environment', path, label: '场景基准图' });
+      break;
+    }
+  }
+  return refs;
+}
+
+function resolveOperation(refs: VisualReference[], profile: ModelProfile): CandidateLineage['operation'] {
+  if (refs.some(ref => ref.role === 'mask')) return 'inpaint';
+  if (refs.some(ref => ref.role === 'base')) return profile.backendType === 'openai' ? 'edit' : 'img2img';
+  return 'generate';
 }
 
 export async function generateImageForAnnotation(messageId: number, swipeId: string, annotationId: string,
   options: { trigger?: 'manual' | 'auto'; expectedRunToken?: string; retrySave?: boolean } = {}): Promise<void> {
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
+  if (options.retrySave) {
+    const pending = location && runtimeEntries.get(runtimeKey(targetFor(location, annotationId)));
+    if (pending && pending.phase !== 'error') return;
+    if (!annotation || (!pending?.pendingCandidate && !pending?.pendingImage)) throw new Error('待保存结果已失效，请确认后手动重新生成');
+  }
   if (!location || !annotation) return;
   const target = targetFor(location, annotationId), controller = new AbortController();
   if (options.trigger === 'auto' && !autoGenerate()) {
@@ -448,42 +761,77 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     ? transitionRuntime(target, options.expectedRunToken, 'queued', () => controller.abort())
     : beginRuntime(target, 'queued', () => controller.abort(), { reusePending: options.retrySave });
   if (!run) return;
-  const valid = () => !controller.signal.aborted && !!liveAnnotation(location, target, run.runToken) && (options.trigger !== 'auto' || autoGenerate());
+  const pendingDigest = run.pendingCandidate?.lineage?.historyDigest ?? run.pendingImage?.lineage.historyDigest;
+  let cut: number | undefined, historyDigestBefore: string | undefined;
+  const active = () => !controller.signal.aborted && liveAnnotation(location, target, run.runToken) === annotation &&
+    (options.trigger !== 'auto' || autoGenerate());
+  const valid = () => active() && (!historyDigestBefore || getVisualStateForMessage(messageId, cut, annotationId).historyDigest === historyDigestBefore);
   const stopWatching = options.trigger === 'auto' ? watch(autoGenerate, enabled => {
     if (!enabled && isCurrentRun(target, run.runToken)) cancelRuntime(target);
   }, { flush: 'sync' }) : undefined;
   const started = Date.now();
   let logId: string | undefined, detail: DebugLogImageDetail | undefined;
-  let failedPhase: 'generating' | 'saving' = 'generating';
+  let failedPhase: 'generating' | 'saving' = options.retrySave ? 'saving' : 'generating';
   const saveCandidate = async (candidate: ImageCandidate) => {
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    const destination = annotationAt(location, annotationId)!;
-    const selectedBefore = destination.selectedCandidateId;
+    updateRuntime(target, run.runToken, { pendingCandidate: candidate, pendingImage: undefined });
+    let selectedBefore: string | null;
+    let added: ImageCandidate | undefined;
     await writeMessage(location, () => {
-      appendCandidate(destination, candidate);
-      failedPhase = 'saving';
-      updateRuntime(target, run.runToken, { pendingCandidate: candidate });
+      selectedBefore = annotation.selectedCandidateId;
+      const index = annotation.candidates.length;
+      appendCandidate(annotation, candidate);
+      added = annotation.candidates[index];
     }, () => {
-      destination.candidates = destination.candidates.filter(item => item.id !== candidate.id);
-      if (destination.selectedCandidateId === candidate.id) destination.selectedCandidateId = selectedBefore;
-    });
+      if (!added) return;
+      const index = annotation.candidates.indexOf(added);
+      if (index >= 0) annotation.candidates.splice(index, 1);
+      if (annotation.selectedCandidateId === candidate.id) annotation.selectedCandidateId = selectedBefore;
+    }, valid);
     updateRuntime(target, run.runToken, { pendingCandidate: undefined });
+    refreshBranchImpacts();
     const params = candidate.paramsSnapshot;
     try {
-      await recordImageHistory({ ...candidate, source: 'floor', ...target, quote: annotation.anchor.exact,
+      await recordImageHistory({ ...candidate, source: 'floor', ...target, quote: candidate.quoteSnapshot ?? annotation.anchor.exact,
         profileName: params?.profileName ?? settings.profiles.find(profile => profile.id === candidate.profileId)?.name ?? candidate.profileId,
         stylePresetId: params?.stylePresetId, stylePresetName: params?.stylePresetName, durationMs: params?.durationMs });
     } catch { /* History persistence must not roll back a saved floor image. */ }
   };
+  const uploadAndSave = async (image: PendingImage) => {
+    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
+    failedPhase = 'saving';
+    updateRuntime(target, run.runToken, { pendingImage: image });
+    const path = await uploadImage(image, { signal: controller.signal });
+    if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
+    const { bytes, mimeType, extension, ...snapshot } = image;
+    await saveCandidate({ ...snapshot, id: crypto.randomUUID(), path, createdAt: Date.now() });
+    return path;
+  };
   notifyFloorRefresh(messageId);
   try {
-    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    if (options.retrySave && run.pendingCandidate) {
-      await saveCandidate(run.pendingCandidate);
+    // Reserve the runtime immediately, but never pay for a draft that is queued or being rolled back.
+    if (!options.retrySave && saveTail) {
+      const parentDigest = isContinuityEnabled() ? getVisualStateForMessage(messageId - 1).historyDigest : undefined;
+      const failedScopes = await saveTail;
+      if (failedScopes.has(saveScope(location)) || (failedScopes.size && !sameParent(location, parentDigest))) {
+        if (active()) addDebugLog({ kind: 'image', status: 'cancelled', chatId: location.chatId, messageId, swipeId,
+          annotationIds: [annotationId], errorSummary: '聊天保存失败，已取消本次生图' });
+        finishRuntime(target, run.runToken);
+        return;
+      }
+    }
+    if (!active()) throw new DOMException('任务已失效', 'AbortError');
+    cut = isContinuityEnabled() || pendingDigest ? annotationOffset(location, annotation) ?? 0 : undefined;
+    const ledgerState = cut === undefined || pendingDigest ? undefined : getVisualStateForMessage(messageId, cut, annotationId);
+    historyDigestBefore = pendingDigest ?? ledgerState?.historyDigest;
+    if (options.retrySave) {
+      if (run.pendingCandidate) await saveCandidate(run.pendingCandidate);
+      else await uploadAndSave(run.pendingImage!);
       finishRuntime(target, run.runToken);
       return;
     }
     // Snapshot the paid request; edits to the card during generation affect only the next request.
+    const quoteSnapshot = annotation.anchor.exact;
     const draft: PromptDraft = JSON.parse(JSON.stringify(annotation.draft));
     const profile: ModelProfile = JSON.parse(JSON.stringify(activeProfile(draft.profileId)));
     const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
@@ -493,19 +841,54 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const selectedStyle = settings.stylePresets.find(item => item.id === (draft.stylePresetId ?? profile.defaultStylePresetId));
     if (!selectedStyle) throw new Error('画风预设不存在');
     const style: StylePreset = JSON.parse(JSON.stringify(selectedStyle));
-    const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters);
+    const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+    if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&
+        /%ref_image_[1-9]\d*%/i.test(profile.comfyParams?.workflowJson ?? '')) {
+      syncShotSubjects(draft);
+    }
+    const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters, { ledgerState });
+    if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
+      for (const slot of draft.characters) slot.cardId = findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.cardId;
+      prompt.charCaptions = draft.shot.subjects.map(subject => {
+        subject.characterId = findCharacter(cards, subject.name, subject.characterId)?.id ?? subject.characterId;
+        const slot = draft.characters.find(item => item.slotId === subject.slotId)
+          ?? draft.characters.find(item => subject.characterId && item.cardId === subject.characterId)
+          ?? draft.characters.find(item => item.name === subject.name && !(item.cardId && subject.characterId))
+          ?? { name: subject.name, cardId: subject.characterId };
+        subject.characterId = slot.cardId ?? subject.characterId;
+        return { positive: expandCharacterSlot(slot, cards, profile.promptMode, ledgerState), negative: slot.negative ?? '' };
+      });
+    }
+    const effectiveRefs = effectiveReferences(location, draft, cards, ledgerState, cut);
+    const lineage: CandidateLineage = {
+      parentCandidateId: draft.shot?.parentCandidateId, operation: resolveOperation(effectiveRefs, profile),
+      historyDigest: ledgerState?.historyDigest,
+      usedFacts: ledgerState ? snapshotUsedFacts(ledgerState, draft.characters.map(slot => slot.name), cards, draft.characters) : undefined,
+      referencePaths: effectiveRefs.length ? effectiveRefs.map(ref => ref.path) : undefined,
+    };
     const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
     const seed = profile.backendType === 'nai' ? (profile.naiParams?.seed ?? randomNaiSeed()) : randomSeed();
-    const modelOrWorkflow = imageModelOrWorkflow(profile);
+    const modelOrWorkflow = resolveEffectiveNaiModel(profile, draft.shot) ?? imageModelOrWorkflow(profile);
     detail = { backendType: profile.backendType, endpoint: connection.endpoint,
       channel: connection.type === 'comfyui' ? connection.channel : undefined, modelOrWorkflow, payload: null };
     logId = addDebugLog({ kind: 'image', status: 'running', chatId: location.chatId, messageId, swipeId,
       annotationIds: [annotationId], imageDetail: detail });
-    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    const handle = imageQueues[profile.backendType].enqueue(signal => {
+    const handle = imageQueues[profile.backendType].enqueue(async signal => {
       if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-      const request = { profile, connection, secret, prompt, dimensions, seed, signal,
-        onPayloadReady: (payload: unknown, endpoint: string) => { detail = { ...detail!, payload, endpoint }; updateDebugLog(logId!, { imageDetail: detail }); } };
+      let resolvedReferences: GenerateImageRequest['resolvedReferences'];
+      if (effectiveRefs.length) {
+        const scope = createRequestScope(signal, connection.timeoutMs);
+        try { resolvedReferences = await loadVisualReferences(effectiveRefs, { signal: scope.signal }); }
+        catch (error) { throw normalizeRequestError(error, scope); }
+        finally { scope.dispose(); }
+        if (!valid()) throw new DOMException('任务已失效', 'AbortError');
+      }
+      const request = { profile, connection, secret, prompt, dimensions, seed, signal, shot: draft.shot, resolvedReferences,
+        onPayloadReady: (payload: unknown, endpoint: string) => {
+          if (!valid()) throw new DOMException('任务已失效', 'AbortError');
+          detail = { ...detail!, payload, endpoint };
+          updateDebugLog(logId!, { imageDetail: detail });
+        } };
       return generateBackendImage(request);
     }, { signal: controller.signal, onPosition: position => {
       if (position >= 0 && updateRuntime(target, run.runToken, { phase: position === 0 ? 'generating' : 'queued', queuePosition: position || undefined })) notifyFloorRefresh(messageId);
@@ -513,11 +896,9 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const image = await handle.promise;
     detail = { ...detail, endpoint: image.endpoint, payload: image.payloadSent, responseFormat: image.responseFormat };
     updateDebugLog(logId, { imageDetail: detail });
-    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    const path = await uploadImage(image, { signal: controller.signal });
-    if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    await saveCandidate({ id: crypto.randomUUID(), path, createdAt: Date.now(), profileId: profile.id, backendType: profile.backendType,
-      modelOrWorkflow, seed: image.seed, width: image.width, height: image.height, finalPromptSnapshot: prompt,
+    const path = await uploadAndSave({ bytes: image.bytes, mimeType: image.mimeType, extension: image.extension,
+      profileId: profile.id, backendType: profile.backendType,
+      modelOrWorkflow, seed: image.seed, width: image.width, height: image.height, quoteSnapshot, lineage, finalPromptSnapshot: prompt,
       paramsSnapshot: generationParams(profile, style, draft, image, Date.now() - started) });
     finishRuntime(target, run.runToken);
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
@@ -584,47 +965,302 @@ export async function generateStylePreviewImage(style: StylePreset, options: { p
   }
 }
 
+function beginDraftEdit(target: AnnotationTargetKey) {
+  const pending = runtimeEntries.get(runtimeKey(target));
+  if (pending?.phase === 'prompting') cancelRuntime(target);
+  return () => {
+    if (pending?.phase === 'error' && isCurrentRun(target, pending.runToken)) clearPendingRuntime(target);
+  };
+}
+
+function applyDraftPatch(draft: PromptDraft, changes: Partial<PromptDraft>) {
+  if (changes.shot?.references.some(ref => !isServerImagePath(ref.path))) throw new Error('参考图必须使用酒馆服务端图片路径');
+  const before = { ...draft };
+  Object.assign(draft, changes);
+  for (const key of ['negativeOverride', 'stylePresetId', 'nlPrompt', 'customWidth', 'customHeight', 'shot'] as const) {
+    if (Object.hasOwn(changes, key) && changes[key] === undefined) delete draft[key];
+  }
+  return () => {
+    for (const key of Object.keys(changes) as Array<keyof PromptDraft>) {
+      if (draft[key] !== changes[key]) continue;
+      if (Object.hasOwn(before, key)) Object.assign(draft, { [key]: before[key] });
+      else delete draft[key];
+    }
+  };
+}
+
 export async function updateAnnotationDraft(messageId: number, swipeId: string, annotationId: string, patch: Partial<PromptDraft>): Promise<void> {
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
   if (location && annotation) {
-    const target = targetFor(location, annotationId);
-    if (runtimeEntries.get(runtimeKey(target))?.phase === 'prompting') cancelRuntime(target);
-    clearPendingRuntime(target);
+    const draft = annotation.draft;
+    const changes = { ...patch };
+    if (patch.characters) changes.characters = patch.characters.map(slot => ({ ...slot }));
+    if (patch.shot) changes.shot = JSON.parse(JSON.stringify(patch.shot)) as ShotSpec;
+    const committed = beginDraftEdit(targetFor(location, annotationId));
+    let rollback: (() => void) | undefined;
     await writeMessage(location, () => {
-      Object.assign(annotation.draft, patch, patch.characters === undefined ? {} : { characters: patch.characters.map(slot => ({ ...slot })) });
-      for (const key of ['negativeOverride', 'stylePresetId', 'nlPrompt', 'customWidth', 'customHeight'] as const) {
-        if (Object.hasOwn(patch, key) && patch[key] === undefined) delete annotation.draft[key];
-      }
-    });
+      rollback = applyDraftPatch(draft, changes);
+    }, () => rollback?.(), () => annotationAt(location, annotationId) === annotation && annotation.draft === draft, committed);
   }
 }
+
+export async function setSceneAnchorForMessage(messageId: number, swipeId: string, imagePath: string | undefined): Promise<void> {
+  const location = requireLocation(messageId, swipeId);
+  let previous: string | undefined, previousMeta: Parameters<typeof setSceneAnchorImage>[3];
+  await writeMessage(location, () => {
+    const bucket = getMessageBucket(location.message, swipeId);
+    previous = bucket?.sceneAnchorImage;
+    previousMeta = bucket?.sceneAnchorMeta;
+    if (!imagePath) return setSceneAnchorImage(location.message, imagePath, swipeId);
+    const source = bucket?.annotations.find(item => item.candidates.some(candidate => candidate.path === imagePath));
+    const sourceCandidateId = source?.candidates.find(candidate => candidate.path === imagePath)?.id;
+    const cutOffset = source ? annotationOffset(location, source) : location.text.length;
+    if (cutOffset === undefined) throw new Error('场景基准图来源已失锚，请重新选择');
+    const sceneId = getVisualStateForMessage(messageId, cutOffset).sceneId;
+    setSceneAnchorImage(location.message, imagePath, swipeId, { sceneId, sourceCandidateId, cutOffset });
+  }, targetBucket => {
+    if (targetBucket && targetBucket.sceneAnchorImage === imagePath) setSceneAnchorImage(location.message, previous, swipeId, previousMeta);
+  });
+}
+
+function requireCandidate(messageId: number, swipeId: string, annotationId: string, candidateId: string) {
+  const location = requireLocation(messageId, swipeId);
+  const annotation = annotationAt(location, annotationId);
+  const candidate = annotation?.candidates.find(item => item.id === candidateId);
+  if (!annotation || !candidate) throw new Error('候选图片不存在');
+  return { location, annotation, candidate };
+}
+
+function withBaseImage(shot: ShotSpec, candidate: ImageCandidate, editInstruction?: string): ShotSpec {
+  return { ...shot, parentCandidateId: candidate.id, editInstruction,
+    references: [...shot.references.filter(ref => ref.role !== 'base'),
+      { id: 'ref-base', role: 'base', path: candidate.path, sourceCandidateId: candidate.id, required: true, label: '修改底图' }] };
+}
+
+export async function startEditFromCandidate(messageId: number, swipeId: string, annotationId: string, candidateId: string,
+  editInstruction?: string): Promise<void> {
+  const { annotation, candidate } = requireCandidate(messageId, swipeId, annotationId, candidateId);
+  const { draft } = annotation;
+  const shot = draft.shot ?? createDefaultShotSpec(draft.characters, { useCoords: settings.directorUseCoordsByDefault });
+  await updateAnnotationDraft(messageId, swipeId, annotationId, { shot: withBaseImage(shot, candidate, editInstruction) });
+}
+
+function manualCritique(candidateId: string, findings: CritiqueFinding[]): VisualCritique {
+  return { candidateId, createdAt: Date.now(), source: 'manual', ...computeCritiqueMetrics(findings),
+    findings: findings.map(finding => ({ ...finding, source: 'manual' })) };
+}
+
+function critiqueRepairPlan(annotation: SentenceAnnotation, candidate: ImageCandidate, options: { useBaseImage?: boolean }) {
+  if (!candidate.critique) throw new Error('请先完成视觉质检');
+  const plan = buildSurgicalRepairPlan(annotation, candidate.critique, options);
+  if (options.useBaseImage && plan.promptPatch.shot) plan.promptPatch.shot = withBaseImage(plan.promptPatch.shot, candidate, plan.editInstruction);
+  return plan;
+}
+
+async function saveCritique({ location, annotation, candidate }: ReturnType<typeof requireCandidate>, critique: VisualCritique,
+  { valid, repair }: { valid?: () => boolean; repair?: { useBaseImage?: boolean } } = {}) {
+  let previous: VisualCritique | undefined;
+  let written: VisualCritique | undefined;
+  let rollbackDraft: (() => void) | undefined;
+  let summary = '';
+  const committed = repair && beginDraftEdit(targetFor(location, annotation.id));
+  await writeMessage(location, () => {
+    previous = candidate.critique;
+    setCandidateCritique(annotation, candidate.id, critique);
+    written = candidate.critique;
+    if (repair) {
+      const plan = critiqueRepairPlan(annotation, candidate, repair);
+      summary = plan.summary;
+      rollbackDraft = applyDraftPatch(annotation.draft, plan.promptPatch);
+    }
+  }, () => {
+    rollbackDraft?.();
+    if (candidate.critique !== written) return;
+    if (previous) candidate.critique = previous;
+    else delete candidate.critique;
+  }, () => annotationAt(location, annotation.id) === annotation && annotation.candidates.includes(candidate) && (!valid || valid()), committed);
+  return { critique: written!, summary };
+}
+
+export async function saveManualCritique(messageId: number, swipeId: string, annotationId: string, candidateId: string,
+  findings: CritiqueFinding[]): Promise<VisualCritique> {
+  const target = requireCandidate(messageId, swipeId, annotationId, candidateId);
+  return (await saveCritique(target, manualCritique(candidateId, findings))).critique;
+}
+
+export async function runVisionCritiqueForCandidate(messageId: number, swipeId: string, annotationId: string, candidateId: string,
+  options: { signal?: AbortSignal } = {}): Promise<VisualCritique | undefined> {
+  options.signal?.throwIfAborted();
+  const target = requireCandidate(messageId, swipeId, annotationId, candidateId);
+  const { location, annotation, candidate } = target;
+  const key = targetFor(location, `$critique:${annotationId}:${candidateId}`);
+  const controller = new AbortController(), { signal } = controller;
+  const abort = () => controller.abort();
+  const run = beginRuntime(key, 'prompting', abort);
+  if (!run) return;
+  options.signal?.addEventListener('abort', abort, { once: true });
+  try {
+    const previous = candidate.critique, { anchor, draft } = annotation;
+    const snapshot = JSON.stringify([draft, anchor]);
+    const valid = () => !signal.aborted && isCurrentRun(key, run.runToken) && current(location) &&
+      annotationAt(location, annotationId) === annotation && annotation.anchor === anchor && annotation.draft === draft &&
+      JSON.stringify([draft, anchor]) === snapshot && annotation.candidates.includes(candidate) && candidate.critique === previous;
+    const image = await loadVisualReference({ id: candidate.id, role: 'base', path: candidate.path }, { signal });
+    if (!valid()) throw new DOMException('质检目标已改变', 'AbortError');
+    const predicates = buildCritiquePredicates(annotation, { candidateId });
+    const messages = buildVisionCritiqueMessages(toDataUrl(image), annotation, predicates);
+    const critique = await requestLoggedLlm(location, [annotationId], messages, signal,
+      text => parseVisionCritiqueResponse(text, candidateId, predicates), valid);
+    if (!valid()) throw new DOMException('质检目标已改变', 'AbortError');
+    return (await saveCritique(target, critique, { valid })).critique;
+  } finally {
+    options.signal?.removeEventListener('abort', abort);
+    finishRuntime(key, run.runToken);
+  }
+}
+
+export async function saveAndApplyCritiqueRepair(messageId: number, swipeId: string, annotationId: string, candidateId: string,
+  findings: CritiqueFinding[], options: { useBaseImage?: boolean } = {}): Promise<{ summary: string }> {
+  const target = requireCandidate(messageId, swipeId, annotationId, candidateId);
+  const { summary } = await saveCritique(target, manualCritique(candidateId, findings), { repair: options });
+  return { summary };
+}
+
+export async function applyCritiqueRepairPlan(messageId: number, swipeId: string, annotationId: string, candidateId: string,
+  options: { useBaseImage?: boolean } = {}): Promise<{ summary: string }> {
+  const { annotation, candidate } = requireCandidate(messageId, swipeId, annotationId, candidateId);
+  const { summary, promptPatch } = critiqueRepairPlan(annotation, candidate, options);
+  if (Object.keys(promptPatch).length) await updateAnnotationDraft(messageId, swipeId, annotationId, promptPatch);
+  return { summary };
+}
+
+function storyboardAt(location: Location, pageId: string, expectedUpdatedAt?: number) {
+  const page = getMessageBucket(location.message, location.swipeId)?.storyboards?.find(item => item.id === pageId);
+  if (expectedUpdatedAt !== undefined && page?.updatedAt !== expectedUpdatedAt) throw new DOMException('分镜页已改变', 'AbortError');
+  return page;
+}
+
+export async function saveStoryboardPageForMessage(messageId: number, swipeId: string, page: StoryboardPage,
+  guard?: MessageTargetGuard): Promise<void> {
+  const location = requireLocation(messageId, swipeId, guard);
+  const { id } = page, expected = guard?.expectedUpdatedAt;
+  const initial = storyboardAt(location, id, expected);
+  let previous: StoryboardPage | undefined;
+  let written: StoryboardPage | undefined;
+  let hadPages = false;
+  await writeMessage(location, () => {
+    previous = storyboardAt(location, id);
+    hadPages = !!getMessageBucket(location.message, swipeId)?.storyboards;
+    upsertStoryboardPage(location.message, page, swipeId);
+    written = storyboardAt(location, id);
+  }, () => {
+    if (!written || storyboardAt(location, id) !== written) return;
+    const bucket = getMessageBucket(location.message, swipeId)!;
+    const pages = bucket.storyboards!;
+    if (previous) pages[pages.indexOf(written)] = previous;
+    else removeStoryboardPage(location.message, id, swipeId);
+    if (!hadPages && !pages.length) delete bucket.storyboards;
+  }, () => page.id === id && (expected === undefined || storyboardAt(location, id, expected) === initial));
+}
+
+export async function deleteStoryboardPageForMessage(messageId: number, swipeId: string, pageId: string,
+  guard?: MessageTargetGuard): Promise<void> {
+  const location = requireLocation(messageId, swipeId, guard);
+  const expected = guard?.expectedUpdatedAt;
+  const previous = storyboardAt(location, pageId, expected);
+  if (!previous) return;
+  let pages: StoryboardPage[], index: number;
+  await writeMessage(location, () => {
+    pages = getMessageBucket(location.message, swipeId)!.storyboards!;
+    index = pages.indexOf(previous);
+    removeStoryboardPage(location.message, pageId, swipeId);
+  }, () => {
+    if (!pages.some(item => item.id === pageId)) pages.splice(index, 0, previous);
+  }, () => storyboardAt(location, pageId, expected) === previous);
+}
+
+export async function uploadStoryboardPngForMessage(messageId: number, swipeId: string, pageId: string,
+  png: { bytes: Uint8Array; extension: 'png' }, guard?: MessageTargetGuard): Promise<string> {
+  const location = requireLocation(messageId, swipeId, guard);
+  const page = storyboardAt(location, pageId, guard?.expectedUpdatedAt);
+  if (!page) throw new Error('分镜页不存在');
+  const expectedUpdatedAt = page.updatedAt;
+  const path = await uploadImage(png);
+  if (!current(location) || storyboardAt(location, pageId, expectedUpdatedAt) !== page) throw new DOMException('分镜页已改变', 'AbortError');
+  await saveStoryboardPageForMessage(messageId, swipeId, { ...page, exportedPath: path, updatedAt: Date.now() },
+    { ...guard, expectedUpdatedAt });
+  return path;
+}
+
 export function cancelAnnotationTask(messageId: number, swipeId: string, annotationId: string): void {
-  cancelRuntime({ chatId: getChatId(), messageId, swipeId, annotationId });
+  const chatId = getChatId();
+  cancelRuntime({ chatId, messageId, swipeId, annotationId });
+  for (const { target } of [...runtimeEntries.values()]) {
+    if (target.chatId === chatId && target.messageId === messageId && target.swipeId === swipeId &&
+        target.annotationId.startsWith(`$critique:${annotationId}:`)) cancelRuntime(target);
+  }
   notifyFloorRefresh(messageId);
 }
 export async function deleteAnnotation(messageId: number, swipeId: string, annotationId: string): Promise<void> {
   cancelAnnotationTask(messageId, swipeId, annotationId);
   const location = locate(messageId, { swipeId });
-  if (location && annotationAt(location, annotationId)) await writeMessage(location, () => { removeAnnotation(location.message, annotationId, swipeId); });
+  const annotation = location && annotationAt(location, annotationId);
+  if (location && annotation) {
+    const annotations = getMessageBucket(location.message, swipeId)!.annotations;
+    let index: number;
+    await writeMessage(location, () => {
+      index = annotations.indexOf(annotation);
+      removeAnnotation(location.message, annotationId, swipeId);
+    }, () => {
+      if (!annotations.some(item => item.id === annotationId)) annotations.splice(index, 0, annotation);
+    }, () => annotationAt(location, annotationId) === annotation);
+    refreshBranchImpacts();
+  }
 }
 export async function selectAnnotationCandidate(messageId: number, swipeId: string, annotationId: string, candidateId: string | null): Promise<void> {
-  const location = locate(messageId, { swipeId });
-  const annotation = location && annotationAt(location, annotationId);
-  if (location && annotation) await writeMessage(location, () => selectCandidate(annotation, candidateId));
+  const location = requireLocation(messageId, swipeId);
+  const annotation = annotationAt(location, annotationId);
+  if (!annotation) throw new Error('目标标注不存在');
+  let selected: string | null, hidden: boolean | undefined;
+  await writeMessage(location, () => {
+    selected = annotation.selectedCandidateId;
+    hidden = annotation.manuallyHidden;
+    selectCandidate(annotation, candidateId);
+  }, () => {
+    if (annotation.selectedCandidateId !== candidateId) return;
+    annotation.selectedCandidateId = selected;
+    if (hidden === undefined) delete annotation.manuallyHidden;
+    else annotation.manuallyHidden = hidden;
+  }, () => annotationAt(location, annotationId) === annotation);
+  refreshBranchImpacts();
 }
 
 export async function handleSwipeDeleted(event: SwipeDeletedEvent): Promise<void> {
-  const location = locate(event.messageId);
-  if (!location) return;
-  for (const entry of [...runtimeEntries.values()]) if (entry.target.chatId === location.chatId && entry.target.messageId === event.messageId) cancelRuntime(entry.target);
-  await writeMessage(location, () => { reindexBucketsAfterSwipeDelete(location.message, event.swipeId); });
+  const context = tryGetStContext(), message = context?.chat?.[event.messageId];
+  if (!context || !message) return;
+  const chatId = getChatId(context);
+  for (const entry of [...runtimeEntries.values()]) if (entry.target.chatId === chatId && entry.target.messageId === event.messageId) cancelRuntime(entry.target);
+  const sameChat = () => {
+    const active = tryGetStContext();
+    return !!active && getChatId(active) === chatId;
+  };
+  if (!sameChat() || context.chat?.[event.messageId] !== message) return;
+  // The host has already spliced its swipes. The replacement can change text before the next save turn.
+  reindexBucketsAfterSwipeDelete(message, event.swipeId);
+  notifyFloorRefresh(event.messageId);
+  refreshBranchImpacts();
+  await serializeSave(saveScope({ chatId, messageId: event.messageId, swipeId: getSwipeId(message) }),
+    async () => { if (sameChat()) await saveMessageData(context); });
 }
 
 export function createFloorActionHandlers(options: {
   onOpenLightbox: FloorActionHandlers['onOpenLightbox'];
   onSelectExisting?: (messageId: number, annotationId: string) => void;
   onNotice?: (message: string) => void;
+  onOpenStoryboard?: FloorActionHandlers['onOpenStoryboard'];
+  onOpenContinuity?: FloorActionHandlers['onOpenContinuity'];
+  onJumpToMessage?: FloorActionHandlers['onJumpToMessage'];
 }): Required<FloorActionHandlers> {
   return {
     onEnterAnnotation: (messageId, element) => enterAnnotationMode(messageId, element, {
@@ -636,5 +1272,12 @@ export function createFloorActionHandlers(options: {
     onSyncAndRerunPrompt: syncAnnotationAnchorAndRerunPrompt, onDismissDrift: dismissAnnotationDrift,
     onUpdateDraft: updateAnnotationDraft, onDeleteAnnotation: deleteAnnotation, onSelectCandidate: selectAnnotationCandidate,
     onOpenLightbox: options.onOpenLightbox,
+    onRunVisionCritique: runVisionCritiqueForCandidate, onSaveManualCritique: saveManualCritique,
+    onApplyCritiqueRepair: applyCritiqueRepairPlan, onSaveAndApplyCritiqueRepair: saveAndApplyCritiqueRepair,
+    onSetSceneAnchor: setSceneAnchorForMessage,
+    onStartEditFromCandidate: startEditFromCandidate,
+    onOpenStoryboard: payload => options.onOpenStoryboard?.(payload),
+    onOpenContinuity: messageId => options.onOpenContinuity?.(messageId),
+    onJumpToMessage: messageId => options.onJumpToMessage?.(messageId),
   };
 }

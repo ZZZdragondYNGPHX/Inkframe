@@ -1,4 +1,4 @@
-import type { BackendType, ModelProfile, PromptDraft, SentenceAnnotation } from '../core/types';
+import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, VisualCritique } from '../core/types';
 
 export const SECRET_KEY_PREFIX = {
   llm: 'llm:',
@@ -30,7 +30,11 @@ export function imageSecretKey(type: BackendType, connectionId: string): string 
 export function imageModelOrWorkflow(profile: ModelProfile): string {
   switch (profile.backendType) {
     case 'nai': return profile.naiParams?.model ?? '';
-    case 'comfyui': return profile.comfyParams?.workflowJson ?? '';
+    case 'comfyui': {
+      // API workflows can include inline files, secrets and unquoted numeric placeholders.
+      const nodes = profile.comfyParams?.workflowJson.match(/"class_type"\s*:/g)?.length;
+      return nodes ? `ComfyUI 工作流（${nodes} 节点）` : 'ComfyUI 工作流';
+    }
     case 'openai': return profile.openaiParams?.model ?? '';
   }
 }
@@ -71,4 +75,17 @@ export interface FloorActionHandlers {
     candidateId: string | null,
   ) => void | Promise<void>;
   onOpenLightbox: (annotation: SentenceAnnotation, candidateId?: string | null) => void;
+  onRunVisionCritique?: (messageId: number, swipeId: string, annotationId: string, candidateId: string) => Promise<VisualCritique | undefined>;
+  onSaveManualCritique?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
+    findings: CritiqueFinding[]) => Promise<VisualCritique | undefined>;
+  onSaveAndApplyCritiqueRepair?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
+    findings: CritiqueFinding[], options?: { useBaseImage?: boolean }) => Promise<{ summary: string } | undefined>;
+  onApplyCritiqueRepair?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
+    options?: { useBaseImage?: boolean }) => Promise<{ summary: string } | undefined>;
+  onSetSceneAnchor?: (messageId: number, swipeId: string, imagePath: string | undefined) => Promise<void>;
+  onStartEditFromCandidate?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
+    editInstruction?: string) => Promise<void>;
+  onOpenStoryboard?: (payload: { messageId: number; swipeId: string; annotationId?: string; candidateId?: string }) => void;
+  onOpenContinuity?: (messageId?: number) => void;
+  onJumpToMessage?: (messageId: number) => void;
 }

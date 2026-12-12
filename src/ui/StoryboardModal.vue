@@ -1,0 +1,1513 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
+import {
+  createStoryboardFromAnnotations,
+  createStoryboardFromSingleImage,
+  renderStoryboardSvg,
+  renderStoryboardToPng,
+  storyboardImageSize,
+} from '../core/storyboard';
+import type {
+  ImageDimensions,
+  SentenceAnnotation,
+  StoryboardBubbleStyle,
+  StoryboardOverlay,
+  StoryboardPage,
+  StoryboardPanel,
+  StoryboardReadingOrder,
+  StoryboardTemplateId,
+} from '../core/types';
+import { getChatId, tryGetStContext } from '../st/context';
+import { isServerImagePath } from '../st/files';
+import { getMessageBucket, getMessageInkframe, getSwipeId } from '../st/storage';
+import type { STMessage } from '../st/types';
+import {
+  deleteStoryboardPageForMessage,
+  onFloorRefresh,
+  saveStoryboardPageForMessage,
+  uploadStoryboardPngForMessage,
+  type MessageTargetGuard,
+} from '../state/pipeline';
+import { activeChatIdRef } from '../state/settings';
+import {
+  InkButton,
+  InkEmptyState,
+  InkInput,
+  InkModal,
+  InkSelect,
+  InkTextarea,
+  SvgIcon,
+  useConfirm,
+  useToast,
+  type InkSelectOption,
+} from './components';
+import {
+  closeStoryboardModal,
+  storyboardModalState,
+  type StoryboardModalPayload,
+} from './studioState';
+import { createUid, downloadBlobFile } from './uiState';
+
+const toast = useToast();
+const { confirm } = useConfirm();
+
+const TEMPLATE_META: ReadonlyArray<{
+  id: StoryboardTemplateId;
+  label: string;
+  panelCount: number;
+}> = [
+  { id: 'ln-spread', label: '轻小说插页', panelCount: 1 },
+  { id: 'duet-split', label: '双镜对照', panelCount: 2 },
+  { id: 'hero-inset', label: '主镜加细节', panelCount: 3 },
+  { id: 'four-koma', label: '四格条漫', panelCount: 4 },
+];
+
+const ORDER_OPTIONS: ReadonlyArray<{ value: StoryboardReadingOrder; label: string }> = [
+  { value: 'ltr', label: '从左到右' },
+  { value: 'rtl', label: '日漫右向左' },
+  { value: 'vertical', label: '竖向条漫' },
+];
+
+const OVERLAY_STYLE_OPTIONS: ReadonlyArray<{ value: StoryboardBubbleStyle; label: string }> = [
+  { value: 'speech', label: '对白气泡' },
+  { value: 'narration', label: '旁白框' },
+  { value: 'sfx', label: '拟声词' },
+  { value: 'caption', label: '墨签' },
+];
+
+const DEFAULT_PANEL_CROPS: ReadonlyArray<StoryboardPanel['crop']> = [
+  { cx: 0.36, cy: 0.56, zoom: 1.75 },
+  { cx: 0.56, cy: 0.34, zoom: 1.4 },
+  { cx: 0.66, cy: 0.44, zoom: 1.2 },
+  { cx: 0.5, cy: 0.5, zoom: 1 },
+];
+
+interface FloorCandidateOption {
+  key: string;
+  annotationId: string;
+  candidateId: string;
+  path: string;
+  quote: string;
+  imageSize?: ImageDimensions;
+  label: string;
+}
+
+interface StoryboardSession {
+  sessionToken: number;
+  chatId: string;
+  messageId: number;
+  messageRef: STMessage;
+  messageUid?: string;
+  swipeId: string;
+  swipeUid?: string;
+}
+
+let sessionSeq = 0;
+let saveOpSeq = 0;
+let uploadOpSeq = 0;
+let detachFloorRefresh: (() => void) | null = null;
+
+const bucketRevision = ref(0);
+const activeSession = ref<StoryboardSession | null>(null);
+const targetInvalidated = ref(false);
+const draftRevision = ref(0);
+const draftPage = ref<StoryboardPage | null>(null);
+const stashedPanels = ref<StoryboardPanel[]>([]);
+const activePanelIndex = ref(0);
+const stageTheme = ref<'paper' | 'ink'>('paper');
+const guidedMode = ref(false);
+const guidedIndex = ref(0);
+const saving = ref(false);
+const exportingPng = ref(false);
+const uploadingPng = ref(false);
+
+function markDraftDirty(): void {
+  draftRevision.value += 1;
+}
+
+function buildGuard(session: StoryboardSession, expectedUpdatedAt?: number): MessageTargetGuard {
+  return {
+    chatId: session.chatId,
+    messageRef: session.messageRef,
+    messageUid: session.messageUid,
+    swipeUid: session.swipeUid,
+    ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+  };
+}
+
+function isSessionStillLive(session: StoryboardSession | null): boolean {
+  if (!session) return false;
+  const ctx = tryGetStContext();
+  if (!ctx) return false;
+  if (getChatId(ctx) !== session.chatId) return false;
+  if (activeChatIdRef.value && session.chatId && activeChatIdRef.value !== session.chatId) {
+    return false;
+  }
+  const msg = ctx.chat?.[session.messageId];
+  if (!msg || msg.is_system) return false;
+  if (toRaw(msg) !== toRaw(session.messageRef)) return false;
+  if (getSwipeId(msg) !== session.swipeId) return false;
+  if (
+    session.messageUid !== undefined &&
+    getMessageInkframe(msg)?.messageUid !== session.messageUid
+  ) {
+    return false;
+  }
+  if (
+    session.swipeUid !== undefined &&
+    getMessageBucket(msg, session.swipeId)?.swipeUid !== session.swipeUid
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function invalidateSession(message: string): void {
+  targetInvalidated.value = true;
+  activeSession.value = null;
+  draftPage.value = null;
+  guidedMode.value = false;
+  saving.value = false;
+  uploadingPng.value = false;
+  closeStoryboardModal();
+  toast.warning(message);
+}
+
+onMounted(() => {
+  detachFloorRefresh = onFloorRefresh(() => {
+    if (!storyboardModalState.open || !activeSession.value) return;
+    if (!isSessionStillLive(activeSession.value)) {
+      invalidateSession('原楼层或分支已变更，分镜工坊已自动关闭');
+      return;
+    }
+    bucketRevision.value += 1;
+  });
+});
+
+onBeforeUnmount(() => {
+  detachFloorRefresh?.();
+  detachFloorRefresh = null;
+});
+
+watch(activeChatIdRef, (nextChatId) => {
+  if (!storyboardModalState.open || !activeSession.value) return;
+  if (
+    (nextChatId && nextChatId !== activeSession.value.chatId) ||
+    !isSessionStillLive(activeSession.value)
+  ) {
+    invalidateSession('当前聊天已切换，分镜工坊已自动关闭');
+  }
+});
+
+function clonePage(page: StoryboardPage): StoryboardPage {
+  return {
+    id: page.id,
+    title: page.title,
+    template: page.template,
+    readingOrder: page.readingOrder,
+    createdAt: page.createdAt,
+    updatedAt: page.updatedAt,
+    ...(page.exportedPath ? { exportedPath: page.exportedPath } : {}),
+    panels: page.panels.map((panel) => ({
+      id: panel.id,
+      ...(panel.annotationId ? { annotationId: panel.annotationId } : {}),
+      ...(panel.candidateId ? { candidateId: panel.candidateId } : {}),
+      ...(panel.imagePath ? { imagePath: panel.imagePath } : {}),
+      ...(panel.quote ? { quote: panel.quote } : {}),
+      crop: {
+        cx: panel.crop.cx,
+        cy: panel.crop.cy,
+        zoom: panel.crop.zoom,
+      },
+      overlays: panel.overlays.map((overlay) => ({ ...overlay })),
+    })),
+  };
+}
+
+const currentBucket = computed(() => {
+  void bucketRevision.value;
+  const session = activeSession.value;
+  if (!session) return undefined;
+  return getMessageBucket(session.messageRef, session.swipeId);
+});
+
+const floorAnnotations = computed<SentenceAnnotation[]>(() => {
+  void bucketRevision.value;
+  return [...(currentBucket.value?.annotations ?? [])];
+});
+
+const savedPages = computed<StoryboardPage[]>(() => {
+  void bucketRevision.value;
+  return [...(currentBucket.value?.storyboards ?? [])];
+});
+
+const floorCandidates = computed<FloorCandidateOption[]>(() => {
+  const out: FloorCandidateOption[] = [];
+  floorAnnotations.value.forEach((ann, annIdx) => {
+    ann.candidates.forEach((cand, candIdx) => {
+      if (!cand.path) return;
+      const isSelected = ann.selectedCandidateId === cand.id;
+      const snippet = (cand.quoteSnapshot ?? ann.anchor.exact).replace(/\s+/g, ' ').trim();
+      const shortQuote = snippet.slice(0, 18) + (snippet.length > 18 ? '…' : '');
+      out.push({
+        key: `${ann.id}::${cand.id}`,
+        annotationId: ann.id,
+        candidateId: cand.id,
+        path: cand.path,
+        quote: cand.quoteSnapshot ?? ann.anchor.exact,
+        imageSize: storyboardImageSize(cand),
+        label: `句 ${annIdx + 1} · 图 ${candIdx + 1}${isSelected ? ' (定稿)' : ''}${shortQuote ? ` · ${shortQuote}` : ''}`,
+      });
+    });
+  });
+  return out;
+});
+
+const imageSizesMap = computed<Record<string, ImageDimensions>>(() => {
+  const map: Record<string, ImageDimensions> = {};
+  for (const item of floorCandidates.value) {
+    if (item.imageSize && !map[item.path]) {
+      map[item.path] = item.imageSize;
+    }
+  }
+  return map;
+});
+
+const panelImageSelectOptions = computed<InkSelectOption<string>[]>(() => [
+  { value: '__empty__', label: '留白画格（无图片）' },
+  ...floorCandidates.value.map((item) => ({
+    value: item.key,
+    label: item.label,
+    thumbnail: item.path,
+  })),
+]);
+
+const activePanel = computed<StoryboardPanel | null>(() => {
+  const page = draftPage.value;
+  if (!page || page.panels.length === 0) return null;
+  const idx = Math.max(0, Math.min(activePanelIndex.value, page.panels.length - 1));
+  return page.panels[idx] ?? null;
+});
+
+const activePanelImageKey = computed<string>(() => {
+  const panel = activePanel.value;
+  if (!panel?.imagePath) return '__empty__';
+  const exact = floorCandidates.value.find(
+    (c) =>
+      (!panel.annotationId || c.annotationId === panel.annotationId) &&
+      (!panel.candidateId || c.candidateId === panel.candidateId) &&
+      c.path === panel.imagePath,
+  );
+  if (exact) return exact.key;
+  const byPath = floorCandidates.value.find((c) => c.path === panel.imagePath);
+  return byPath?.key ?? '__empty__';
+});
+
+const previewSvg = computed<string>(() => {
+  const page = draftPage.value;
+  if (!page) return '';
+  return renderStoryboardSvg(page, {
+    theme: stageTheme.value,
+    highlightPanelIndex: guidedMode.value ? guidedIndex.value : undefined,
+    imageSizes: imageSizesMap.value,
+  });
+});
+
+function resolveExactTargetCandidate(
+  payload: StoryboardModalPayload,
+): FloorCandidateOption | undefined {
+  if (payload.annotationId && payload.candidateId) {
+    return floorCandidates.value.find(
+      (c) => c.annotationId === payload.annotationId && c.candidateId === payload.candidateId,
+    );
+  }
+  if (payload.candidateId) {
+    return floorCandidates.value.find((c) => c.candidateId === payload.candidateId);
+  }
+  if (payload.annotationId) {
+    const ann = floorAnnotations.value.find((a) => a.id === payload.annotationId);
+    if (!ann) return undefined;
+    const chosenId = ann.selectedCandidateId ?? ann.candidates.at(-1)?.id;
+    if (!chosenId) return undefined;
+    return floorCandidates.value.find(
+      (c) => c.annotationId === ann.id && c.candidateId === chosenId,
+    );
+  }
+  return undefined;
+}
+
+function makeFallbackEmptyPage(title: string): StoryboardPage {
+  const now = Date.now();
+  return {
+    id: createUid('sb'),
+    title,
+    template: 'ln-spread',
+    readingOrder: 'ltr',
+    createdAt: now,
+    updatedAt: now,
+    panels: [
+      {
+        id: createUid('panel'),
+        crop: { cx: 0.5, cy: 0.5, zoom: 1 },
+        overlays: [],
+      },
+    ],
+  };
+}
+
+function clampIndices(): void {
+  const len = draftPage.value?.panels.length ?? 0;
+  if (len === 0) {
+    activePanelIndex.value = 0;
+    guidedIndex.value = 0;
+    return;
+  }
+  activePanelIndex.value = Math.max(0, Math.min(activePanelIndex.value, len - 1));
+  guidedIndex.value = Math.max(0, Math.min(guidedIndex.value, len - 1));
+}
+
+function initializeFromPayload(payload: StoryboardModalPayload): void {
+  bucketRevision.value += 1;
+  targetInvalidated.value = false;
+  draftRevision.value = 0;
+  saving.value = false;
+  uploadingPng.value = false;
+  exportingPng.value = false;
+  stashedPanels.value = [];
+  activePanelIndex.value = 0;
+  guidedMode.value = false;
+  guidedIndex.value = 0;
+
+  const ctx = tryGetStContext();
+  const chatId = ctx ? getChatId(ctx) : '';
+  const msg = ctx?.chat?.[payload.messageId];
+  const targetMissing =
+    !ctx ||
+    !msg ||
+    msg.is_system ||
+    getSwipeId(msg) !== payload.swipeId ||
+    (payload.chatId !== undefined && payload.chatId !== chatId);
+
+  if (targetMissing) {
+    activeSession.value = null;
+    draftPage.value = null;
+    if (payload.annotationId || payload.candidateId || payload.pageId) {
+      targetInvalidated.value = true;
+      closeStoryboardModal();
+      toast.warning('原楼层或候选已变更，无法编排');
+    }
+    return;
+  }
+
+  const rawMsg = toRaw(msg);
+  activeSession.value = {
+    sessionToken: ++sessionSeq,
+    chatId,
+    messageId: payload.messageId,
+    messageRef: rawMsg,
+    messageUid: getMessageInkframe(rawMsg)?.messageUid,
+    swipeId: payload.swipeId,
+    swipeUid: getMessageBucket(rawMsg, payload.swipeId)?.swipeUid,
+  };
+  bucketRevision.value += 1;
+
+  if (payload.initialPage) {
+    draftPage.value = clonePage(payload.initialPage);
+    clampIndices();
+    return;
+  }
+
+  if (payload.pageId) {
+    const found = savedPages.value.find((p) => p.id === payload.pageId);
+    if (found) {
+      draftPage.value = clonePage(found);
+      clampIndices();
+      return;
+    }
+    activeSession.value = null;
+    draftPage.value = null;
+    targetInvalidated.value = true;
+    closeStoryboardModal();
+    toast.warning('原楼层或候选已变更，无法编排');
+    return;
+  }
+
+  if (payload.annotationId || payload.candidateId) {
+    const exact = resolveExactTargetCandidate(payload);
+    if (!exact) {
+      activeSession.value = null;
+      draftPage.value = null;
+      targetInvalidated.value = true;
+      closeStoryboardModal();
+      toast.warning('原楼层或候选已变更，无法编排');
+      return;
+    }
+    draftPage.value = clonePage(
+      createStoryboardFromSingleImage({
+        imagePath: exact.path,
+        imageSize: exact.imageSize,
+        quote: exact.quote,
+        annotationId: exact.annotationId,
+        candidateId: exact.candidateId,
+        title: `第 ${payload.messageId} 楼 · 一图多格`,
+      }),
+    );
+    clampIndices();
+    return;
+  }
+
+  if (savedPages.value.length > 0) {
+    draftPage.value = clonePage(savedPages.value[0]!);
+    clampIndices();
+    return;
+  }
+
+  const built = createStoryboardFromAnnotations(floorAnnotations.value, {
+    title: `第 ${payload.messageId} 楼分镜`,
+  });
+  draftPage.value =
+    built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${payload.messageId} 楼分镜`);
+  clampIndices();
+}
+
+watch(
+  () => [storyboardModalState.open, storyboardModalState.payload] as const,
+  ([isOpen, payload]) => {
+    if (isOpen && payload) {
+      initializeFromPayload(payload);
+    } else if (!isOpen) {
+      activeSession.value = null;
+      draftPage.value = null;
+      guidedMode.value = false;
+      targetInvalidated.value = false;
+      saving.value = false;
+      uploadingPng.value = false;
+    }
+  },
+  { immediate: true },
+);
+
+function handleModalOpenChange(open: boolean): void {
+  if (!open) closeStoryboardModal();
+}
+
+function handleSwitchToSingleImage(): void {
+  const payload = storyboardModalState.payload;
+  if (!payload || !activeSession.value) return;
+
+  let source: FloorCandidateOption | undefined;
+  const current = activePanel.value;
+  if (current?.imagePath) {
+    source =
+      floorCandidates.value.find(
+        (c) =>
+          c.path === current.imagePath &&
+          (!current.candidateId || c.candidateId === current.candidateId),
+      ) ?? {
+        key: 'current',
+        annotationId: current.annotationId ?? '',
+        candidateId: current.candidateId ?? '',
+        path: current.imagePath,
+        quote: current.quote ?? '',
+        imageSize: imageSizesMap.value[current.imagePath],
+        label: '',
+      };
+  }
+  source ??= resolveExactTargetCandidate(payload) ?? floorCandidates.value[0];
+  if (!source) {
+    toast.warning('当前楼层暂无可用插画，无法生成一图多格');
+    return;
+  }
+
+  const next = createStoryboardFromSingleImage({
+    imagePath: source.path,
+    imageSize: source.imageSize,
+    quote: source.quote,
+    annotationId: source.annotationId || undefined,
+    candidateId: source.candidateId || undefined,
+    title: draftPage.value?.title?.trim() || `第 ${payload.messageId} 楼 · 一图多格`,
+  });
+  draftPage.value = clonePage(next);
+  markDraftDirty();
+  stashedPanels.value = [];
+  activePanelIndex.value = 0;
+  guidedIndex.value = 0;
+  toast.success('已切换为「一图多格（0 新增生图费）」分镜');
+}
+
+function handleSwitchToMultiAnnotation(): void {
+  const payload = storyboardModalState.payload;
+  if (!payload || !activeSession.value) return;
+  const built = createStoryboardFromAnnotations(floorAnnotations.value, {
+    title: draftPage.value?.title?.trim() || `第 ${payload.messageId} 楼多镜分镜`,
+    readingOrder: draftPage.value?.readingOrder ?? 'ltr',
+  });
+  if (built.panels.length === 0) {
+    toast.warning('当前楼层暂无已生成插画的标注');
+    return;
+  }
+  draftPage.value = clonePage(built);
+  markDraftDirty();
+  stashedPanels.value = [];
+  activePanelIndex.value = 0;
+  guidedIndex.value = 0;
+  toast.success(`已按本楼 ${built.panels.length} 镜排布成页`);
+}
+
+function handleLoadSavedPage(page: StoryboardPage): void {
+  draftPage.value = clonePage(page);
+  markDraftDirty();
+  stashedPanels.value = [];
+  activePanelIndex.value = 0;
+  guidedIndex.value = 0;
+}
+
+async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
+  if (saving.value || uploadingPng.value) return;
+  const session = activeSession.value;
+  if (!session || !ensureSessionLive()) return;
+  const startToken = session.sessionToken;
+
+  const accepted = await confirm({
+    title: '删除分镜页',
+    message: `确定删除分镜页「${page.title}」吗？原楼层插画不会被删除。`,
+    confirmText: '确认删除',
+    danger: true,
+  });
+  if (!accepted) return;
+
+  if (
+    !storyboardModalState.open ||
+    activeSession.value?.sessionToken !== startToken ||
+    !isSessionStillLive(session)
+  ) {
+    toast.warning('原楼层或会话已变更，已取消删除分镜页');
+    return;
+  }
+
+  try {
+    await deleteStoryboardPageForMessage(
+      session.messageId,
+      session.swipeId,
+      page.id,
+      buildGuard(session),
+    );
+    if (activeSession.value?.sessionToken !== startToken) return;
+    bucketRevision.value += 1;
+    if (draftPage.value?.id === page.id) {
+      if (savedPages.value.length > 0) {
+        draftPage.value = clonePage(savedPages.value[0]!);
+      } else {
+        const built = createStoryboardFromAnnotations(floorAnnotations.value, {
+          title: `第 ${session.messageId} 楼分镜`,
+        });
+        draftPage.value =
+          built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${session.messageId} 楼分镜`);
+      }
+      markDraftDirty();
+      clampIndices();
+    }
+    toast.success(`已删除分镜页「${page.title}」`);
+  } catch (error) {
+    toast.error(`删除失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function handleTitleInput(value: string): void {
+  if (!draftPage.value) return;
+  draftPage.value.title = value;
+  markDraftDirty();
+}
+
+function handleReadingOrderChange(order: StoryboardReadingOrder): void {
+  if (!draftPage.value) return;
+  draftPage.value.readingOrder = order;
+  markDraftDirty();
+}
+
+function handleSelectTemplate(templateId: StoryboardTemplateId): void {
+  const page = draftPage.value;
+  if (!page) return;
+  page.template = templateId;
+  const targetCount = TEMPLATE_META.find((t) => t.id === templateId)?.panelCount ?? 1;
+  if (page.panels.length > targetCount) {
+    const trimmed = page.panels.splice(targetCount);
+    stashedPanels.value = [...trimmed, ...stashedPanels.value];
+  } else if (page.panels.length < targetCount) {
+    const baseImage = page.panels[0] ?? null;
+    while (page.panels.length < targetCount) {
+      const restored = stashedPanels.value.shift();
+      if (restored) {
+        page.panels.push(restored);
+        continue;
+      }
+      const idx = page.panels.length;
+      const candidate = floorCandidates.value[idx];
+      const crop = DEFAULT_PANEL_CROPS[idx % DEFAULT_PANEL_CROPS.length]!;
+      page.panels.push({
+        id: createUid('panel'),
+        annotationId: candidate?.annotationId ?? baseImage?.annotationId,
+        candidateId: candidate?.candidateId ?? baseImage?.candidateId,
+        imagePath: candidate?.path ?? baseImage?.imagePath,
+        quote: candidate?.quote,
+        crop: { ...crop },
+        overlays: [],
+      });
+    }
+  }
+  markDraftDirty();
+  clampIndices();
+}
+
+function handleAddPanel(): void {
+  const page = draftPage.value;
+  if (!page) return;
+  const fallback = floorCandidates.value[page.panels.length] ?? floorCandidates.value[0];
+  page.panels.push({
+    id: createUid('panel'),
+    ...(fallback
+      ? {
+          annotationId: fallback.annotationId,
+          candidateId: fallback.candidateId,
+          imagePath: fallback.path,
+          quote: fallback.quote,
+        }
+      : {}),
+    crop: { cx: 0.5, cy: 0.5, zoom: 1 },
+    overlays: [],
+  });
+  markDraftDirty();
+  activePanelIndex.value = page.panels.length - 1;
+  if (guidedMode.value) guidedIndex.value = activePanelIndex.value;
+}
+
+function handleRemoveActivePanel(): void {
+  const page = draftPage.value;
+  if (!page || page.panels.length <= 1) return;
+  page.panels.splice(activePanelIndex.value, 1);
+  markDraftDirty();
+  clampIndices();
+}
+
+function syncPanelQuoteOverlays(
+  panel: StoryboardPanel,
+  previousQuote: string,
+  nextQuote: string,
+): void {
+  const prev = previousQuote.trim();
+  if (!prev) return;
+  const next = nextQuote.trim();
+  const legacyTruncated = prev.length > 28 ? prev.slice(0, 28).trim() : '';
+  const nextOverlays: StoryboardOverlay[] = [];
+  for (const overlay of panel.overlays) {
+    const trimmed = overlay.text.trim();
+    const matchesPreviousQuote =
+      trimmed === prev || (legacyTruncated !== '' && trimmed === legacyTruncated);
+    if (matchesPreviousQuote) {
+      if (next) {
+        overlay.text = next;
+        nextOverlays.push(overlay);
+      }
+    } else {
+      nextOverlays.push(overlay);
+    }
+  }
+  panel.overlays = nextOverlays;
+}
+
+function handlePanelImageChange(value: string | number): void {
+  const panel = activePanel.value;
+  if (!panel) return;
+  const key = String(value);
+  const previousQuote = panel.quote?.trim() ?? '';
+  if (key === '__empty__') {
+    delete panel.imagePath;
+    delete panel.annotationId;
+    delete panel.candidateId;
+    delete panel.quote;
+    syncPanelQuoteOverlays(panel, previousQuote, '');
+    markDraftDirty();
+    return;
+  }
+  const picked = floorCandidates.value.find((c) => c.key === key);
+  if (!picked) return;
+  const nextQuote = picked.quote.trim();
+  panel.imagePath = picked.path;
+  panel.annotationId = picked.annotationId;
+  panel.candidateId = picked.candidateId;
+  if (nextQuote) {
+    panel.quote = picked.quote;
+  } else {
+    delete panel.quote;
+  }
+  syncPanelQuoteOverlays(panel, previousQuote, nextQuote);
+  markDraftDirty();
+}
+
+function handleCropInput(field: 'cx' | 'cy' | 'zoom', event: Event): void {
+  const panel = activePanel.value;
+  if (!panel) return;
+  const num = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(num)) return;
+  panel.crop[field] = num;
+  markDraftDirty();
+}
+
+function resetActiveCrop(): void {
+  const panel = activePanel.value;
+  if (!panel) return;
+  panel.crop = { cx: 0.5, cy: 0.5, zoom: 1 };
+  markDraftDirty();
+}
+
+function handleAddOverlay(): void {
+  const panel = activePanel.value;
+  if (!panel) return;
+  const next: StoryboardOverlay = {
+    id: createUid('ov'),
+    style: 'speech',
+    text: panel.quote?.trim() || '新对白',
+    x: 0.5,
+    y: 0.24,
+    maxWidth: 0.68,
+    tailX: 0.54,
+    tailY: 0.44,
+  };
+  panel.overlays.push(next);
+  markDraftDirty();
+}
+
+function handleRemoveOverlay(overlayId: string): void {
+  const panel = activePanel.value;
+  if (!panel) return;
+  const idx = panel.overlays.findIndex((o) => o.id === overlayId);
+  if (idx >= 0) {
+    panel.overlays.splice(idx, 1);
+    markDraftDirty();
+  }
+}
+
+function handleOverlayStyleChange(overlay: StoryboardOverlay, style: StoryboardBubbleStyle): void {
+  overlay.style = style;
+  if (style === 'speech') {
+    overlay.tailX ??= Math.min(0.9, overlay.x + 0.08);
+    overlay.tailY ??= Math.min(0.92, overlay.y + 0.2);
+  }
+  markDraftDirty();
+}
+
+function handleOverlayTextInput(overlay: StoryboardOverlay, value: string): void {
+  overlay.text = value;
+  markDraftDirty();
+}
+
+function handleOverlayNumberInput(
+  overlay: StoryboardOverlay,
+  field: 'x' | 'y' | 'maxWidth',
+  event: Event,
+): void {
+  const num = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(num)) return;
+  overlay[field] = num;
+  markDraftDirty();
+}
+
+function handleStageClick(event: MouseEvent): void {
+  const target = event.target as Element | null;
+  const panelGroup = target?.closest?.('[data-panel-index]');
+  if (!panelGroup) return;
+  const idx = Number(panelGroup.getAttribute('data-panel-index'));
+  if (Number.isSafeInteger(idx) && draftPage.value && idx >= 0 && idx < draftPage.value.panels.length) {
+    activePanelIndex.value = idx;
+    if (guidedMode.value) guidedIndex.value = idx;
+  }
+}
+
+function setGuidedMode(enabled: boolean): void {
+  guidedMode.value = enabled;
+  if (enabled) {
+    guidedIndex.value = activePanelIndex.value;
+    clampIndices();
+  }
+}
+
+function stepGuided(delta: number): void {
+  const len = draftPage.value?.panels.length ?? 0;
+  if (len === 0) return;
+  guidedIndex.value = Math.max(0, Math.min(len - 1, guidedIndex.value + delta));
+  activePanelIndex.value = guidedIndex.value;
+}
+
+function ensureSessionLive(): boolean {
+  const session = activeSession.value;
+  if (!session || !isSessionStillLive(session)) {
+    invalidateSession('当前聊天或目标楼层已变更，请重新打开分镜工坊后再保存');
+    return false;
+  }
+  return true;
+}
+
+function areAllPanelsFinalized(page: StoryboardPage): boolean {
+  if (page.panels.length === 0) return false;
+  const adopted = floorAnnotations.value.flatMap((ann) => {
+    if (ann.manuallyHidden || !ann.selectedCandidateId) return [];
+    const cand = ann.candidates.find((c) => c.id === ann.selectedCandidateId);
+    if (!cand || !isServerImagePath(cand.path)) return [];
+    return [{ annotationId: ann.id, candidateId: cand.id, path: cand.path }];
+  });
+  return page.panels.every((panel) => {
+    if (!panel.annotationId && !panel.candidateId && !panel.imagePath) return false;
+    return adopted.some(
+      (item) =>
+        (!panel.annotationId || panel.annotationId === item.annotationId) &&
+        (!panel.candidateId || panel.candidateId === item.candidateId) &&
+        (!panel.imagePath || panel.imagePath === item.path),
+    );
+  });
+}
+
+function buildPersistablePage(): StoryboardPage {
+  const page = clonePage(draftPage.value!);
+  page.title = page.title.trim() || '分镜页';
+  page.updatedAt = Date.now();
+  return page;
+}
+
+function safeFilename(title: string): string {
+  const clean = title.trim().replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48);
+  return `${clean || 'inkframe-storyboard'}.png`;
+}
+
+async function handleSavePage(): Promise<StoryboardPage | null> {
+  if (saving.value || uploadingPng.value) return null;
+  const session = activeSession.value;
+  if (!session || !draftPage.value) return null;
+  if (!ensureSessionLive()) return null;
+
+  const startToken = session.sessionToken;
+  const startRevision = draftRevision.value;
+  const opId = ++saveOpSeq;
+  const guard = buildGuard(session);
+  const page = buildPersistablePage();
+
+  saving.value = true;
+  try {
+    await saveStoryboardPageForMessage(session.messageId, session.swipeId, page, guard);
+    if (activeSession.value?.sessionToken !== startToken) {
+      return null;
+    }
+    bucketRevision.value += 1;
+    if (draftRevision.value === startRevision) {
+      draftPage.value = clonePage(page);
+    }
+    toast.success(
+      areAllPanelsFinalized(page)
+        ? '已保存分镜页，将自动融入插画本'
+        : '已保存分镜页（含未定稿画格，仅定稿图将出现在插画本）',
+    );
+    return page;
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(`保存失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    return null;
+  } finally {
+    if (saveOpSeq === opId) {
+      saving.value = false;
+    }
+  }
+}
+
+async function handleExportPng(): Promise<void> {
+  if (!draftPage.value || exportingPng.value) return;
+  const snapshotPage = clonePage(draftPage.value);
+  const snapshotFilename = safeFilename(snapshotPage.title);
+  const snapshotTheme = stageTheme.value;
+  const snapshotSizes = { ...imageSizesMap.value };
+
+  exportingPng.value = true;
+  try {
+    const result = await renderStoryboardToPng(snapshotPage, {
+      theme: snapshotTheme,
+      imageSizes: snapshotSizes,
+    });
+    const bytesCopy = new Uint8Array(result.bytes.byteLength);
+    bytesCopy.set(result.bytes);
+    const blob = new Blob([bytesCopy], { type: result.mimeType });
+    const ok = downloadBlobFile(snapshotFilename, blob);
+    if (ok) {
+      toast.success(`已导出高清 PNG (${result.width}×${result.height})`);
+    } else {
+      toast.error('当前环境不支持自动下载 PNG');
+    }
+  } catch (error) {
+    toast.error(`导出 PNG 失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    exportingPng.value = false;
+  }
+}
+
+async function handleUploadPngToHost(): Promise<void> {
+  if (saving.value || uploadingPng.value) return;
+  const session = activeSession.value;
+  if (!session || !draftPage.value) return;
+  if (!ensureSessionLive()) return;
+
+  const startToken = session.sessionToken;
+  const startRevision = draftRevision.value;
+  const opId = ++uploadOpSeq;
+  const guard = buildGuard(session);
+  const page = buildPersistablePage();
+  const snapshotTheme = stageTheme.value;
+  const snapshotSizes = { ...imageSizesMap.value };
+
+  uploadingPng.value = true;
+  try {
+    await saveStoryboardPageForMessage(session.messageId, session.swipeId, page, guard);
+    if (activeSession.value?.sessionToken !== startToken || !isSessionStillLive(session)) {
+      return;
+    }
+    const rendered = await renderStoryboardToPng(page, {
+      theme: snapshotTheme,
+      imageSizes: snapshotSizes,
+    });
+    if (activeSession.value?.sessionToken !== startToken || !isSessionStillLive(session)) {
+      return;
+    }
+    const path = await uploadStoryboardPngForMessage(
+      session.messageId,
+      session.swipeId,
+      page.id,
+      {
+        bytes: rendered.bytes,
+        extension: 'png',
+      },
+      { ...guard, expectedUpdatedAt: page.updatedAt },
+    );
+    if (activeSession.value?.sessionToken !== startToken) {
+      return;
+    }
+    bucketRevision.value += 1;
+    if (draftRevision.value === startRevision) {
+      const persisted = savedPages.value.find((item) => item.id === page.id);
+      draftPage.value = persisted
+        ? clonePage(persisted)
+        : { ...clonePage(page), exportedPath: path, updatedAt: Date.now() };
+    }
+    toast.success('已上传分镜合成图到酒馆服务端');
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(`上传合成图失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (uploadOpSeq === opId) {
+      uploadingPng.value = false;
+    }
+  }
+}
+</script>
+
+<template>
+  <div class="ink-storyboard-modal-host" data-ink-storyboard-modal>
+    <InkModal
+      :open="storyboardModalState.open"
+      title="分镜与漫画工坊"
+      width="xl"
+      @update:open="handleModalOpenChange"
+    >
+      <template #header>
+        <div class="ink-sb-header-bar">
+          <div class="ink-settings-brand">
+            <span class="ink-settings-brand-mark" aria-hidden="true">
+              <SvgIcon name="layout" :size="17" />
+            </span>
+            <div class="ink-settings-brand-text">
+              <h2 class="ink-settings-brand-title">分镜漫画工坊</h2>
+              <p v-if="storyboardModalState.payload" class="ink-settings-brand-sub">
+                第 {{ storyboardModalState.payload.messageId }} 楼 · 纯前端矢量排版与无损导出
+              </p>
+            </div>
+          </div>
+
+          <div class="ink-sb-mode-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :disabled="floorCandidates.length === 0"
+              data-ink-action="sb-mode-single"
+              @click="handleSwitchToSingleImage"
+            >
+              <SvgIcon name="wand" :size="13" />
+              <span>一图多格（0 新增生图费）</span>
+            </InkButton>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :disabled="floorCandidates.length === 0"
+              data-ink-action="sb-mode-multi"
+              @click="handleSwitchToMultiAnnotation"
+            >
+              <SvgIcon name="columns" :size="13" />
+              <span>本楼多镜成页</span>
+            </InkButton>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="draftPage" class="ink-sb-workbench ink-sb-shell">
+        <!-- Left Column: Live SVG Preview Stage -->
+        <section class="ink-sb-stage-col ink-sb-stage">
+          <div class="ink-sb-stage-bar">
+            <div class="ink-segmented" role="tablist" aria-label="分镜预览模式">
+              <button
+                type="button"
+                role="tab"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': !guidedMode }"
+                :aria-selected="!guidedMode ? 'true' : 'false'"
+                data-ink-sb-view="full"
+                @click="setGuidedMode(false)"
+              >
+                整页视图
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': guidedMode }"
+                :aria-selected="guidedMode ? 'true' : 'false'"
+                data-ink-sb-view="guided"
+                @click="setGuidedMode(true)"
+              >
+                逐格揭晓
+              </button>
+            </div>
+
+            <div v-if="guidedMode && draftPage.panels.length > 0" class="ink-sb-guided-nav">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                aria-label="上一格"
+                :disabled="guidedIndex <= 0"
+                data-ink-action="sb-guided-prev"
+                @click="stepGuided(-1)"
+              >
+                <SvgIcon name="chevron-left" :size="15" />
+              </InkButton>
+              <span class="ink-sb-guided-progress" data-ink-sb-guided-progress>
+                {{ guidedIndex + 1 }} / {{ draftPage.panels.length }}
+              </span>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                aria-label="下一格"
+                :disabled="guidedIndex >= draftPage.panels.length - 1"
+                data-ink-action="sb-guided-next"
+                @click="stepGuided(1)"
+              >
+                <SvgIcon name="chevron-right" :size="15" />
+              </InkButton>
+            </div>
+
+            <div class="ink-segmented" role="radiogroup" aria-label="画页底色">
+              <button
+                type="button"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': stageTheme === 'paper' }"
+                data-ink-sb-theme="paper"
+                @click="stageTheme = 'paper'"
+              >
+                暖纸
+              </button>
+              <button
+                type="button"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': stageTheme === 'ink' }"
+                data-ink-sb-theme="ink"
+                @click="stageTheme = 'ink'"
+              >
+                暗墨
+              </button>
+            </div>
+          </div>
+
+          <div class="ink-sb-preview-wrap">
+            <div
+              class="ink-sb-svg-stage"
+              data-ink-sb-preview
+              @click="handleStageClick"
+              v-html="previewSvg"
+            />
+          </div>
+        </section>
+
+        <!-- Right Column: Concise Editor Panel -->
+        <aside class="ink-sb-editor-col">
+          <!-- Saved Storyboards Bar -->
+          <div v-if="savedPages.length > 0" class="ink-sb-block" data-ink-sb-saved-list>
+            <div class="ink-sb-block-head">
+              <span class="ink-field-label">本楼已保存分镜（{{ savedPages.length }}）</span>
+            </div>
+            <div class="ink-sb-saved-pills">
+              <div
+                v-for="page in savedPages"
+                :key="page.id"
+                class="ink-sb-saved-pill"
+                :class="{ 'ink-sb-saved-pill--active': draftPage.id === page.id }"
+                :data-ink-sb-saved-id="page.id"
+              >
+                <button
+                  type="button"
+                  class="ink-sb-saved-pill-btn"
+                  @click="handleLoadSavedPage(page)"
+                >
+                  <span>{{ page.title }}</span>
+                  <span class="ink-filter-count">{{ page.panels.length }}格</span>
+                </button>
+                <button
+                  type="button"
+                  class="ink-sb-saved-pill-del"
+                  aria-label="删除此分镜页"
+                  title="删除此分镜页"
+                  :disabled="saving || uploadingPng || targetInvalidated"
+                  data-ink-action="sb-delete-saved"
+                  @click="handleDeleteSavedPage(page)"
+                >
+                  <SvgIcon name="close" :size="12" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Title, Layout Templates & Reading Order -->
+          <div class="ink-sb-block">
+            <InkInput
+              :model-value="draftPage.title"
+              label="分镜页标题"
+              size="sm"
+              placeholder="例如：雨夜书店的相遇"
+              data-ink-input="sb-title"
+              @update:model-value="handleTitleInput"
+            />
+
+            <div class="ink-field">
+              <span class="ink-field-label">版式模板</span>
+              <div class="ink-sb-template-pills" role="radiogroup" aria-label="分镜版式模板">
+                <button
+                  v-for="tpl in TEMPLATE_META"
+                  :key="tpl.id"
+                  type="button"
+                  class="ink-filter-pill"
+                  :class="{ 'ink-filter-pill--active': draftPage.template === tpl.id }"
+                  :data-ink-sb-template="tpl.id"
+                  @click="handleSelectTemplate(tpl.id)"
+                >
+                  <span>{{ tpl.label }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="ink-field">
+              <span class="ink-field-label">阅读方向</span>
+              <div class="ink-segmented" role="radiogroup" aria-label="分镜阅读方向">
+                <button
+                  v-for="opt in ORDER_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': draftPage.readingOrder === opt.value }"
+                  :data-ink-sb-order="opt.value"
+                  @click="handleReadingOrderChange(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel Tabs & Crop Focus Editor -->
+          <div class="ink-sb-block">
+            <div class="ink-sb-block-head">
+              <span class="ink-field-label">画格编辑</span>
+              <div class="ink-page-actions">
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="sb-add-panel"
+                  @click="handleAddPanel"
+                >
+                  <SvgIcon name="plus" :size="13" />
+                  <span>加一格</span>
+                </InkButton>
+                <InkButton
+                  v-if="draftPage.panels.length > 1"
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="sb-remove-panel"
+                  @click="handleRemoveActivePanel"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删此格</span>
+                </InkButton>
+              </div>
+            </div>
+
+            <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
+              <button
+                v-for="(panel, idx) in draftPage.panels"
+                :key="panel.id"
+                type="button"
+                role="tab"
+                class="ink-filter-pill"
+                :class="{ 'ink-filter-pill--active': activePanelIndex === idx }"
+                :aria-selected="activePanelIndex === idx ? 'true' : 'false'"
+                :data-ink-sb-panel-tab="idx"
+                @click="
+                  activePanelIndex = idx;
+                  if (guidedMode) guidedIndex = idx;
+                "
+              >
+                格 {{ idx + 1 }}
+              </button>
+            </div>
+
+            <template v-if="activePanel">
+              <InkSelect
+                :model-value="activePanelImageKey"
+                :options="panelImageSelectOptions"
+                label="当前格画面（可替换本楼候选）"
+                size="sm"
+                data-ink-select="sb-panel-image"
+                @update:model-value="handlePanelImageChange"
+              />
+
+              <div class="ink-sb-crop-grid">
+                <div class="ink-sb-slider-row">
+                  <span class="ink-sb-slider-label">水平焦点 X</span>
+                  <input
+                    type="range"
+                    class="ink-range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    :value="activePanel.crop.cx"
+                    aria-label="水平焦点"
+                    data-ink-range="sb-crop-cx"
+                    @input="handleCropInput('cx', $event)"
+                  />
+                  <span class="ink-range-value">{{ Math.round(activePanel.crop.cx * 100) }}%</span>
+                </div>
+
+                <div class="ink-sb-slider-row">
+                  <span class="ink-sb-slider-label">垂直焦点 Y</span>
+                  <input
+                    type="range"
+                    class="ink-range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    :value="activePanel.crop.cy"
+                    aria-label="垂直焦点"
+                    data-ink-range="sb-crop-cy"
+                    @input="handleCropInput('cy', $event)"
+                  />
+                  <span class="ink-range-value">{{ Math.round(activePanel.crop.cy * 100) }}%</span>
+                </div>
+
+                <div class="ink-sb-slider-row">
+                  <span class="ink-sb-slider-label">缩放倍率</span>
+                  <input
+                    type="range"
+                    class="ink-range"
+                    min="1"
+                    max="3"
+                    step="0.05"
+                    :value="activePanel.crop.zoom"
+                    aria-label="缩放倍率"
+                    data-ink-range="sb-crop-zoom"
+                    @input="handleCropInput('zoom', $event)"
+                  />
+                  <span class="ink-range-value">{{ activePanel.crop.zoom.toFixed(2) }}×</span>
+                </div>
+
+                <div class="ink-sb-crop-foot">
+                  <InkButton variant="ghost" size="sm" @click="resetActiveCrop">
+                    重置裁切
+                  </InkButton>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Vector Text Overlays Editor -->
+          <div v-if="activePanel" class="ink-sb-block">
+            <div class="ink-sb-block-head">
+              <span class="ink-field-label">
+                矢量文字层（{{ activePanel.overlays.length }}）
+              </span>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="sb-add-overlay"
+                @click="handleAddOverlay"
+              >
+                <SvgIcon name="message-circle" :size="13" />
+                <span>新增文字层</span>
+              </InkButton>
+            </div>
+
+            <div v-if="activePanel.overlays.length === 0" class="ink-continuity-empty-line">
+              当前画格暂无对白、旁白或拟声词。
+            </div>
+
+            <div v-else class="ink-sb-overlay-list">
+              <div
+                v-for="(overlay, oIdx) in activePanel.overlays"
+                :key="overlay.id"
+                class="ink-sb-overlay-card"
+                :data-ink-sb-overlay-idx="oIdx"
+              >
+                <div class="ink-sb-overlay-head">
+                  <div class="ink-sb-overlay-styles">
+                    <button
+                      v-for="styleOpt in OVERLAY_STYLE_OPTIONS"
+                      :key="styleOpt.value"
+                      type="button"
+                      class="ink-continuity-chip"
+                      :class="{ 'ink-continuity-chip--active': overlay.style === styleOpt.value }"
+                      :data-ink-sb-overlay-style="styleOpt.value"
+                      @click="handleOverlayStyleChange(overlay, styleOpt.value)"
+                    >
+                      {{ styleOpt.label }}
+                    </button>
+                  </div>
+                  <InkButton
+                    variant="ghost"
+                    size="sm"
+                    icon-only
+                    aria-label="删除文字层"
+                    data-ink-action="sb-remove-overlay"
+                    @click="handleRemoveOverlay(overlay.id)"
+                  >
+                    <SvgIcon name="trash" :size="13" />
+                  </InkButton>
+                </div>
+
+                <InkTextarea
+                  :model-value="overlay.text"
+                  :rows="2"
+                  placeholder="输入对白、旁白、拟声词或墨签..."
+                  data-ink-input="sb-overlay-text"
+                  @update:model-value="handleOverlayTextInput(overlay, $event)"
+                />
+
+                <div class="ink-sb-overlay-sliders">
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">横坐标 X</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      :value="overlay.x"
+                      aria-label="文字横坐标"
+                      @input="handleOverlayNumberInput(overlay, 'x', $event)"
+                    />
+                    <span class="ink-range-value">{{ Math.round(overlay.x * 100) }}%</span>
+                  </div>
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">纵坐标 Y</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      :value="overlay.y"
+                      aria-label="文字纵坐标"
+                      @input="handleOverlayNumberInput(overlay, 'y', $event)"
+                    />
+                    <span class="ink-range-value">{{ Math.round(overlay.y * 100) }}%</span>
+                  </div>
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">气泡宽度</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="0.2"
+                      max="0.95"
+                      step="0.01"
+                      :value="overlay.maxWidth ?? 0.72"
+                      aria-label="文字宽度"
+                      @input="handleOverlayNumberInput(overlay, 'maxWidth', $event)"
+                    />
+                    <span class="ink-range-value">
+                      {{ Math.round((overlay.maxWidth ?? 0.72) * 100) }}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <InkEmptyState
+        v-else
+        icon="layout"
+        title="未找到目标楼层"
+        description="请返回聊天楼层重新打开分镜漫画工坊。"
+      />
+
+      <template #footer>
+        <div class="ink-sb-footer-bar">
+          <div class="ink-sb-footer-meta">
+            <span v-if="draftPage?.exportedPath" class="ink-badge ink-badge--success">
+              <SvgIcon name="check" :size="11" />
+              <span>已落盘合成图</span>
+            </span>
+          </div>
+
+          <div class="ink-page-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="saving"
+              :disabled="!draftPage || targetInvalidated || uploadingPng"
+              data-ink-action="sb-save"
+              @click="handleSavePage"
+            >
+              <SvgIcon name="bookmark" :size="13" />
+              <span>保存分镜页</span>
+            </InkButton>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="exportingPng"
+              :disabled="!draftPage || targetInvalidated"
+              data-ink-action="sb-export-png"
+              @click="handleExportPng"
+            >
+              <SvgIcon name="download" :size="13" />
+              <span>导出高清 PNG</span>
+            </InkButton>
+            <InkButton
+              variant="primary"
+              size="sm"
+              :loading="uploadingPng"
+              :disabled="!draftPage || targetInvalidated || saving"
+              data-ink-action="sb-upload-png"
+              @click="handleUploadPngToHost"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>保存合成图到酒馆</span>
+            </InkButton>
+          </div>
+        </div>
+      </template>
+    </InkModal>
+  </div>
+</template>

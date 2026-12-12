@@ -8,8 +8,10 @@ import type { AnnotationSessionState } from '../annotation/types';
 import AnnotationBar from '../annotation/AnnotationBar.vue';
 import Lightbox from '../floor/Lightbox.vue';
 import { debugLogs } from '../state/debugLog';
+import { branchImpacts } from '../state/pipeline';
 import { settings } from '../state/settings';
 import {
+  InkButton,
   InkConfirm,
   InkModal,
   InkTabs,
@@ -17,14 +19,18 @@ import {
   SvgIcon,
 } from './components';
 import type { InkTabItem } from './components';
+import BookReaderModal from './BookReaderModal.vue';
 import CharactersPage from './CharactersPage.vue';
 import ConnectionsPage from './ConnectionsPage.vue';
+import ContinuityPage from './ContinuityPage.vue';
 import DebugLogPage from './DebugLogPage.vue';
 import GalleryPage from './GalleryPage.vue';
 import PresetsPage from './PresetsPage.vue';
 import ProfilesPage from './ProfilesPage.vue';
 import SettingsPage from './SettingsPage.vue';
+import StoryboardModal from './StoryboardModal.vue';
 import TextCleaningPage from './TextCleaningPage.vue';
+import { openBookReaderModal } from './studioState';
 import {
   SETTINGS_NAV_ITEMS,
   closeSettings,
@@ -70,7 +76,12 @@ const navTabs = computed<InkTabItem[]>(() =>
     id: item.id,
     label: item.label,
     icon: item.icon,
-    badge: item.id === 'debug' && debugLogs.length > 0 ? debugLogs.length : undefined,
+    badge:
+      item.id === 'debug' && debugLogs.length > 0
+        ? debugLogs.length
+        : item.id === 'continuity' && branchImpacts.size > 0
+          ? branchImpacts.size
+          : undefined,
   })),
 );
 
@@ -88,6 +99,11 @@ function handleModalOpenChange(next: boolean): void {
 
 function handleTabChange(nextId: string): void {
   uiState.activeTab = nextId as SettingsTabId;
+}
+
+function handleOpenBookReader(): void {
+  closeSettings();
+  openBookReaderModal();
 }
 
 function handleAnnotationSelect(id: string): void {
@@ -126,13 +142,25 @@ function handleAnnotationClearRangeAnchor(): void {
         @update:open="handleModalOpenChange"
       >
         <template #header>
-          <div class="ink-settings-brand">
-            <span class="ink-settings-brand-mark" aria-hidden="true">
-              <SvgIcon name="highlighter" :size="17" />
-            </span>
-            <div class="ink-settings-brand-text">
-              <h2 class="ink-settings-brand-title">Inkframe</h2>
+          <div class="ink-settings-header-bar">
+            <div class="ink-settings-brand">
+              <span class="ink-settings-brand-mark" aria-hidden="true">
+                <SvgIcon name="highlighter" :size="17" />
+              </span>
+              <div class="ink-settings-brand-text">
+                <h2 class="ink-settings-brand-title">Inkframe</h2>
+              </div>
             </div>
+
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="open-book-reader"
+              @click="handleOpenBookReader"
+            >
+              <SvgIcon name="book" :size="14" />
+              <span>阅读插画本</span>
+            </InkButton>
           </div>
         </template>
 
@@ -166,6 +194,7 @@ function handleAnnotationClearRangeAnchor(): void {
             <ProfilesPage v-else-if="uiState.activeTab === 'profiles'" />
             <PresetsPage v-else-if="uiState.activeTab === 'presets'" />
             <CharactersPage v-else-if="uiState.activeTab === 'characters'" />
+            <ContinuityPage v-else-if="uiState.activeTab === 'continuity'" />
             <TextCleaningPage v-else-if="uiState.activeTab === 'cleaning'" />
             <GalleryPage v-else-if="uiState.activeTab === 'gallery'" />
             <DebugLogPage v-else-if="uiState.activeTab === 'debug'" />
@@ -194,6 +223,8 @@ function handleAnnotationClearRangeAnchor(): void {
 
     <!-- Global Overlays -->
     <Lightbox />
+    <StoryboardModal />
+    <BookReaderModal />
     <InkConfirm />
     <InkToast />
   </div>

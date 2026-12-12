@@ -9,7 +9,7 @@ import {
 } from './annotation/mode';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
-import { createFloorActionHandlers, handleSwipeDeleted, hashMessageText, onFloorRefresh, runAutoSelectForMessage } from './state/pipeline';
+import { branchImpacts, createFloorActionHandlers, handleSwipeDeleted, hashMessageText, notifyFloorRefresh, onFloorRefresh, refreshBranchImpacts, runAutoSelectForMessage } from './state/pipeline';
 import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime';
 import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings } from './state/settings';
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
@@ -23,6 +23,7 @@ import App from './ui/App.vue';
 import { resetConfirmState } from './ui/components/confirmState';
 import { clearToasts, useToast } from './ui/components/toastState';
 import { createShadowHost, ensureHostStyles, removeHostStyles, setThemeMode, startAutoThemeSync } from './ui/shadow';
+import { closeBookReaderModal, closeStoryboardModal, jumpToChatMessage, openStoryboardModal } from './ui/studioState';
 import { appCss, closeSettings, openSettings, toggleSettings } from './ui/uiState';
 
 let cleanups: Array<() => void> | undefined;
@@ -103,6 +104,14 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       onOpenLightbox: openLightbox,
       onSelectExisting: (_id, annotationId) => { hydrator.scrollToAnnotation(annotationId); },
       onNotice: message => { toast.info(message); },
+      onOpenStoryboard: payload => openStoryboardModal(payload),
+      onOpenContinuity: () => openSettings('continuity'),
+      onJumpToMessage: messageId => {
+        closeSettings();
+        if (!jumpToChatMessage(messageId)) {
+          toast.info('当前页面未找到对应楼层');
+        }
+      },
     }));
     const floors = new Map<number, HTMLElement>();
     function hydrateFloor(id?: number): void {
@@ -172,14 +181,16 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     function mutateMessage(value: unknown): void {
       const id = messageId(value);
       cancelMessageRuntime(id);
-      refreshMessage(value);
+      refreshBranchImpacts(context);
+      if (id === undefined || annotationSession.messageId === id) exitAnnotationMode();
+      notifyFloorRefresh(id);
     }
     owned.push(subscribeStEvents({
       CHAT_CHANGED: () => {
         exitAnnotationMode(); cancelAllRuntime();
         // ST getContext() returns a snapshot; chatMetadata is replaced on chat changes.
         context = tryGetStContext() ?? context;
-        loadChatSettings(context); resetGeneration(); hydrator.disposeAll(); hydrateFloor();
+        loadChatSettings(context); resetGeneration(); refreshBranchImpacts(context); hydrator.disposeAll(); notifyFloorRefresh();
       },
       MESSAGE_SWIPED: mutateMessage,
       MESSAGE_UPDATED: mutateMessage,
@@ -192,7 +203,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         // which shifts all subsequent indices; cancel all in-flight tasks for this chat & exit annotation mode.
         exitAnnotationMode();
         cancelAllRuntime(getChatId(context));
-        hydrateFloor();
+        refreshBranchImpacts(context);
+        notifyFloorRefresh();
       },
       MESSAGE_SWIPE_DELETED: value => {
         const event = parseSwipeDeletedEvent(value);
@@ -233,6 +245,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       },
     }, context));
     owned.push(resetGeneration);
+    refreshBranchImpacts(context);
     hydrateFloor();
   } catch (error) {
     disposeInkframe();
@@ -250,6 +263,9 @@ export function disposeInkframe(): void {
   for (const cleanup of cleanups?.splice(0).reverse() ?? []) cleanup();
   cleanups = undefined;
   closeSettings();
+  closeStoryboardModal();
+  closeBookReaderModal();
+  branchImpacts.clear();
   resetConfirmState();
   clearToasts();
 }

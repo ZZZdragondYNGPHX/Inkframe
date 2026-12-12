@@ -9,21 +9,29 @@ export interface SemanticDriftInfo {
 </script>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type {
+  AnnotationImpact,
   AnnotationRuntimeEntry,
   CharacterCard,
+  CritiqueFinding,
   DraftCharacterSlot,
   FinalPromptSnapshot,
+  ImageConnection,
+  ImpactDetail,
   ModelProfile,
   PromptDraft,
   SemanticUnitRole,
   SentenceAnnotation,
+  ShotSpec,
   SizePreset,
   StylePreset,
+  VisualFactCategory,
+  VisualState,
 } from '../core/types';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
+import { summarizeShotSpec } from '../core/director';
 import {
   InkButton,
   InkInput,
@@ -33,6 +41,8 @@ import {
   useConfirm,
   type InkSelectOption,
 } from '../ui/components';
+import DirectorStage from './DirectorStage.vue';
+import CritiquePanel from './CritiquePanel.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -40,6 +50,11 @@ const props = withDefaults(
     runtime?: AnnotationRuntimeEntry;
     isOrphaned?: boolean;
     driftInfo?: SemanticDriftInfo | null;
+    impact?: AnnotationImpact | null;
+    previousShot?: ShotSpec;
+    ledgerState?: VisualState;
+    connection?: ImageConnection;
+    critiqueBusy?: boolean;
     profiles: ModelProfile[];
     stylePresets: StylePreset[];
     globalCharacters: CharacterCard[];
@@ -48,6 +63,8 @@ const props = withDefaults(
   {
     isOrphaned: false,
     driftInfo: null,
+    impact: null,
+    critiqueBusy: false,
   },
 );
 
@@ -61,6 +78,20 @@ const emit = defineEmits<{
   delete: [];
   'select-candidate': [candidateId: string | null];
   'open-lightbox': [candidateId?: string | null];
+  'run-vision-critique': [candidateId: string];
+  'save-manual-critique': [candidateId: string, findings: CritiqueFinding[]];
+  'apply-critique-repair': [candidateId: string, options: { useBaseImage: boolean }];
+  'save-and-apply-critique-repair': [
+    candidateId: string,
+    findings: CritiqueFinding[],
+    options: { useBaseImage: boolean },
+  ];
+  'preview-change': [open: boolean];
+  'set-scene-anchor': [imagePath: string];
+  'start-edit-candidate': [candidateId: string];
+  'open-storyboard': [candidateId?: string];
+  'open-continuity': [];
+  'jump-to-message': [messageId: number];
 }>();
 
 const SEMANTIC_ROLE_LABELS: Record<SemanticUnitRole, string> = {
@@ -69,6 +100,21 @@ const SEMANTIC_ROLE_LABELS: Record<SemanticUnitRole, string> = {
   object: '客体',
   state: '状态',
   setting: '环境',
+};
+
+const FACT_FIELD_LABELS: Record<VisualFactCategory | 'owner' | 'reference', string> = {
+  wardrobe: '服装',
+  hair: '发型',
+  condition: '状态',
+  held_item: '持有物',
+  location: '地点',
+  time_of_day: '时间',
+  weather: '天气',
+  lighting: '光线',
+  atmosphere: '氛围',
+  prop: '道具',
+  owner: '归属',
+  reference: '参考图',
 };
 
 const showDriftBanner = computed(() => Boolean(props.driftInfo && !props.isOrphaned));
@@ -82,8 +128,18 @@ const SIZE_OPTIONS: ReadonlyArray<{ value: SizePreset; label: string }> = [
 
 const { confirm } = useConfirm();
 const isEditorOpen = ref(false);
+const isDirectorOpen = ref(false);
+const isCritiqueOpen = ref(false);
 const isPreviewOpen = ref(false);
 const controlsVisible = ref(false);
+
+watch(
+  () => isEditorOpen.value && isPreviewOpen.value,
+  (open) => {
+    emit('preview-change', open);
+  },
+  { flush: 'sync' },
+);
 
 const activeProfile = computed<ModelProfile | undefined>(
   () =>
@@ -216,6 +272,20 @@ const mergedCharacters = computed(() =>
   mergeCharacterCards(props.globalCharacters, props.chatCharacters),
 );
 
+const shotSummary = computed(() =>
+  props.annotation.draft.shot ? summarizeShotSpec(props.annotation.draft.shot) : '',
+);
+
+const selectedCritiquePassPct = computed<number | null>(() => {
+  const critique = selectedCandidate.value?.critique;
+  if (!critique) return null;
+  return Math.round(critique.passRate * 100);
+});
+
+const selectedCritiqueHasFail = computed<boolean>(() =>
+  Boolean(selectedCandidate.value?.critique?.findings.some((item) => item.status === 'fail')),
+);
+
 const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
   if (!isEditorOpen.value || !isPreviewOpen.value || !activeProfile.value) return null;
   return assemblePrompt(
@@ -224,8 +294,25 @@ const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
     activeStyle.value,
     props.globalCharacters,
     props.chatCharacters,
+    { ledgerState: props.ledgerState },
   );
 });
+
+function formatFactField(field: string): string {
+  if (Object.hasOwn(FACT_FIELD_LABELS, field)) {
+    return FACT_FIELD_LABELS[field as keyof typeof FACT_FIELD_LABELS];
+  }
+  return field;
+}
+
+function formatImpactReasonText(reason: ImpactDetail): string {
+  if (reason.reason === 'fact_cleared') return '已清除';
+  if (reason.reason === 'fact_transferred') return `转交给 ${reason.currentValue ?? '他人'}`;
+  if (reason.reason === 'reference_missing') return '参考图失效';
+  if (reason.reason === 'history_diverged') return '分支变动';
+  if (reason.currentValue) return `${reason.previousValue} → ${reason.currentValue}`;
+  return reason.previousValue;
+}
 
 function getMatchedCard(slot: DraftCharacterSlot): CharacterCard | undefined {
   return findCharacter(mergedCharacters.value, slot.name, slot.cardId);
@@ -235,6 +322,55 @@ function hasDefaultDynamic(slot: DraftCharacterSlot): boolean {
   const card = getMatchedCard(slot);
   if (!card?.defaultDynamic) return false;
   return Boolean(card.defaultDynamic.tags?.trim() || card.defaultDynamic.natural?.trim());
+}
+
+function hasLedgerFactsForSlot(slot: DraftCharacterSlot): boolean {
+  if (slot.dynamicMode === 'empty') return false;
+  if (slot.dynamicMode === 'resolved') return true;
+  const candidate =
+    selectedCandidate.value ??
+    props.annotation.candidates[props.annotation.candidates.length - 1] ??
+    null;
+  const facts = candidate?.lineage?.usedFacts;
+  if (!facts || facts.length === 0) return false;
+  const card = getMatchedCard(slot);
+  const normalizedName = slot.name.trim().replace(/^@/, '').toLowerCase();
+  return facts.some((fact) => {
+    if (!fact.entityId.startsWith('char:')) return false;
+    const entityKey = fact.entityId.slice(5).toLowerCase();
+    if (card && entityKey === card.id.toLowerCase()) return true;
+    if (slot.cardId && entityKey === slot.cardId.toLowerCase()) return true;
+    return fact.entityLabel.trim().toLowerCase() === normalizedName || entityKey === normalizedName;
+  });
+}
+
+function toggleCharacterEmptyMode(index: number): void {
+  const next = props.annotation.draft.characters.map((slot, idx) => {
+    if (idx !== index) return { ...slot };
+    const nextMode: DraftCharacterSlot['dynamicMode'] =
+      slot.dynamicMode === 'empty' ? 'default' : 'empty';
+    return {
+      ...slot,
+      dynamicMode: nextMode,
+    };
+  });
+  emit('update-draft', { characters: next });
+}
+
+function updateShot(shot: ShotSpec | undefined): void {
+  emit('update-draft', { shot });
+}
+
+function openCritiquePanel(): void {
+  isEditorOpen.value = true;
+  isCritiqueOpen.value = true;
+}
+
+function handleStartEditCandidate(): void {
+  if (!selectedCandidate.value) return;
+  emit('start-edit-candidate', selectedCandidate.value.id);
+  isEditorOpen.value = true;
+  isDirectorOpen.value = true;
 }
 
 function stepCandidate(delta: 1 | -1): void {
@@ -262,7 +398,11 @@ function hideImage(): void {
 function handleRetry(): void {
   const failedPhase = props.runtime?.failedPhase;
   if (failedPhase === 'prompting') {
-    emit('rerun-prompt', { retrySave: true });
+    if (props.runtime?.retryPromptSave === true) {
+      emit('rerun-prompt', { retrySave: true });
+    } else {
+      emit('rerun-prompt');
+    }
     return;
   }
   if (failedPhase === 'saving') {
@@ -403,6 +543,71 @@ function updateCharacterField(
           @click="isEditorOpen = !isEditorOpen"
         >
           <span>{{ isEditorOpen ? '收起微调' : '展开微调' }}</span>
+        </InkButton>
+      </div>
+    </div>
+
+    <!-- Cross-Floor Visual Ripple Impact Banner -->
+    <div
+      v-if="impact"
+      class="ink-card-impact-banner"
+      :class="{ 'ink-card-impact-banner--high': impact.severity === 'high' }"
+      data-ink-impact-banner
+      role="status"
+    >
+      <div class="ink-card-drift-body">
+        <SvgIcon name="git-branch" :size="15" class="ink-card-drift-icon" />
+        <div class="ink-card-drift-content">
+          <span class="ink-card-drift-title">{{ impact.summary }}</span>
+          <div v-if="impact.reasons.length > 0" class="ink-card-drift-tags">
+            <span
+              v-for="(reason, idx) in impact.reasons"
+              :key="`${reason.factId}-${idx}`"
+              class="ink-card-drift-tag ink-card-impact-tag"
+              :class="{
+                'ink-card-drift-tag--negated':
+                  reason.reason === 'fact_cleared' || reason.reason === 'reference_missing',
+              }"
+            >
+              <span class="ink-card-drift-tag-role">
+                {{ reason.entityLabel }}·{{ formatFactField(reason.field) }}
+              </span>
+              <span class="ink-card-drift-tag-text" :title="formatImpactReasonText(reason)">
+                {{ formatImpactReasonText(reason) }}
+              </span>
+              <button
+                v-if="reason.sourceMessageId !== undefined"
+                type="button"
+                class="ink-card-impact-source-btn"
+                data-ink-action="jump-to-message"
+                :data-ink-source-message="reason.sourceMessageId"
+                @click="emit('jump-to-message', reason.sourceMessageId!)"
+              >
+                查看第 {{ reason.sourceMessageId }} 楼来源
+              </button>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="ink-card-drift-actions">
+        <InkButton
+          variant="secondary"
+          size="sm"
+          :disabled="isBusy"
+          data-ink-action="impact-rerun"
+          @click="emit('rerun-prompt')"
+        >
+          <SvgIcon name="refresh" :size="13" />
+          <span>按最新视觉状态重写词</span>
+        </InkButton>
+        <InkButton
+          variant="ghost"
+          size="sm"
+          data-ink-action="open-continuity"
+          @click="emit('open-continuity')"
+        >
+          <SvgIcon name="book" :size="13" />
+          <span>打开视觉账本</span>
         </InkButton>
       </div>
     </div>
@@ -625,6 +830,53 @@ function updateCharacterField(
           >
             <SvgIcon name="download" :size="15" />
           </button>
+
+          <span class="ink-card-tool-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            class="ink-card-tool-btn"
+            :class="{ 'ink-card-tool-btn--alert': selectedCritiqueHasFail }"
+            data-ink-action="open-critique"
+            title="视觉质检"
+            aria-label="视觉质检"
+            @click.stop="openCritiquePanel"
+          >
+            <SvgIcon name="shield-check" :size="15" />
+          </button>
+
+          <button
+            type="button"
+            class="ink-card-tool-btn"
+            data-ink-action="open-storyboard"
+            title="编为分镜"
+            aria-label="编为分镜"
+            @click.stop="emit('open-storyboard', selectedCandidate.id)"
+          >
+            <SvgIcon name="layout" :size="15" />
+          </button>
+
+          <button
+            type="button"
+            class="ink-card-tool-btn"
+            data-ink-action="start-edit-candidate"
+            title="基于此图修改"
+            aria-label="基于此图修改"
+            @click.stop="handleStartEditCandidate"
+          >
+            <SvgIcon name="wand" :size="15" />
+          </button>
+
+          <button
+            type="button"
+            class="ink-card-tool-btn"
+            data-ink-action="set-scene-anchor"
+            title="设为本场基准"
+            aria-label="设为本场基准"
+            @click.stop="emit('set-scene-anchor', selectedCandidate.path)"
+          >
+            <SvgIcon name="pin" :size="15" />
+          </button>
         </div>
       </figure>
     </div>
@@ -684,6 +936,11 @@ function updateCharacterField(
         </div>
       </div>
 
+      <div v-if="shotSummary" class="ink-card-shot-strip" data-ink-shot-summary>
+        <SvgIcon name="compass" :size="12" />
+        <span>{{ shotSummary }}</span>
+      </div>
+
       <p
         class="ink-card-draft-summary"
         :class="{ 'ink-card-draft-summary--empty': !annotation.draft.basePrompt.trim() }"
@@ -720,6 +977,11 @@ function updateCharacterField(
       aria-label="插图提示词微调面板"
       data-ink-editor
     >
+      <div v-if="shotSummary" class="ink-card-shot-strip ink-card-shot-strip--editor" data-ink-editor-shot-summary>
+        <SvgIcon name="compass" :size="13" />
+        <span>{{ shotSummary }}</span>
+      </div>
+
       <div class="ink-card-editor-grid">
         <InkSelect
           label="模型方案"
@@ -826,18 +1088,58 @@ function updateCharacterField(
           class="ink-card-char-row"
         >
           <div class="ink-card-char-head">
-            <span class="ink-card-char-name">
-              <SvgIcon name="user" :size="13" />
-              <span>@{{ slot.name }}</span>
-            </span>
-            <span class="ink-card-char-note">
-              {{ hasDefaultDynamic(slot) ? '留空回退默认常服' : '描述服装与动作' }}
-            </span>
+            <div class="ink-card-char-title">
+              <span class="ink-card-char-name">
+                <SvgIcon name="user" :size="13" />
+                <span>@{{ slot.name }}</span>
+              </span>
+              <span
+                v-if="slot.dynamicMode === 'empty'"
+                class="ink-card-char-badge ink-card-char-badge--warn"
+                data-ink-char-status="empty"
+              >
+                已屏蔽默认常服
+              </span>
+              <span
+                v-else-if="hasLedgerFactsForSlot(slot)"
+                class="ink-card-char-badge ink-card-char-badge--accent"
+                data-ink-char-status="ledger"
+              >
+                已承接账本事实
+              </span>
+            </div>
+
+            <div class="ink-card-char-tools">
+              <button
+                type="button"
+                class="ink-card-char-empty-toggle"
+                :class="{ 'ink-card-char-empty-toggle--active': slot.dynamicMode === 'empty' }"
+                :aria-pressed="slot.dynamicMode === 'empty' ? 'true' : 'false'"
+                data-ink-action="toggle-char-empty"
+                @click="toggleCharacterEmptyMode(idx)"
+              >
+                显式清空（不用默认常服）
+              </button>
+              <span class="ink-card-char-note">
+                {{
+                  slot.dynamicMode === 'empty'
+                    ? '不回退默认常服'
+                    : hasDefaultDynamic(slot)
+                      ? '留空回退默认常服'
+                      : '描述服装与动作'
+                }}
+              </span>
+            </div>
           </div>
 
           <InkInput
             size="sm"
-            placeholder="服装、表情、姿态..."
+            :disabled="slot.dynamicMode === 'empty'"
+            :placeholder="
+              slot.dynamicMode === 'empty'
+                ? '已显式清空动态服装（取消上方开关可重新编辑）'
+                : '服装、表情、姿态...'
+            "
             :model-value="slot.dynamicOverride ?? ''"
             @update:model-value="(val) => updateCharacterField(idx, 'dynamicOverride', val)"
           />
@@ -848,6 +1150,88 @@ function updateCharacterField(
             placeholder="单角色负面词（可选）"
             :model-value="slot.negative ?? ''"
             @update:model-value="(val) => updateCharacterField(idx, 'negative', val)"
+          />
+        </div>
+      </div>
+
+      <!-- Collapsible Panel 1: Interactive 2D Director Stage -->
+      <div class="ink-card-preview-box">
+        <button
+          type="button"
+          class="ink-card-preview-toggle"
+          data-ink-action="toggle-director"
+          :aria-expanded="isDirectorOpen ? 'true' : 'false'"
+          @click="isDirectorOpen = !isDirectorOpen"
+        >
+          <span class="ink-card-preview-toggle-left">
+            <SvgIcon name="compass" :size="14" />
+            <span>导演台 · 站位与参考</span>
+            <span v-if="shotSummary" class="ink-card-badge ink-card-badge--accent">已自定义</span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-card-preview-chevron"
+            :class="{ 'ink-card-preview-chevron--open': isDirectorOpen }"
+          />
+        </button>
+
+        <div v-if="isDirectorOpen" class="ink-card-preview-body">
+          <DirectorStage
+            :shot="annotation.draft.shot"
+            :characters="annotation.draft.characters"
+            :dimensions="dimensions"
+            :profile="activeProfile"
+            :connection="connection"
+            :global-characters="globalCharacters"
+            :chat-characters="chatCharacters"
+            :previous-shot="previousShot"
+            :candidates="annotation.candidates"
+            @update:shot="updateShot"
+          />
+        </div>
+      </div>
+
+      <!-- Collapsible Panel 2: Visual Fact Critique & Repair -->
+      <div v-if="selectedCandidate" class="ink-card-preview-box">
+        <button
+          type="button"
+          class="ink-card-preview-toggle"
+          data-ink-action="toggle-critique"
+          :aria-expanded="isCritiqueOpen ? 'true' : 'false'"
+          @click="isCritiqueOpen = !isCritiqueOpen"
+        >
+          <span class="ink-card-preview-toggle-left">
+            <SvgIcon name="shield-check" :size="14" />
+            <span>视觉质检与修复</span>
+            <span
+              v-if="selectedCritiquePassPct !== null"
+              class="ink-card-badge"
+              :class="{ 'ink-card-badge--accent': !selectedCritiqueHasFail }"
+            >
+              {{ selectedCritiquePassPct }}% 符合
+            </span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-card-preview-chevron"
+            :class="{ 'ink-card-preview-chevron--open': isCritiqueOpen }"
+          />
+        </button>
+
+        <div v-if="isCritiqueOpen" class="ink-card-preview-body">
+          <CritiquePanel
+            :annotation="annotation"
+            :candidate="selectedCandidate"
+            :busy="critiqueBusy"
+            @run-vision="emit('run-vision-critique', selectedCandidate.id)"
+            @save-manual="(findings) => emit('save-manual-critique', selectedCandidate!.id, findings)"
+            @apply-repair="(options) => emit('apply-critique-repair', selectedCandidate!.id, options)"
+            @save-and-apply-repair="
+              (findings, options) =>
+                emit('save-and-apply-critique-repair', selectedCandidate!.id, findings, options)
+            "
           />
         </div>
       </div>

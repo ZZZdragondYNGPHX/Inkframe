@@ -1,6 +1,7 @@
 import { reactive, watch } from 'vue';
 import type {
   AnnotationTargetKey,
+  ImageCandidate,
   ImageHistoryEntry,
   SentenceAnnotation,
 } from '../core/types';
@@ -21,6 +22,8 @@ export interface LightboxState {
   target: AnnotationTargetKey | null;
   annotation: SentenceAnnotation | null;
   candidateId: string | null;
+  compareMode: boolean;
+  compareRightCandidateId: string | null;
   historyEntries: ImageHistoryEntry[];
   historyEntryId: string | null;
 }
@@ -31,9 +34,76 @@ export const lightboxState = reactive<LightboxState>({
   target: null,
   annotation: null,
   candidateId: null,
+  compareMode: false,
+  compareRightCandidateId: null,
   historyEntries: [],
   historyEntryId: null,
 });
+
+export function resolveDefaultCompareRightId(
+  candidates: readonly ImageCandidate[],
+  leftCandidateId: string | null,
+): string | null {
+  if (candidates.length < 2) return null;
+  const leftIdx = Math.max(
+    0,
+    candidates.findIndex((item) => item.id === leftCandidateId),
+  );
+  const left = candidates[leftIdx]!;
+  const parentId = left.lineage?.parentCandidateId;
+  if (parentId && parentId !== left.id && candidates.some((item) => item.id === parentId)) {
+    return parentId;
+  }
+  const prevIdx = (leftIdx - 1 + candidates.length) % candidates.length;
+  return candidates[prevIdx]!.id;
+}
+
+export function setLightboxCompareMode(enabled: boolean): void {
+  const candidates = lightboxState.annotation?.candidates ?? [];
+  if (!enabled || lightboxState.mode !== 'annotation' || candidates.length < 2) {
+    lightboxState.compareMode = false;
+    lightboxState.compareRightCandidateId = null;
+    return;
+  }
+  lightboxState.compareMode = true;
+  const currentRight = lightboxState.compareRightCandidateId;
+  const validRight =
+    currentRight &&
+    currentRight !== lightboxState.candidateId &&
+    candidates.some((item) => item.id === currentRight);
+  if (!validRight) {
+    lightboxState.compareRightCandidateId = resolveDefaultCompareRightId(
+      candidates,
+      lightboxState.candidateId,
+    );
+  }
+}
+
+export function setLightboxLeftCandidate(candidateId: string): void {
+  const candidates = lightboxState.annotation?.candidates ?? [];
+  if (!candidates.some((item) => item.id === candidateId)) return;
+  const prevLeft = lightboxState.candidateId;
+  lightboxState.candidateId = candidateId;
+  if (lightboxState.compareMode && lightboxState.compareRightCandidateId === candidateId) {
+    lightboxState.compareRightCandidateId =
+      prevLeft && prevLeft !== candidateId && candidates.some((item) => item.id === prevLeft)
+        ? prevLeft
+        : resolveDefaultCompareRightId(candidates, candidateId);
+  }
+}
+
+export function setLightboxCompareRightCandidate(candidateId: string): void {
+  const candidates = lightboxState.annotation?.candidates ?? [];
+  if (!candidates.some((item) => item.id === candidateId)) return;
+  const prevRight = lightboxState.compareRightCandidateId;
+  lightboxState.compareRightCandidateId = candidateId;
+  if (lightboxState.compareMode && lightboxState.candidateId === candidateId) {
+    lightboxState.candidateId =
+      prevRight && prevRight !== candidateId && candidates.some((item) => item.id === prevRight)
+        ? prevRight
+        : resolveDefaultCompareRightId(candidates, candidateId);
+  }
+}
 
 export function openLightbox(
   annotation: SentenceAnnotation,
@@ -54,6 +124,8 @@ export function openLightbox(
   lightboxState.target = target ? { ...target } : null;
   lightboxState.annotation = annotation;
   lightboxState.candidateId = resolved;
+  lightboxState.compareMode = false;
+  lightboxState.compareRightCandidateId = null;
   lightboxState.open = true;
 }
 
@@ -145,6 +217,8 @@ export function openHistoryLightbox(
   lightboxState.target = null;
   lightboxState.annotation = null;
   lightboxState.candidateId = null;
+  lightboxState.compareMode = false;
+  lightboxState.compareRightCandidateId = null;
   lightboxState.historyEntries = source;
   lightboxState.historyEntryId = resolved;
   lightboxState.open = true;
@@ -156,6 +230,8 @@ export function closeLightbox(): void {
   lightboxState.target = null;
   lightboxState.annotation = null;
   lightboxState.candidateId = null;
+  lightboxState.compareMode = false;
+  lightboxState.compareRightCandidateId = null;
   lightboxState.historyEntries = [];
   lightboxState.historyEntryId = null;
 }
@@ -210,6 +286,21 @@ export function syncLightboxAnnotation(
       (preferredId && updated.candidates.some((item) => item.id === preferredId)
         ? preferredId
         : null) ?? updated.candidates[0]!.id;
+  }
+  if (updated.candidates.length < 2) {
+    lightboxState.compareMode = false;
+    lightboxState.compareRightCandidateId = null;
+  } else if (lightboxState.compareMode) {
+    const rightStillExists =
+      lightboxState.compareRightCandidateId !== null &&
+      lightboxState.compareRightCandidateId !== lightboxState.candidateId &&
+      updated.candidates.some((item) => item.id === lightboxState.compareRightCandidateId);
+    if (!rightStillExists) {
+      lightboxState.compareRightCandidateId = resolveDefaultCompareRightId(
+        updated.candidates,
+        lightboxState.candidateId,
+      );
+    }
   }
   return true;
 }
@@ -267,7 +358,11 @@ export function stepLightboxCandidate(delta: 1 | -1): void {
   const currentIdx = candidates.findIndex((item) => item.id === lightboxState.candidateId);
   const safeIdx = currentIdx >= 0 ? currentIdx : 0;
   const nextIdx = (safeIdx + delta + candidates.length) % candidates.length;
-  lightboxState.candidateId = candidates[nextIdx]!.id;
+  const nextId = candidates[nextIdx]!.id;
+  lightboxState.candidateId = nextId;
+  if (lightboxState.compareMode && lightboxState.compareRightCandidateId === nextId) {
+    lightboxState.compareRightCandidateId = resolveDefaultCompareRightId(candidates, nextId);
+  }
 }
 
 watch(

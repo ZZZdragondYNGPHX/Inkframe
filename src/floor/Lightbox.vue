@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type {
   BackendType,
+  CandidateLineage,
   FinalPromptSnapshot,
   GenerationParamsSnapshot,
+  ImageCandidate,
   ImageHistoryEntry,
+  SentenceAnnotation,
+  VisualCritique,
+  VisualFactCategory,
 } from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
 import { isServerImagePath } from '../st/files';
+import { getMessageBucket, getSwipeId } from '../st/storage';
 import {
   deleteImageHistoryEntry,
   toggleImageHistoryStar,
 } from '../state/imageHistory';
+import { onFloorRefresh, selectAnnotationCandidate } from '../state/pipeline';
 import { activeChatIdRef, chatSettings, settings } from '../state/settings';
-import { isImeComposing } from '../ui/shadow';
+import { isEditableTarget, isImeComposing } from '../ui/shadow';
 import { activeConfirmRef } from '../ui/components/confirmState';
 import {
   InkButton,
@@ -23,6 +30,7 @@ import {
   useToast,
   type InkSelectOption,
 } from '../ui/components';
+import { openStoryboardModal } from '../ui/studioState';
 import {
   closeSettings,
   copyTextToClipboard,
@@ -34,7 +42,12 @@ import {
   getLiveHistoryLightboxEntries,
   lightboxState,
   removeHistoryLightboxEntry,
+  resolveDefaultCompareRightId,
+  setLightboxCompareMode,
+  setLightboxCompareRightCandidate,
+  setLightboxLeftCandidate,
   stepLightboxCandidate,
+  syncLightboxAnnotation,
 } from './lightboxState';
 
 const toast = useToast();
@@ -44,9 +57,37 @@ const drawerOpen = ref(false);
 const workflowOpen = ref(false);
 const imageBroken = ref(false);
 const touchStart = ref<{ x: number; y: number } | null>(null);
-const bindMode = ref<'style' | 'char' | null>(null);
+const bindMode = ref<'style' | 'char' | 'char-ref' | null>(null);
 const selectedBindStyleId = ref('');
 const selectedBindCharKey = ref('');
+const splitPos = ref(50);
+const compareFrameRef = ref<HTMLElement | null>(null);
+const isDraggingCurtain = ref(false);
+let activeCurtainPointerId: number | null = null;
+let capturedCurtainEl: HTMLElement | null = null;
+let activeCurtainTouchId: number | null = null;
+let detachFloorRefresh: (() => void) | null = null;
+
+const FACT_FIELD_LABELS: Record<VisualFactCategory | 'owner', string> = {
+  wardrobe: '服装',
+  hair: '发型',
+  condition: '状态',
+  held_item: '持有物',
+  location: '地点',
+  time_of_day: '时间',
+  weather: '天气',
+  lighting: '光线',
+  atmosphere: '氛围',
+  prop: '道具',
+  owner: '归属',
+};
+
+const LINEAGE_OP_LABELS: Record<CandidateLineage['operation'], string> = {
+  generate: '初次生成',
+  img2img: '以图生图',
+  edit: '定向修图',
+  inpaint: '局部重绘',
+};
 
 interface LightboxDisplayItem {
   id: string;
@@ -65,6 +106,8 @@ interface LightboxDisplayItem {
   durationMs?: number;
   finalPromptSnapshot: FinalPromptSnapshot;
   paramsSnapshot?: GenerationParamsSnapshot;
+  lineage?: CandidateLineage;
+  critique?: VisualCritique;
   historyEntry?: ImageHistoryEntry;
 }
 
@@ -159,7 +202,7 @@ const currentItem = computed<LightboxDisplayItem | null>(() => {
     id: candidate.id,
     path: candidate.path,
     createdAt: candidate.createdAt,
-    quote: annotation.anchor.exact,
+    quote: candidate.quoteSnapshot ?? annotation.anchor.exact,
     backendType: snap?.backendType ?? candidate.backendType,
     profileId,
     profileName,
@@ -172,10 +215,73 @@ const currentItem = computed<LightboxDisplayItem | null>(() => {
     durationMs: snap?.durationMs,
     finalPromptSnapshot: candidate.finalPromptSnapshot,
     paramsSnapshot: snap,
+    lineage: candidate.lineage,
+    critique: candidate.critique,
   };
 });
 
 const hasMultiple = computed(() => totalCount.value > 1);
+
+const annotationCandidates = computed<ImageCandidate[]>(() =>
+  isHistoryMode.value ? [] : (lightboxState.annotation?.candidates ?? []),
+);
+
+const canCompare = computed(() => !isHistoryMode.value && annotationCandidates.value.length >= 2);
+const compareActive = computed(() => canCompare.value && lightboxState.compareMode);
+
+const leftCandidate = computed<ImageCandidate | null>(() => {
+  if (!canCompare.value) return null;
+  const list = annotationCandidates.value;
+  return list.find((item) => item.id === lightboxState.candidateId) ?? list[0] ?? null;
+});
+
+const rightCandidate = computed<ImageCandidate | null>(() => {
+  if (!canCompare.value) return null;
+  const list = annotationCandidates.value;
+  const leftId = leftCandidate.value?.id ?? null;
+  const candidateRightId = lightboxState.compareRightCandidateId;
+  const rightId =
+    candidateRightId && candidateRightId !== leftId && list.some((item) => item.id === candidateRightId)
+      ? candidateRightId
+      : resolveDefaultCompareRightId(list, leftId);
+  return list.find((item) => item.id === rightId) ?? list[0] ?? null;
+});
+
+const leftIndex = computed(() => {
+  if (!leftCandidate.value) return -1;
+  return annotationCandidates.value.findIndex((item) => item.id === leftCandidate.value!.id);
+});
+
+const rightIndex = computed(() => {
+  if (!rightCandidate.value) return -1;
+  return annotationCandidates.value.findIndex((item) => item.id === rightCandidate.value!.id);
+});
+
+const leftClipStyle = computed(() => ({
+  clipPath: `inset(0 ${Number((100 - splitPos.value).toFixed(2))}% 0 0)`,
+}));
+
+const parentCandidateIndex = computed<number>(() => {
+  const parentId = currentItem.value?.lineage?.parentCandidateId;
+  if (!parentId || isHistoryMode.value) return -1;
+  return annotationCandidates.value.findIndex((item) => item.id === parentId);
+});
+
+const critiqueCounts = computed(() => {
+  const findings = currentItem.value?.critique?.findings;
+  if (!findings) return null;
+  let pass = 0;
+  let fail = 0;
+  let notVisible = 0;
+  let uncertain = 0;
+  for (const item of findings) {
+    if (item.status === 'pass') pass += 1;
+    else if (item.status === 'fail') fail += 1;
+    else if (item.status === 'not_visible') notVisible += 1;
+    else uncertain += 1;
+  }
+  return { pass, fail, notVisible, uncertain };
+});
 
 const comfyWorkflowInfo = computed(() => {
   const item = currentItem.value;
@@ -257,6 +363,20 @@ function formatOpenAiSizeParam(sizeParam: 'size' | 'aspect_ratio' | 'none'): str
   return '不发送 (none)';
 }
 
+function formatFactField(field: string, category?: VisualFactCategory): string {
+  if (Object.hasOwn(FACT_FIELD_LABELS, field)) {
+    return FACT_FIELD_LABELS[field as keyof typeof FACT_FIELD_LABELS];
+  }
+  if (category && Object.hasOwn(FACT_FIELD_LABELS, category)) {
+    return FACT_FIELD_LABELS[category];
+  }
+  return field;
+}
+
+function formatLineageOperation(op: CandidateLineage['operation']): string {
+  return LINEAGE_OP_LABELS[op] ?? op;
+}
+
 const currentChatId = computed<string>(() => {
   if (activeChatIdRef.value) return activeChatIdRef.value;
   const ctx = tryGetStContext();
@@ -268,6 +388,14 @@ const canLocateFloor = computed(() => {
   if (!entry || entry.messageId === undefined || !entry.chatId) return false;
   const cid = currentChatId.value;
   return Boolean(cid && cid === entry.chatId);
+});
+
+const canOpenStoryboard = computed(() => {
+  if (!currentItem.value) return false;
+  if (isHistoryMode.value) {
+    return canLocateFloor.value && currentHistoryEntry.value?.messageId !== undefined;
+  }
+  return Boolean(lightboxState.annotation);
 });
 
 const styleBindOptions = computed<InkSelectOption<string>[]>(() =>
@@ -282,13 +410,13 @@ const charBindOptions = computed<InkSelectOption<string>[]>(() => [
   ...settings.globalCharacters.map((card) => ({
     value: `global:${card.id}`,
     label: `@${card.name}`,
-    thumbnail: card.avatarImage,
+    thumbnail: card.avatarImage || card.referenceImage,
     group: '全局角色',
   })),
   ...chatSettings.characters.map((card) => ({
     value: `chat:${card.id}`,
     label: `@${card.name}`,
-    thumbnail: card.avatarImage,
+    thumbnail: card.avatarImage || card.referenceImage,
     group: '当前聊天',
   })),
 ]);
@@ -394,21 +522,56 @@ function confirmBindStyle(): void {
   toast.success(`已设为「${target.name}」封面`);
 }
 
+function resolveDefaultCharBindKey(): string {
+  const options = charBindOptions.value;
+  if (options.length === 0) return '';
+  const slots = lightboxState.annotation?.draft.characters ?? [];
+  for (const slot of slots) {
+    if (slot.cardId) {
+      const chatKey = `chat:${slot.cardId}`;
+      if (options.some((opt) => opt.value === chatKey)) return chatKey;
+      const globalKey = `global:${slot.cardId}`;
+      if (options.some((opt) => opt.value === globalKey)) return globalKey;
+    }
+    const label = `@${slot.name}`;
+    const byName = options.find((opt) => opt.label === label);
+    if (byName) return byName.value;
+  }
+  return options[0]!.value;
+}
+
 function openBindChar(): void {
   if (bindMode.value === 'char') {
     bindMode.value = null;
     return;
   }
   if (charBindOptions.value.length === 0) return;
-  selectedBindCharKey.value = charBindOptions.value[0]!.value;
+  selectedBindCharKey.value = resolveDefaultCharBindKey();
   bindMode.value = 'char';
 }
 
-async function confirmBindChar(): Promise<void> {
+function openBindCharRef(openDrawerPanel = false): void {
+  if (charBindOptions.value.length === 0) {
+    toast.warning('请先创建角色卡');
+    return;
+  }
+  if (!openDrawerPanel && bindMode.value === 'char-ref') {
+    bindMode.value = null;
+    return;
+  }
+  if (openDrawerPanel) {
+    drawerOpen.value = true;
+  }
+  selectedBindCharKey.value = resolveDefaultCharBindKey();
+  bindMode.value = 'char-ref';
+}
+
+async function confirmBindCharField(field: 'avatarImage' | 'referenceImage'): Promise<void> {
   const item = currentItem.value;
   if (!item) return;
+  const labelText = field === 'referenceImage' ? '参考图' : '头像';
   if (!isServerImagePath(item.path)) {
-    toast.error('当前图片路径无效，无法设为头像');
+    toast.error(`当前图片路径无效，无法设为${labelText}`);
     return;
   }
   const sepIdx = selectedBindCharKey.value.indexOf(':');
@@ -420,21 +583,292 @@ async function confirmBindChar(): Promise<void> {
     toast.warning('请选择目标角色卡');
     return;
   }
-  const previous = card.avatarImage;
-  card.avatarImage = item.path;
+  const previous = card[field];
+  card[field] = item.path;
 
   if (scope === 'chat') {
     const saved = await persistChatSettings(toast);
     if (!saved) {
-      card.avatarImage = previous;
+      card[field] = previous;
       return;
     }
   } else if (!persistSettings(toast)) {
-    card.avatarImage = previous;
+    card[field] = previous;
     return;
   }
   bindMode.value = null;
-  toast.success(`已设为「@${card.name}」头像`);
+  toast.success(`已设为「@${card.name}」${labelText}`);
+}
+
+async function confirmBindChar(): Promise<void> {
+  await confirmBindCharField('avatarImage');
+}
+
+async function confirmBindCharRef(): Promise<void> {
+  await confirmBindCharField('referenceImage');
+}
+
+function handleOpenStoryboard(): void {
+  const item = currentItem.value;
+  if (!item) return;
+  if (isHistoryMode.value) {
+    const entry = currentHistoryEntry.value;
+    if (!entry || entry.messageId === undefined || !canLocateFloor.value) return;
+    closeLightbox();
+    closeSettings();
+    openStoryboardModal({
+      chatId: entry.chatId,
+      messageId: entry.messageId,
+      swipeId: entry.swipeId ?? '0',
+      annotationId: entry.annotationId,
+      candidateId: entry.id,
+    });
+    return;
+  }
+  const annotation = lightboxState.annotation;
+  if (!annotation) return;
+  const target = lightboxState.target;
+  closeLightbox();
+  openStoryboardModal({
+    chatId: target?.chatId,
+    messageId: target?.messageId ?? 0,
+    swipeId: target?.swipeId ?? '0',
+    annotationId: target?.annotationId ?? annotation.id,
+    candidateId: item.id,
+  });
+}
+
+function toggleCompare(): void {
+  if (!canCompare.value) return;
+  const next = !lightboxState.compareMode;
+  setLightboxCompareMode(next);
+  if (next) {
+    splitPos.value = 50;
+  }
+}
+
+function compareWithParent(parentId: string): void {
+  if (!canCompare.value) return;
+  setLightboxCompareMode(true);
+  setLightboxCompareRightCandidate(parentId);
+  splitPos.value = 50;
+}
+
+function stepCompareSide(side: 'left' | 'right', delta: 1 | -1): void {
+  const list = annotationCandidates.value;
+  if (list.length < 2) return;
+  const currentId = side === 'left' ? leftCandidate.value?.id : rightCandidate.value?.id;
+  const otherId = side === 'left' ? rightCandidate.value?.id : leftCandidate.value?.id;
+  const currentIdx = Math.max(
+    0,
+    list.findIndex((item) => item.id === currentId),
+  );
+  let nextIdx = (currentIdx + delta + list.length) % list.length;
+  if (list.length > 2 && list[nextIdx]?.id === otherId) {
+    nextIdx = (nextIdx + delta + list.length) % list.length;
+  }
+  const nextId = list[nextIdx]!.id;
+  if (side === 'left') {
+    setLightboxLeftCandidate(nextId);
+  } else {
+    setLightboxCompareRightCandidate(nextId);
+  }
+}
+
+async function adoptCompareCandidate(side: 'left' | 'right'): Promise<void> {
+  const chosen = side === 'left' ? leftCandidate.value : rightCandidate.value;
+  const annotation = lightboxState.annotation;
+  const target = lightboxState.target ? { ...lightboxState.target } : null;
+  if (!chosen || !annotation || !target) {
+    toast.error('当前灯箱未绑定楼层标注，无法采用候选');
+    return;
+  }
+  const chosenIdx = annotation.candidates.findIndex((item) => item.id === chosen.id);
+  const ctx = tryGetStContext();
+  if (!ctx || getChatId(ctx) !== target.chatId) {
+    toast.warning('当前聊天已切换，无法采用候选');
+    return;
+  }
+  try {
+    await selectAnnotationCandidate(
+      target.messageId,
+      target.swipeId,
+      target.annotationId,
+      chosen.id,
+    );
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
+    return;
+  }
+  toast.success(`已采用${side === 'left' ? '左图' : '右图'}（#${chosenIdx + 1}）`);
+}
+
+function clampSplit(value: number): number {
+  if (!Number.isFinite(value)) return 50;
+  return Math.max(0, Math.min(100, Number(value.toFixed(1))));
+}
+
+function nudgeSplit(delta: number): void {
+  splitPos.value = clampSplit(splitPos.value + delta);
+}
+
+function updateSplitFromClientX(clientX: number): void {
+  const frame = compareFrameRef.value;
+  if (!frame) return;
+  const rect = frame.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  splitPos.value = clampSplit(((clientX - rect.left) / rect.width) * 100);
+}
+
+function releaseCurtainCapture(): void {
+  const el = capturedCurtainEl;
+  const pointerId = activeCurtainPointerId;
+  capturedCurtainEl = null;
+  if (el && pointerId !== null && typeof el.releasePointerCapture === 'function') {
+    try {
+      if (typeof el.hasPointerCapture !== 'function' || el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture is already released.
+    }
+  }
+}
+
+function detachCurtainListeners(): void {
+  if (typeof window === 'undefined') return;
+  window.removeEventListener('pointermove', handleCurtainPointerMove);
+  window.removeEventListener('pointerup', handleCurtainPointerEnd);
+  window.removeEventListener('pointercancel', handleCurtainPointerEnd);
+  window.removeEventListener('touchmove', handleCurtainTouchMove);
+  window.removeEventListener('touchend', handleCurtainTouchEnd);
+  window.removeEventListener('touchcancel', handleCurtainTouchEnd);
+}
+
+function handleCurtainPointerMove(event: PointerEvent): void {
+  if (!isDraggingCurtain.value) return;
+  if (
+    activeCurtainPointerId !== null &&
+    event.pointerId !== undefined &&
+    event.pointerId !== activeCurtainPointerId
+  ) {
+    return;
+  }
+  updateSplitFromClientX(event.clientX);
+}
+
+function handleCurtainPointerEnd(event: PointerEvent): void {
+  if (!isDraggingCurtain.value) return;
+  if (
+    activeCurtainPointerId !== null &&
+    event.pointerId !== undefined &&
+    event.pointerId !== activeCurtainPointerId
+  ) {
+    return;
+  }
+  releaseCurtainCapture();
+  isDraggingCurtain.value = false;
+  activeCurtainPointerId = null;
+  detachCurtainListeners();
+}
+
+function handleCurtainLostPointerCapture(event: PointerEvent): void {
+  if (!isDraggingCurtain.value) return;
+  if (
+    activeCurtainPointerId !== null &&
+    event.pointerId !== undefined &&
+    event.pointerId !== activeCurtainPointerId
+  ) {
+    return;
+  }
+  capturedCurtainEl = null;
+  isDraggingCurtain.value = false;
+  activeCurtainPointerId = null;
+  detachCurtainListeners();
+}
+
+function handleCurtainTouchMove(event: TouchEvent): void {
+  if (!isDraggingCurtain.value) return;
+  const touch =
+    activeCurtainTouchId !== null
+      ? Array.from(event.touches).find((t) => t.identifier === activeCurtainTouchId)
+      : event.touches[0];
+  if (!touch) return;
+  updateSplitFromClientX(touch.clientX);
+}
+
+function handleCurtainTouchEnd(event: TouchEvent): void {
+  if (!isDraggingCurtain.value) return;
+  if (
+    activeCurtainTouchId !== null &&
+    event.changedTouches.length > 0 &&
+    !Array.from(event.changedTouches).some((t) => t.identifier === activeCurtainTouchId)
+  ) {
+    return;
+  }
+  isDraggingCurtain.value = false;
+  activeCurtainTouchId = null;
+  detachCurtainListeners();
+}
+
+function startCurtainPointerDrag(event: PointerEvent): void {
+  if (event.button !== undefined && event.button !== 0) return;
+  if (isDraggingCurtain.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  isDraggingCurtain.value = true;
+  activeCurtainPointerId = event.pointerId ?? null;
+  const targetEl = event.currentTarget as HTMLElement | null;
+  if (targetEl && event.pointerId !== undefined && typeof targetEl.setPointerCapture === 'function') {
+    try {
+      targetEl.setPointerCapture(event.pointerId);
+      capturedCurtainEl = targetEl;
+    } catch {
+      capturedCurtainEl = null;
+    }
+  }
+  updateSplitFromClientX(event.clientX);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', handleCurtainPointerMove);
+    window.addEventListener('pointerup', handleCurtainPointerEnd);
+    window.addEventListener('pointercancel', handleCurtainPointerEnd);
+  }
+}
+
+function startCurtainTouchDrag(event: TouchEvent): void {
+  if (isDraggingCurtain.value) return;
+  event.stopPropagation();
+  const touch = event.touches[0];
+  if (!touch) return;
+  isDraggingCurtain.value = true;
+  activeCurtainTouchId = touch.identifier ?? null;
+  updateSplitFromClientX(touch.clientX);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('touchmove', handleCurtainTouchMove, { passive: true });
+    window.addEventListener('touchend', handleCurtainTouchEnd);
+    window.addEventListener('touchcancel', handleCurtainTouchEnd);
+  }
+}
+
+function handleCurtainHandleKeydown(event: KeyboardEvent): void {
+  if (!compareActive.value) return;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    event.stopPropagation();
+    nudgeSplit(event.shiftKey ? -5 : -2);
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    event.stopPropagation();
+    nudgeSplit(event.shiftKey ? 5 : 2);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    event.stopPropagation();
+    splitPos.value = 0;
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    event.stopPropagation();
+    splitPos.value = 100;
+  }
 }
 
 async function handleToggleStar(): Promise<void> {
@@ -520,13 +954,17 @@ function handleBackdropClick(event: MouseEvent): void {
 }
 
 function handleTouchStart(event: TouchEvent): void {
+  if (compareActive.value || isDraggingCurtain.value) {
+    touchStart.value = null;
+    return;
+  }
   const touch = event.touches[0];
   if (!touch) return;
   touchStart.value = { x: touch.clientX, y: touch.clientY };
 }
 
 function handleTouchEnd(event: TouchEvent): void {
-  if (!touchStart.value || !hasMultiple.value) {
+  if (compareActive.value || isDraggingCurtain.value || !touchStart.value || !hasMultiple.value) {
     touchStart.value = null;
     return;
   }
@@ -544,15 +982,65 @@ function handleTouchEnd(event: TouchEvent): void {
   }
 }
 
+function shouldYieldKeyToControl(event: KeyboardEvent): boolean {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  const nodes: EventTarget[] = path.length > 0 ? path : event.target ? [event.target] : [];
+
+  for (const node of nodes) {
+    if (!(node instanceof Element)) continue;
+
+    if (
+      (event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'Home' ||
+        event.key === 'End') &&
+      (node.hasAttribute('data-ink-split-slider') ||
+        node.hasAttribute('data-ink-compare-handle') ||
+        node.getAttribute('role') === 'slider')
+    ) {
+      return true;
+    }
+
+    if (isEditableTarget(node)) {
+      return true;
+    }
+
+    if (
+      node.getAttribute('data-ink-select-open') === 'true' ||
+      (node.classList.contains('ink-select-dropdown') &&
+        !node.classList.contains('ink-dropdown-leave-active')) ||
+      (node.classList.contains('ink-select-menu') &&
+        !node.classList.contains('ink-dropdown-leave-active')) ||
+      node.classList.contains('ink-select-trigger--open') ||
+      (node.classList.contains('ink-select') &&
+        node.querySelector(
+          '.ink-select-menu:not(.ink-dropdown-leave-active), .ink-select-dropdown:not(.ink-dropdown-leave-active), .ink-select-trigger--open, [aria-expanded="true"], [data-ink-select-open="true"]',
+        ) !== null)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function handleWindowKeydown(event: KeyboardEvent): void {
   if (activeConfirmRef.value) return;
   if (!lightboxState.open) return;
   if (isImeComposing(event)) return;
+  if (shouldYieldKeyToControl(event)) return;
 
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
     closeLightbox();
+  } else if (compareActive.value && (event.key === '[' || (event.shiftKey && event.key === 'ArrowLeft'))) {
+    event.preventDefault();
+    event.stopPropagation();
+    nudgeSplit(-5);
+  } else if (compareActive.value && (event.key === ']' || (event.shiftKey && event.key === 'ArrowRight'))) {
+    event.preventDefault();
+    event.stopPropagation();
+    nudgeSplit(5);
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault();
     event.stopPropagation();
@@ -582,6 +1070,12 @@ watch(
     bindMode.value = null;
     workflowOpen.value = false;
     imageBroken.value = false;
+    splitPos.value = 50;
+    releaseCurtainCapture();
+    isDraggingCurtain.value = false;
+    activeCurtainPointerId = null;
+    activeCurtainTouchId = null;
+    detachCurtainListeners();
     if (isOpen) {
       drawerOpen.value = mode === 'history' ? isDesktopViewport() : false;
       attachKeyListener();
@@ -602,8 +1096,33 @@ watch(
   },
 );
 
+onMounted(() => {
+  detachFloorRefresh = onFloorRefresh((messageId) => {
+    if (!lightboxState.open || lightboxState.mode !== 'annotation' || !lightboxState.target) return;
+    const target = lightboxState.target;
+    if (messageId !== undefined && messageId !== target.messageId) return;
+    const ctx = tryGetStContext();
+    if (!ctx || getChatId(ctx) !== target.chatId) return;
+    const msg = ctx.chat?.[target.messageId];
+    if (!msg || getSwipeId(msg) !== target.swipeId) return;
+    const latest = getMessageBucket(msg, target.swipeId)?.annotations.find(
+      (item) => item.id === target.annotationId,
+    );
+    if (latest) {
+      syncLightboxAnnotation(target, JSON.parse(JSON.stringify(latest)) as SentenceAnnotation);
+    }
+  });
+});
+
 onBeforeUnmount(() => {
+  detachFloorRefresh?.();
+  detachFloorRefresh = null;
+  releaseCurtainCapture();
+  isDraggingCurtain.value = false;
+  activeCurtainPointerId = null;
+  activeCurtainTouchId = null;
   detachKeyListener();
+  detachCurtainListeners();
 });
 </script>
 
@@ -629,6 +1148,45 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="ink-lightbox-top-actions">
+        <button
+          v-if="canCompare"
+          type="button"
+          class="ink-lightbox-icon-btn"
+          :class="{ 'ink-lightbox-icon-btn--active': compareActive }"
+          data-ink-action="toggle-compare"
+          :aria-pressed="compareActive ? 'true' : 'false'"
+          title="拉帘对比候选图"
+          @click="toggleCompare"
+        >
+          <SvgIcon name="columns" :size="15" />
+          <span>拉帘对比</span>
+        </button>
+
+        <button
+          v-if="canOpenStoryboard"
+          type="button"
+          class="ink-lightbox-icon-btn"
+          data-ink-action="open-storyboard"
+          title="编为分镜"
+          @click="handleOpenStoryboard"
+        >
+          <SvgIcon name="layout" :size="15" />
+          <span>编为分镜</span>
+        </button>
+
+        <button
+          v-if="charBindOptions.length > 0"
+          type="button"
+          class="ink-lightbox-icon-btn"
+          :class="{ 'ink-lightbox-icon-btn--active': drawerOpen && bindMode === 'char-ref' }"
+          data-ink-action="open-bind-char-ref"
+          title="设为角色参考图"
+          @click="openBindCharRef(true)"
+        >
+          <SvgIcon name="target" :size="15" />
+          <span>角色参考</span>
+        </button>
+
         <button
           v-if="isHistoryMode && currentHistoryEntry"
           type="button"
@@ -712,41 +1270,208 @@ onBeforeUnmount(() => {
         @touchstart.passive="handleTouchStart"
         @touchend.passive="handleTouchEnd"
       >
-        <button
-          v-if="hasMultiple"
-          type="button"
-          class="ink-lightbox-nav ink-lightbox-nav--prev"
-          data-ink-action="prev"
-          title="上一张 (←)"
-          aria-label="上一张"
-          @click.stop="stepLightboxCandidate(-1)"
-        >
-          <SvgIcon name="chevron-left" :size="20" />
-        </button>
+        <!-- Split-Curtain Candidate Compare Mode -->
+        <template v-if="compareActive && leftCandidate && rightCandidate">
+          <div class="ink-lightbox-compare" data-ink-lightbox-compare @click.stop>
+            <div
+              ref="compareFrameRef"
+              class="ink-lightbox-compare-frame"
+              data-ink-compare-frame
+              @pointerdown="startCurtainPointerDrag"
+              @lostpointercapture="handleCurtainLostPointerCapture"
+              @touchstart.passive="startCurtainTouchDrag"
+            >
+              <!-- Base layer: Right candidate (full) -->
+              <img
+                class="ink-lightbox-compare-img ink-lightbox-compare-img--right"
+                :src="rightCandidate.path"
+                :alt="`对比右图 #${rightIndex + 1}`"
+                draggable="false"
+                data-ink-compare-right-img
+              />
 
-        <img
-          v-if="!imageBroken"
-          class="ink-lightbox-img"
-          :src="currentItem.path"
-          :alt="currentItem.quote || '插图预览'"
-          @error="imageBroken = true"
-        />
-        <div v-else class="ink-lightbox-broken" data-ink-lightbox-broken>
-          <SvgIcon name="image" :size="32" />
-          <span>原图已移除或无法加载</span>
-        </div>
+              <!-- Clipped top layer: Left candidate -->
+              <img
+                class="ink-lightbox-compare-img ink-lightbox-compare-img--left"
+                :src="leftCandidate.path"
+                :alt="`对比左图 #${leftIndex + 1}`"
+                :style="leftClipStyle"
+                draggable="false"
+                data-ink-compare-left-img
+              />
 
-        <button
-          v-if="hasMultiple"
-          type="button"
-          class="ink-lightbox-nav ink-lightbox-nav--next"
-          data-ink-action="next"
-          title="下一张 (→)"
-          aria-label="下一张"
-          @click.stop="stepLightboxCandidate(1)"
-        >
-          <SvgIcon name="chevron-right" :size="20" />
-        </button>
+              <!-- Corner Candidate Labels -->
+              <span class="ink-lightbox-compare-tag ink-lightbox-compare-tag--left">
+                左 · #{{ leftIndex + 1 }}
+                <template v-if="lightboxState.annotation?.selectedCandidateId === leftCandidate.id">
+                  · 当前采用
+                </template>
+              </span>
+              <span class="ink-lightbox-compare-tag ink-lightbox-compare-tag--right">
+                右 · #{{ rightIndex + 1 }}
+                <template v-if="leftCandidate.lineage?.parentCandidateId === rightCandidate.id">
+                  · 父候选
+                </template>
+                <template
+                  v-else-if="lightboxState.annotation?.selectedCandidateId === rightCandidate.id"
+                >
+                  · 当前采用
+                </template>
+              </span>
+
+              <!-- Vertical Gold-Tea Curtain Divider & Handle -->
+              <div
+                class="ink-lightbox-compare-divider"
+                :style="{ left: `${splitPos}%` }"
+                role="slider"
+                tabindex="0"
+                aria-label="拉帘对比分隔线"
+                :aria-valuenow="Math.round(splitPos)"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                data-ink-compare-handle
+                data-ink-split-slider
+                @pointerdown="startCurtainPointerDrag"
+                @lostpointercapture="handleCurtainLostPointerCapture"
+                @touchstart.passive="startCurtainTouchDrag"
+                @keydown="handleCurtainHandleKeydown"
+              >
+                <span class="ink-lightbox-compare-knob" aria-hidden="true">
+                  <SvgIcon name="chevron-left" :size="12" />
+                  <SvgIcon name="chevron-right" :size="12" />
+                </span>
+              </div>
+            </div>
+
+            <!-- Floating Bottom Compare Control Bar -->
+            <div class="ink-lightbox-compare-bar" data-ink-compare-bar>
+              <div class="ink-lightbox-compare-side">
+                <span class="ink-lightbox-compare-side-label">左图</span>
+                <div class="ink-lightbox-compare-stepper">
+                  <button
+                    type="button"
+                    class="ink-lightbox-compare-step-btn"
+                    title="左图上一张"
+                    aria-label="左图上一张"
+                    data-ink-action="compare-left-prev"
+                    @click="stepCompareSide('left', -1)"
+                  >
+                    <SvgIcon name="chevron-left" :size="14" />
+                  </button>
+                  <span class="ink-lightbox-compare-num" data-ink-compare-left-index>
+                    #{{ leftIndex + 1 }}
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-lightbox-compare-step-btn"
+                    title="左图下一张"
+                    aria-label="左图下一张"
+                    data-ink-action="compare-left-next"
+                    @click="stepCompareSide('left', 1)"
+                  >
+                    <SvgIcon name="chevron-right" :size="14" />
+                  </button>
+                </div>
+                <InkButton
+                  variant="primary"
+                  size="sm"
+                  data-ink-action="adopt-left"
+                  @click="adoptCompareCandidate('left')"
+                >
+                  <SvgIcon name="check" :size="13" />
+                  <span>采用左图</span>
+                </InkButton>
+              </div>
+
+              <button
+                type="button"
+                class="ink-lightbox-compare-pct"
+                title="重置拉帘至 50%（支持 [ / ] 或 Shift+←/→ 微调）"
+                data-ink-compare-pct
+                @click="splitPos = 50"
+              >
+                {{ Math.round(splitPos) }}%
+              </button>
+
+              <div class="ink-lightbox-compare-side">
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="adopt-right"
+                  @click="adoptCompareCandidate('right')"
+                >
+                  <SvgIcon name="check" :size="13" />
+                  <span>采用右图</span>
+                </InkButton>
+                <div class="ink-lightbox-compare-stepper">
+                  <button
+                    type="button"
+                    class="ink-lightbox-compare-step-btn"
+                    title="右图上一张"
+                    aria-label="右图上一张"
+                    data-ink-action="compare-right-prev"
+                    @click="stepCompareSide('right', -1)"
+                  >
+                    <SvgIcon name="chevron-left" :size="14" />
+                  </button>
+                  <span class="ink-lightbox-compare-num" data-ink-compare-right-index>
+                    #{{ rightIndex + 1 }}
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-lightbox-compare-step-btn"
+                    title="右图下一张"
+                    aria-label="右图下一张"
+                    data-ink-action="compare-right-next"
+                    @click="stepCompareSide('right', 1)"
+                  >
+                    <SvgIcon name="chevron-right" :size="14" />
+                  </button>
+                </div>
+                <span class="ink-lightbox-compare-side-label">右图</span>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- Single Image Stage -->
+        <template v-else>
+          <button
+            v-if="hasMultiple"
+            type="button"
+            class="ink-lightbox-nav ink-lightbox-nav--prev"
+            data-ink-action="prev"
+            title="上一张 (←)"
+            aria-label="上一张"
+            @click.stop="stepLightboxCandidate(-1)"
+          >
+            <SvgIcon name="chevron-left" :size="20" />
+          </button>
+
+          <img
+            v-if="!imageBroken"
+            class="ink-lightbox-img"
+            :src="currentItem.path"
+            :alt="currentItem.quote || '插图预览'"
+            @error="imageBroken = true"
+          />
+          <div v-else class="ink-lightbox-broken" data-ink-lightbox-broken>
+            <SvgIcon name="image" :size="32" />
+            <span>原图已移除或无法加载</span>
+          </div>
+
+          <button
+            v-if="hasMultiple"
+            type="button"
+            class="ink-lightbox-nav ink-lightbox-nav--next"
+            data-ink-action="next"
+            title="下一张 (→)"
+            aria-label="下一张"
+            @click.stop="stepLightboxCandidate(1)"
+          >
+            <SvgIcon name="chevron-right" :size="20" />
+          </button>
+        </template>
       </div>
 
       <!-- Generation Params & Prompt Drawer -->
@@ -931,7 +1656,97 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- Quick Bind Actions (Cover / Avatar) -->
+          <!-- Candidate Lineage & Frozen Visual Facts -->
+          <div
+            v-if="currentItem.lineage"
+            class="ink-lightbox-lineage"
+            data-ink-lightbox-lineage
+          >
+            <span class="ink-card-preview-label">候选谱系与视觉事实</span>
+            <div class="ink-lightbox-lineage-row">
+              <span class="ink-card-badge ink-card-badge--accent">
+                <SvgIcon name="git-branch" :size="12" />
+                <span v-if="currentItem.lineage.parentCandidateId">
+                  源自历史候选微调 · {{ formatLineageOperation(currentItem.lineage.operation) }}
+                  <template v-if="parentCandidateIndex >= 0">
+                    （#{{ parentCandidateIndex + 1 }}）
+                  </template>
+                </span>
+                <span v-else>
+                  {{ formatLineageOperation(currentItem.lineage.operation) }}
+                </span>
+              </span>
+              <InkButton
+                v-if="
+                  currentItem.lineage.parentCandidateId &&
+                  parentCandidateIndex >= 0 &&
+                  canCompare
+                "
+                variant="ghost"
+                size="sm"
+                data-ink-action="compare-with-parent"
+                @click="compareWithParent(currentItem.lineage.parentCandidateId!)"
+              >
+                <SvgIcon name="columns" :size="12" />
+                <span>对照父图</span>
+              </InkButton>
+            </div>
+
+            <div
+              v-if="currentItem.lineage.usedFacts && currentItem.lineage.usedFacts.length > 0"
+              class="ink-lightbox-facts"
+              data-ink-lightbox-used-facts
+            >
+              <span
+                v-for="(fact, idx) in currentItem.lineage.usedFacts"
+                :key="`${fact.factId}-${idx}`"
+                class="ink-lightbox-fact-chip"
+                :title="fact.sourceQuote || undefined"
+              >
+                <span class="ink-lightbox-fact-k">{{ fact.entityLabel }}·{{ formatFactField(fact.field, fact.category) }}：</span><span class="ink-lightbox-fact-v">{{ fact.value }}</span>
+                <span v-if="fact.sourceMessageId !== undefined" class="ink-lightbox-fact-floor">
+                  (第 {{ fact.sourceMessageId }} 楼)
+                </span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Critique Summary Snapshot -->
+          <div
+            v-if="currentItem.critique"
+            class="ink-lightbox-critique"
+            data-ink-lightbox-critique
+          >
+            <div class="ink-lightbox-critique-head">
+              <span class="ink-card-preview-label">视觉质检摘要</span>
+              <span class="ink-card-badge">
+                {{ currentItem.critique.source === 'vision' ? 'AI 视觉质检' : '人工核查' }}
+              </span>
+            </div>
+            <div class="ink-lightbox-param-chips">
+              <span class="ink-param-chip">
+                <span class="ink-param-chip-k">关键事实符合率</span>
+                <span class="ink-param-chip-v">
+                  {{ Math.round(currentItem.critique.passRate * 100) }}%
+                </span>
+              </span>
+              <span class="ink-param-chip">
+                <span class="ink-param-chip-k">可判断覆盖率</span>
+                <span class="ink-param-chip-v">
+                  {{ Math.round(currentItem.critique.coverageRate * 100) }}%
+                </span>
+              </span>
+              <span v-if="critiqueCounts" class="ink-param-chip">
+                <span class="ink-param-chip-k">明细</span>
+                <span class="ink-param-chip-v">
+                  符合 {{ critiqueCounts.pass }} · 穿帮 {{ critiqueCounts.fail }} · 不可见
+                  {{ critiqueCounts.notVisible }}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Quick Bind Actions (Cover / Avatar / Reference) -->
           <div class="ink-lightbox-bind-section">
             <div class="ink-lightbox-bind-bar">
               <InkButton
@@ -953,6 +1768,16 @@ onBeforeUnmount(() => {
               >
                 <SvgIcon name="user" :size="13" />
                 <span>设为角色头像</span>
+              </InkButton>
+              <InkButton
+                v-if="charBindOptions.length > 0"
+                variant="secondary"
+                size="sm"
+                data-ink-action="drawer-bind-char-ref"
+                @click="openBindCharRef(false)"
+              >
+                <SvgIcon name="target" :size="13" />
+                <span>设为角色参考图</span>
               </InkButton>
             </div>
 
@@ -1000,6 +1825,30 @@ onBeforeUnmount(() => {
                   @click="confirmBindChar"
                 >
                   确认
+                </InkButton>
+              </div>
+            </div>
+
+            <div
+              v-else-if="bindMode === 'char-ref'"
+              class="ink-lightbox-bind-panel"
+              data-ink-bind-panel="char-ref"
+            >
+              <InkSelect
+                v-model="selectedBindCharKey"
+                size="sm"
+                :options="charBindOptions"
+                placeholder="选择角色卡（写入参考图）"
+              />
+              <div class="ink-lightbox-bind-panel-actions">
+                <InkButton variant="ghost" size="sm" @click="bindMode = null">取消</InkButton>
+                <InkButton
+                  variant="primary"
+                  size="sm"
+                  data-ink-action="confirm-bind-char-ref"
+                  @click="confirmBindCharRef"
+                >
+                  确认设为参考图
                 </InkButton>
               </div>
             </div>

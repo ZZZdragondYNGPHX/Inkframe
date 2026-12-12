@@ -3,7 +3,25 @@ import type {
   ImageConnection,
   ImageDimensions,
   ModelProfile,
+  ShotSpec,
+  VisualReferenceRole,
 } from '../core/types';
+
+export interface ResolvedVisualReference {
+  id: string;
+  role: VisualReferenceRole;
+  path: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  bytes: Uint8Array;
+  base64: string;
+  width?: number;
+  height?: number;
+  characterId?: string;
+  strength?: number;
+  fidelity?: number;
+  required?: boolean;
+  label?: string;
+}
 
 export type BackendErrorCode =
   | 'NETWORK'
@@ -51,6 +69,10 @@ export interface GenerateImageRequest {
   dimensions: ImageDimensions;
   seed: number;
   signal: AbortSignal;
+  /** V2: Optional director shot spec (coordinates, framing, edit controls). */
+  shot?: ShotSpec;
+  /** V2: Pre-loaded & verified visual reference images (transient in-memory only). */
+  resolvedReferences?: ResolvedVisualReference[];
   getStHeaders?: () => Record<string, string>;
   onPayloadReady?: (payload: unknown, endpoint: string) => void;
 }

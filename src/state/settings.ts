@@ -1,8 +1,9 @@
+import { parseComfyWorkflowJson } from '../backends/comfyui';
 import { parseOpenAiExtraBody } from '../backends/openai';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { NAI_MODEL_IDS, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
+import { NAI_MODEL_IDS, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { isServerImagePath } from '../st/files';
@@ -24,13 +25,13 @@ function oneOf(value: unknown, allowed: readonly unknown[], label: string): void
 function number(value: unknown, min: number, max: number, label: string, integer = false): void {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) throw new Error(`${label} 超出范围`);
 }
-function rows(value: unknown, label: string, parse: (entry: unknown) => RecordValue): RecordValue[] {
+function rows(value: unknown, label: string, parse: (entry: unknown) => RecordValue, nameKey = 'name'): RecordValue[] {
   if (!Array.isArray(value)) throw new Error(`${label} 必须为数组`);
   const ids = new Set<string>();
   return value.map(entry => {
     const row = parse(entry);
     text(row.id, `${label}.id`);
-    text(row.name, `${label}.name`);
+    text(row[nameKey], `${label}.${nameKey}`);
     if (!row.id || ids.has(row.id as string)) throw new Error(`${label} 存在空或重复 id`);
     ids.add(row.id as string);
     return row;
@@ -40,12 +41,14 @@ function imagePath(row: RecordValue, key: string): void {
   const value = row[key];
   if (value === undefined || (typeof value === 'string' && !value.trim())) { delete row[key]; return; }
   if (typeof value !== 'string' || !isServerImagePath(value)) throw new Error(`${key} 必须为有效的服务端图片路径`);
+  assertNoSecrets(value);
 }
 function character(entry: unknown): RecordValue {
-  const card = pick(entry, ['id', 'name', 'avatarImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
+  const card = pick(entry, ['id', 'name', 'avatarImage', 'referenceImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
   imagePath(card, 'avatarImage');
-  assertNoSecrets(card.avatarImage);
+  imagePath(card, 'referenceImage');
   if (!Array.isArray(card.aliases) || card.aliases.some(alias => typeof alias !== 'string')) throw new Error('角色 aliases 必须为字符串数组');
+  card.aliases = [...card.aliases];
   if (card.briefNote !== undefined) text(card.briefNote, 'briefNote');
   card.staticTraits = pick(card.staticTraits, ['tags', 'natural'], 'staticTraits');
   text((card.staticTraits as RecordValue).tags, 'staticTraits.tags');
@@ -75,11 +78,38 @@ function cleaningRules(value: unknown): RecordValue[] {
   });
 }
 
+const optionalSettings = ['continuityEnabled', 'directorUseCoordsByDefault', 'autoAttachCharacterRefs'] as const;
+
+let legacyWorkflows = new Map<string, string>();
+
+function hasWorkflowImages(value: unknown, key = ''): boolean {
+  if (typeof value === 'string') {
+    const compact = value.replace(/\s+/g, '');
+    const imageField = /(?:^|[_-])(?:images?(?:[_-]url)?|mask|base64|b64_json|data)(?:[_-]\d+)?$/i.test(key);
+    return /data:image\/|iVBORw0KGgo|\/9j\/|UklGR|R0lGOD/i.test(compact) ||
+      (compact.length >= (imageField ? 256 : 4096) && /^[a-z0-9+/]+={0,2}$/i.test(compact));
+  }
+  if (Array.isArray(value)) return value.some(item => hasWorkflowImages(item, key));
+  return !!value && typeof value === 'object' && Object.entries(value).some(([name, item]) => hasWorkflowImages(item, name));
+}
+
+function assertNoWorkflowImages(json: string): void {
+  if (hasWorkflowImages(parseComfyWorkflowJson(json))) {
+    throw new Error('ComfyUI 工作流禁止内嵌 Base64 图片或图片 DataURL，请使用图片占位符');
+  }
+}
+
 export function validateSettings(input: unknown): InkframeSettings {
-  const value = { ...createDefaultSettings(), ...object(input, '配置') } as RecordValue;
+  return parseSettings(input, assertNoWorkflowImages);
+}
+
+function parseSettings(input: unknown, checkWorkflow: (json: string, id: string) => void): InkframeSettings {
+  const defaults = createDefaultSettings();
+  const value = { ...defaults, ...object(input, '配置') } as RecordValue;
   oneOf(value.version, [1], 'version');
   oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
   for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
+  for (const key of optionalSettings) if (value[key] !== undefined) bool(value[key], key);
   for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
   number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
@@ -147,6 +177,7 @@ export function validateSettings(input: unknown): InkframeSettings {
       const workflowJson = (row.comfyParams as RecordValue).workflowJson;
       text(workflowJson, 'workflowJson');
       assertNoSecrets(workflowJson);
+      if ((workflowJson as string).trim()) checkWorkflow(workflowJson as string, row.id as string);
       delete row.naiParams; delete row.openaiParams;
     }
     return row;
@@ -162,13 +193,12 @@ export function validateSettings(input: unknown): InkframeSettings {
   value.stylePresets = rows(value.stylePresets, '画风预设', entry => {
     const row = pick(entry, ['id', 'name', 'coverImage', 'builtin', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
     imagePath(row, 'coverImage');
-    assertNoSecrets(row.coverImage);
     for (const key of ['positivePrefix', 'positiveSuffix', 'negativePrompt']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
   });
   value.globalCharacters = rows(value.globalCharacters, '角色卡', character);
-  return pick(value, Object.keys(createDefaultSettings()), '配置') as unknown as InkframeSettings;
+  return pick(value, [...Object.keys(defaults), ...optionalSettings], '配置') as unknown as InkframeSettings;
 }
 
 export const settings = reactive<InkframeSettings>(createDefaultSettings());
@@ -176,34 +206,72 @@ export const settingsState = settings;
 export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
 
-export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
-  const validated = validateSettings(context?.extensionSettings.inkframe ?? createDefaultSettings());
+function applySettings(validated: InkframeSettings): void {
   const previousSnapshot: InkframeSettings = JSON.parse(JSON.stringify(settings)) as InkframeSettings;
   reconcileDeviceConnectionSecrets(previousSnapshot, validated);
+  for (const key of optionalSettings) if (validated[key] === undefined) delete settings[key];
   Object.assign(settings, validated);
+}
+export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
+  legacyWorkflows.clear();
+  const loaded = new Map<string, string>();
+  applySettings(parseSettings(context?.extensionSettings.inkframe ?? createDefaultSettings(), (json, id) => {
+    if (hasWorkflowImages(parseComfyWorkflowJson(json))) loaded.set(id, json);
+  }));
   loadChatSettings(context);
+  legacyWorkflows = loaded;
   return settings;
 }
-export function saveSettings(context = getStContext()): void {
-  const validated = validateSettings(settings);
-  context.extensionSettings.inkframe = validated;
+export function saveSettings(context?: STContext): void {
+  const unchanged = new Map<string, string>();
+  const validated = parseSettings(settings, (json, id) => {
+    if (legacyWorkflows.get(id) === json) unchanged.set(id, json);
+    else assertNoWorkflowImages(json);
+  });
+  const st = context ?? getStContext();
+  st.extensionSettings.inkframe = validated;
   recordDeviceConnectionFingerprints(validated);
-  context.saveSettingsDebounced?.();
+  st.saveSettingsDebounced?.();
+  legacyWorkflows = unchanged;
 }
-export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
-  try { activeChatIdRef.value = context ? getChatId(context) : ''; }
-  catch { activeChatIdRef.value = ''; }
-  const source = object(context?.chatMetadata?.inkframe ?? { version: 1, characters: [] }, '聊天配置');
+function chronicle(input: unknown): ChronicleConfig {
+  const config = pick(input, ['bookTitle', 'authorNote', 'coverImage', 'chapters', 'lastReadMessageId', 'readingTheme', 'fontSize'], 'chronicle');
+  for (const key of ['bookTitle', 'authorNote']) if (config[key] !== undefined) text(config[key], `chronicle.${key}`);
+  imagePath(config, 'coverImage');
+  config.chapters = rows(config.chapters, 'chronicle.chapters', entry => {
+    const chapter = pick(entry, ['id', 'title', 'startMessageId'], '章节');
+    number(chapter.startMessageId, 0, Number.MAX_SAFE_INTEGER, 'startMessageId', true);
+    return chapter;
+  }, 'title');
+  if (config.lastReadMessageId !== undefined) number(config.lastReadMessageId, 0, Number.MAX_SAFE_INTEGER, 'lastReadMessageId', true);
+  if (config.readingTheme !== undefined) oneOf(config.readingTheme, ['ink', 'paper', 'sepia'], 'readingTheme');
+  if (config.fontSize !== undefined) number(config.fontSize, 14, 32, 'fontSize', true);
+  assertNoSecrets(config);
+  return config as unknown as ChronicleConfig;
+}
+
+const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride'] as const;
+function validateChatSettings(input: unknown): InkframeChatMetadata {
+  const source = object(input, '聊天配置');
   oneOf(source.version, [1], '聊天 version');
   const value: InkframeChatMetadata = { version: 1, characters: rows(source.characters, '聊天角色', character) as unknown as InkframeChatMetadata['characters'] };
-  for (const key of ['autoSelectOverride', 'autoGenerateOverride'] as const) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
-  delete chatSettings.autoSelectOverride; delete chatSettings.autoGenerateOverride;
-  Object.assign(chatSettings, value);
+  for (const key of chatOverrides) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
+  if (source.chronicle !== undefined) value.chronicle = chronicle(source.chronicle);
+  return value;
+}
+export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
+  for (const key of [...chatOverrides, 'chronicle'] as const) delete chatSettings[key];
+  chatSettings.characters = [];
+  chatSettings.version = 1;
+  try { activeChatIdRef.value = context ? getChatId(context) : ''; }
+  catch { activeChatIdRef.value = ''; }
+  const input = context?.chatMetadata?.inkframe;
+  if (input !== undefined && input !== null) Object.assign(chatSettings, validateChatSettings(input));
   return chatSettings;
 }
 export async function saveChatSettings(context = getStContext()): Promise<void> {
   if (!context.chatMetadata) throw new Error('当前没有可保存的聊天元数据');
-  context.chatMetadata.inkframe = { version: 1, characters: rows(chatSettings.characters, '聊天角色', character), ...(chatSettings.autoSelectOverride !== undefined ? { autoSelectOverride: chatSettings.autoSelectOverride } : {}), ...(chatSettings.autoGenerateOverride !== undefined ? { autoGenerateOverride: chatSettings.autoGenerateOverride } : {}) };
+  context.chatMetadata.inkframe = validateChatSettings(chatSettings);
   await context.saveMetadata?.();
 }
 export function exportSettings(value: InkframeSettings = settings): string {
@@ -311,10 +379,7 @@ export function importSettings(json: string, context = getStContext()): Inkframe
     }
   }
   assertNoSecrets(parsed);
-  const validated = validateSettings(parsed);
-  const previousSnapshot: InkframeSettings = JSON.parse(JSON.stringify(settings)) as InkframeSettings;
-  reconcileDeviceConnectionSecrets(previousSnapshot, validated);
-  Object.assign(settings, validated);
+  applySettings(validateSettings(parsed));
   saveSettings(context);
   return settings;
 }

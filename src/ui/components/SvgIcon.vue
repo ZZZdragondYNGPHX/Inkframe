@@ -31,7 +31,20 @@ export type IconName =
   | 'x-circle'
   | 'star'
   | 'star-filled'
-  | 'external-link';
+  | 'external-link'
+  | 'book'
+  | 'film'
+  | 'compass'
+  | 'columns'
+  | 'shield-check'
+  | 'git-branch'
+  | 'target'
+  | 'swap'
+  | 'layout'
+  | 'message-circle'
+  | 'bookmark'
+  | 'wand'
+  | 'pin';
 
 type SvgNode =
   | { tag: 'path'; d: string; fill?: string }
@@ -201,6 +214,74 @@ const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
     { tag: 'path', d: 'M15 3h6v6' },
     { tag: 'path', d: 'M10 14 21 3' },
     { tag: 'path', d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' },
+  ],
+  book: [
+    { tag: 'path', d: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20' },
+  ],
+  film: [
+    { tag: 'rect', x: 2, y: 2, width: 20, height: 20, rx: 2.18, ry: 2.18 },
+    { tag: 'line', x1: 7, y1: 2, x2: 7, y2: 22 },
+    { tag: 'line', x1: 17, y1: 2, x2: 17, y2: 22 },
+    { tag: 'line', x1: 2, y1: 12, x2: 22, y2: 12 },
+    { tag: 'line', x1: 2, y1: 7, x2: 7, y2: 7 },
+    { tag: 'line', x1: 2, y1: 17, x2: 7, y2: 17 },
+    { tag: 'line', x1: 17, y1: 17, x2: 22, y2: 17 },
+    { tag: 'line', x1: 17, y1: 7, x2: 22, y2: 7 },
+  ],
+  compass: [
+    { tag: 'circle', cx: 12, cy: 12, r: 10 },
+    { tag: 'polygon', points: '16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76' },
+  ],
+  columns: [
+    { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
+    { tag: 'line', x1: 12, y1: 3, x2: 12, y2: 21 },
+  ],
+  'shield-check': [
+    { tag: 'path', d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' },
+    { tag: 'polyline', points: '9 12 11 14 15 10' },
+  ],
+  'git-branch': [
+    { tag: 'line', x1: 6, y1: 3, x2: 6, y2: 15 },
+    { tag: 'circle', cx: 18, cy: 6, r: 3 },
+    { tag: 'circle', cx: 6, cy: 18, r: 3 },
+    { tag: 'path', d: 'M18 9a9 9 0 0 1-9 9' },
+  ],
+  target: [
+    { tag: 'circle', cx: 12, cy: 12, r: 10 },
+    { tag: 'circle', cx: 12, cy: 12, r: 6 },
+    { tag: 'circle', cx: 12, cy: 12, r: 2 },
+  ],
+  swap: [
+    { tag: 'polyline', points: '17 1 21 5 17 9' },
+    { tag: 'path', d: 'M3 11V9a4 4 0 0 1 4-4h14' },
+    { tag: 'polyline', points: '7 23 3 19 7 15' },
+    { tag: 'path', d: 'M21 13v2a4 4 0 0 1-4 4H3' },
+  ],
+  layout: [
+    { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
+    { tag: 'line', x1: 3, y1: 9, x2: 21, y2: 9 },
+    { tag: 'line', x1: 9, y1: 21, x2: 9, y2: 9 },
+  ],
+  'message-circle': [
+    { tag: 'path', d: 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z' },
+  ],
+  bookmark: [
+    { tag: 'path', d: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' },
+  ],
+  wand: [
+    { tag: 'path', d: 'M15 4V2' },
+    { tag: 'path', d: 'M15 16v-2' },
+    { tag: 'path', d: 'M8 9h2' },
+    { tag: 'path', d: 'M20 9h2' },
+    { tag: 'path', d: 'M17.8 11.8 19 13' },
+    { tag: 'path', d: 'M15 9h.01' },
+    { tag: 'path', d: 'M17.8 6.2 19 5' },
+    { tag: 'path', d: 'm3 21 9-9' },
+    { tag: 'path', d: 'M12.2 6.2 11 5' },
+  ],
+  pin: [
+    { tag: 'path', d: 'M12 17v5' },
+    { tag: 'path', d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' },
   ],
 };
 </script>

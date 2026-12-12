@@ -1,4 +1,5 @@
-import type { CharacterCard, DraftCharacterSlot, PromptMode } from './types';
+import { resolveCharacterDynamicFromLedger } from './continuity';
+import type { CharacterCard, DraftCharacterSlot, DynamicResolutionMode, PromptMode, VisualState } from './types';
 
 export function joinPromptParts(...parts: Array<string | undefined>): string {
   return parts.map(part => part?.trim().replace(/^[,，\s]+|[,，\s]+$/g, '').replace(/(?:[,，]\s*){2,}/g, ', ') ?? '').filter(Boolean).join(', ');
@@ -24,18 +25,26 @@ function traitValue(value: { tags?: string; natural?: string } | undefined, mode
   return mode === 'natural' ? value?.natural?.trim() || value?.tags?.trim() || '' : value?.tags?.trim() || value?.natural?.trim() || '';
 }
 
-export function expandCharacter(card: CharacterCard, dynamicOverride?: string, mode: PromptMode = 'tags'): string {
-  const dynamic = dynamicOverride?.trim();
-  return joinPromptParts(traitValue(card.staticTraits, mode), dynamic || traitValue(card.defaultDynamic, mode));
+export function expandCharacter(card: CharacterCard, dynamicOverride?: string, mode: PromptMode = 'tags',
+  dynamicMode?: DynamicResolutionMode): string {
+  const traits = traitValue(card.staticTraits, mode);
+  if (dynamicMode === 'empty') return traits;
+  return joinPromptParts(traits, dynamicOverride?.trim() || traitValue(card.defaultDynamic, mode));
 }
 
-export function expandCharacterSlot(slot: DraftCharacterSlot, cards: CharacterCard[], mode: PromptMode): string {
+export function expandCharacterSlot(slot: DraftCharacterSlot, cards: CharacterCard[], mode: PromptMode, ledgerState?: VisualState): string {
   const card = findCharacter(cards, slot.name, slot.cardId);
-  return card ? expandCharacter(card, slot.dynamicOverride, mode) : slot.dynamicOverride?.trim() || slot.name;
+  const resolved = ledgerState && resolveCharacterDynamicFromLedger(ledgerState, card ?? slot.name, mode,
+    slot.dynamicOverride, slot.dynamicMode, cards);
+  const dynamicMode = resolved?.mode ?? slot.dynamicMode;
+  const dynamic = resolved?.mode === 'resolved' ? resolved.text : slot.dynamicOverride;
+  if (card) return expandCharacter(card, dynamic, mode, dynamicMode);
+  return dynamicMode === 'empty' ? slot.name : dynamic?.trim() || slot.name;
 }
 
 export function expandInlineCharacters(text: string, cards: CharacterCard[], mode: PromptMode,
-  slots: DraftCharacterSlot[] = [], expanded = new Set<string>()): string {
+  slots: DraftCharacterSlot[] = [], expanded = new Set<string>(), ledgerState?: VisualState,
+  subjectDirectives?: ReadonlyMap<DraftCharacterSlot, string>): string {
   const names = cards.flatMap(card => [card.name, ...card.aliases]).filter(Boolean).sort((a, b) => b.length - a.length);
   if (!names.length) return text;
   const pattern = new RegExp('@(' + names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (/[A-Za-z0-9_]$/.test(name) ? '(?![A-Za-z0-9_])' : '')).join('|') + ')', 'gi');
@@ -44,6 +53,8 @@ export function expandInlineCharacters(text: string, cards: CharacterCard[], mod
     if (expanded.has(card.id)) return mode === 'natural' ? card.name : '';
     expanded.add(card.id);
     const slot = slots.find(item => findCharacter(cards, item.name, item.cardId)?.id === card.id);
-    return expandCharacter(card, slot?.dynamicOverride, mode);
+    const traits = expandCharacterSlot(slot ?? { name, cardId: card.id }, cards, mode, ledgerState);
+    const directive = slot && subjectDirectives?.get(slot);
+    return directive ? joinPromptParts(traits, directive) : traits;
   });
 }

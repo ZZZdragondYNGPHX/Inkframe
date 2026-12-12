@@ -1,4 +1,15 @@
-import type { DraftCharacterSlot, SemanticUnit, SemanticUnitRole } from './types';
+import type { DraftCharacterSlot, SemanticUnit, SemanticUnitRole, VisualEventOperation, VisualFactCategory, VisualFactScope } from './types';
+
+export interface ContinuityProtocolEvent {
+  operation: VisualEventOperation;
+  entity: 'scene' | `@${string}` | `obj:${string}`;
+  category: VisualFactCategory;
+  field: string;
+  value?: string;
+  targetEntity?: string;
+  scope?: VisualFactScope;
+  evidenceQuote?: string;
+}
 
 export interface PromptProtocolItem {
   index?: number;
@@ -7,6 +18,7 @@ export interface PromptProtocolItem {
   nlPrompt?: string;
   characters: DraftCharacterSlot[];
   semanticUnits?: SemanticUnit[];
+  continuityEvents?: ContinuityProtocolEvent[];
 }
 export interface PromptProtocolOptions {
   mode: 'manual' | 'auto';
@@ -15,7 +27,23 @@ export interface PromptProtocolOptions {
   sourceText?: string;
 }
 
-export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual'): string {
+const continuityRule = '若本楼正文发生明确的视觉状态变化（如换装、脱下衣物、头发弄湿、受伤、交接/拿起/放下道具、进入新地点、时间/天气/光线切换），请在对应条目的可选字段 continuityEvents 中输出结构化变化事件；仅记录正文明确表达的变化，未提及的既有服装与环境自动继承，切勿臆测。';
+const operations: VisualEventOperation[] = ['set', 'clear', 'transfer', 'enter_scene', 'leave_scene'];
+const categories: VisualFactCategory[] = ['wardrobe', 'hair', 'condition', 'held_item', 'location', 'time_of_day', 'weather', 'lighting', 'atmosphere', 'prop'];
+const scopes: VisualFactScope[] = ['persistent', 'scene', 'shot'];
+const entityPattern = /^(?:scene|(?:@|obj:)\S[^\r\n]*)$/;
+const eventProperties = {
+  operation: { enum: operations },
+  entity: { type: 'string', pattern: entityPattern.source, description: 'scene、@角色名 或 obj:道具名' },
+  category: { enum: categories },
+  field: { type: 'string', pattern: '\\S' },
+  value: { type: 'string' },
+  targetEntity: { type: 'string', description: '转交时填写接收方 @角色名' },
+  scope: { enum: scopes },
+  evidenceQuote: { type: 'string', description: '逐字摘录本楼发生变化的原文' },
+};
+
+export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual', options?: { continuityEnabled?: boolean }): string {
   const properties = {
     ...(mode === 'manual' ? { index: { type: 'integer', minimum: 1, description: '对应 [1]..[N]，每个编号恰好一次' } } : { quote: { type: 'string', minLength: 1, description: '必须逐字摘录本楼正文原句，不得改写' } }),
     basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
@@ -24,8 +52,13 @@ export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual'): st
       weight: { type: 'number', minimum: 0.1, maximum: 1 }, aliases: { type: 'array', items: { type: 'string' } }, negated: { type: 'boolean' },
     } } },
     characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: { characterRef: { type: 'string', description: '@角色名；不复述静态外貌' }, dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须包含所有本次需要保留的服装和动作' }, negative: { type: 'string' } } } },
+    ...(options?.continuityEnabled ? { continuityEvents: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['operation', 'entity', 'category', 'field'], properties: eventProperties,
+    } } } : {}),
   };
-  return '严格输出一个 JSON 数组，禁止解释、Markdown 或额外字段。不得生成宽高或画幅。手动模式按全部编号输出，自动模式输出不超过指定上限的原句。JSON Schema:\n' + JSON.stringify({ type: 'array', items: { type: 'object', additionalProperties: false, required: [mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'characters'], properties } }, null, 2);
+  const instructions = '严格输出一个 JSON 数组，禁止解释、Markdown 或额外字段。不得生成宽高或画幅。手动模式按全部编号输出，自动模式输出不超过指定上限的原句。'
+    + (options?.continuityEnabled ? `\n${continuityRule}\n` : '');
+  return instructions + 'JSON Schema:\n' + JSON.stringify({ type: 'array', items: { type: 'object', additionalProperties: false, required: [mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'characters'], properties } }, null, 2);
 }
 
 export function stripThinkBlocks(raw: string): { text: string; thinkContent: string } {
@@ -42,6 +75,31 @@ function checkKeys(value: Record<string, unknown>, allowed: string[]): void {
 function optionalString(value: unknown, field: string): string | undefined {
   if (value !== undefined && typeof value !== 'string') throw new Error(`${field} 必须为字符串`);
   return value as string | undefined;
+}
+
+function parseContinuityEvents(value: unknown): ContinuityProtocolEvent[] {
+  if (!Array.isArray(value)) throw new Error('continuityEvents 必须为数组');
+  return value.map((entry: unknown) => {
+    if (!isRecord(entry)) throw new Error('continuityEvents 事件必须为对象');
+    checkKeys(entry, Object.keys(eventProperties));
+    const operation = entry.operation as VisualEventOperation;
+    const category = entry.category as VisualFactCategory;
+    if (!operations.includes(operation)) throw new Error('continuityEvents operation 无效');
+    if (!categories.includes(category)) throw new Error('continuityEvents category 无效');
+    if (typeof entry.entity !== 'string' || !entityPattern.test(entry.entity.trim())) throw new Error('continuityEvents entity 无效');
+    if (typeof entry.field !== 'string' || !entry.field.trim()) throw new Error('continuityEvents field 不能为空');
+    const event: ContinuityProtocolEvent = {
+      operation, entity: entry.entity.trim() as ContinuityProtocolEvent['entity'], category, field: entry.field.trim(),
+    };
+    if (entry.scope !== undefined) {
+      if (!scopes.includes(entry.scope as VisualFactScope)) throw new Error('continuityEvents scope 无效');
+      event.scope = entry.scope as VisualFactScope;
+    }
+    for (const key of ['value', 'targetEntity', 'evidenceQuote'] as const) {
+      if (entry[key] !== undefined) event[key] = optionalString(entry[key], `continuityEvents ${key}`);
+    }
+    return event;
+  });
 }
 
 function parseSemanticUnits(value: unknown): SemanticUnit[] | undefined {
@@ -77,7 +135,7 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
   const quotes = new Set<string>();
   const items: PromptProtocolItem[] = parsed.map((value: unknown) => {
     if (!isRecord(value)) throw new Error('提示词条目必须为对象');
-    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'characters', 'semanticUnits']);
+    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'characters', 'semanticUnits', 'continuityEvents']);
     if (typeof value.basePrompt !== 'string' || !value.basePrompt.trim()) throw new Error('basePrompt 不能为空');
     if (!Array.isArray(value.characters)) throw new Error('characters 必须为数组');
     const item: PromptProtocolItem = { basePrompt: value.basePrompt.trim(), nlPrompt: optionalString(value.nlPrompt, 'nlPrompt'), characters: value.characters.map((slot: unknown) => {
@@ -87,6 +145,7 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
       return { name: slot.characterRef.trim().slice(1), dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
     }) };
     if (value.semanticUnits !== undefined) item.semanticUnits = parseSemanticUnits(value.semanticUnits);
+    if (value.continuityEvents !== undefined) item.continuityEvents = parseContinuityEvents(value.continuityEvents);
     if (config.mode === 'manual') {
       if (!Number.isInteger(value.index) || (value.index as number) < 1 || (value.index as number) > expected || indices.has(value.index as number)) throw new Error('选句编号缺失、重复或越界');
       item.index = value.index as number;

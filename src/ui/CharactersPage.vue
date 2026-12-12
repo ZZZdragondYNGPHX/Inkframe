@@ -44,6 +44,7 @@ interface CharacterDraft {
   metadataRef?: Record<string, unknown>;
   name: string;
   avatarImage?: string;
+  referenceImage?: string;
   aliasesText: string;
   briefNote: string;
   staticTags: string;
@@ -56,13 +57,23 @@ const charDraft = ref<CharacterDraft | null>(null);
 const avatarUploadInput = ref<HTMLInputElement | null>(null);
 const avatarUploading = ref(false);
 const avatarPickerOpen = ref(false);
+const refUploadInput = ref<HTMLInputElement | null>(null);
+const refUploading = ref(false);
+const refPickerOpen = ref(false);
 const brokenAvatars = reactive<Record<string, boolean>>({});
 let avatarActionToken = 0;
 let activeAvatarUploadToken = 0;
+let refActionToken = 0;
+let activeRefUploadToken = 0;
 
 function bumpAvatarActionToken(): number {
   avatarActionToken += 1;
   return avatarActionToken;
+}
+
+function bumpRefActionToken(): number {
+  refActionToken += 1;
+  return refActionToken;
 }
 
 function hasValidAvatar(path: string | undefined): boolean {
@@ -82,6 +93,17 @@ function setDraftAvatar(path: string | undefined): void {
 function removeDraftAvatar(): void {
   bumpAvatarActionToken();
   setDraftAvatar(undefined);
+}
+
+function setDraftReferenceImage(path: string | undefined): void {
+  if (!charDraft.value) return;
+  if (path) delete brokenAvatars[path];
+  charDraft.value.referenceImage = path;
+}
+
+function removeDraftReferenceImage(): void {
+  bumpRefActionToken();
+  setDraftReferenceImage(undefined);
 }
 
 function switchScope(next: CharacterScope): void {
@@ -115,17 +137,25 @@ function currentChatScopeId(): string {
 
 function closeEditor(): void {
   bumpAvatarActionToken();
+  bumpRefActionToken();
   activeAvatarUploadToken = 0;
+  activeRefUploadToken = 0;
   avatarUploading.value = false;
+  refUploading.value = false;
   charDraft.value = null;
   avatarPickerOpen.value = false;
+  refPickerOpen.value = false;
 }
 
 function startCreateCharacter(): void {
   bumpAvatarActionToken();
+  bumpRefActionToken();
   activeAvatarUploadToken = 0;
+  activeRefUploadToken = 0;
   avatarUploading.value = false;
+  refUploading.value = false;
   avatarPickerOpen.value = false;
+  refPickerOpen.value = false;
   charDraft.value = {
     id: createUid('char'),
     isNew: true,
@@ -144,9 +174,13 @@ function startCreateCharacter(): void {
 
 function startEditCharacter(card: CharacterCard): void {
   bumpAvatarActionToken();
+  bumpRefActionToken();
   activeAvatarUploadToken = 0;
+  activeRefUploadToken = 0;
   avatarUploading.value = false;
+  refUploading.value = false;
   avatarPickerOpen.value = false;
+  refPickerOpen.value = false;
   charDraft.value = {
     id: card.id,
     isNew: false,
@@ -155,6 +189,7 @@ function startEditCharacter(card: CharacterCard): void {
     metadataRef: activeScope.value === 'chat' ? tryGetStContext()?.chatMetadata : undefined,
     name: card.name,
     avatarImage: card.avatarImage,
+    referenceImage: card.referenceImage,
     aliasesText: card.aliases.join(', '),
     briefNote: card.briefNote ?? '',
     staticTags: card.staticTraits.tags,
@@ -208,7 +243,52 @@ function pickAvatarFromHistory(path: string): void {
   avatarPickerOpen.value = false;
 }
 
+async function handleRefFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !charDraft.value) return;
+
+  const expectedId = charDraft.value.id;
+  const token = bumpRefActionToken();
+  activeRefUploadToken = token;
+  refUploading.value = true;
+  try {
+    const path = await uploadLocalImageFile(file);
+    if (charDraft.value?.id === expectedId && token === refActionToken) {
+      setDraftReferenceImage(path);
+      toast.success('人物视觉基准图已上传');
+    }
+  } catch (error) {
+    if (charDraft.value?.id === expectedId && token === refActionToken) {
+      toast.error(`上传失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (activeRefUploadToken === token) {
+      refUploading.value = false;
+    }
+  }
+}
+
+function toggleRefPicker(): void {
+  refPickerOpen.value = !refPickerOpen.value;
+  if (refPickerOpen.value && !imageHistoryLoaded.value && !imageHistoryLoading.value) {
+    void loadImageHistory().catch(() => {});
+  }
+}
+
+function pickRefFromHistory(path: string): void {
+  if (!isServerImagePath(path)) {
+    toast.error('图片路径无效');
+    return;
+  }
+  bumpRefActionToken();
+  setDraftReferenceImage(path);
+  refPickerOpen.value = false;
+}
+
 async function saveCharacterDraft(): Promise<void> {
+  if (avatarUploading.value || refUploading.value) return;
   const draft = charDraft.value;
   if (!draft) return;
 
@@ -234,11 +314,16 @@ async function saveCharacterDraft(): Promise<void> {
   const briefNote = draft.briefNote.trim();
   const avatarImage =
     draft.avatarImage && isServerImagePath(draft.avatarImage) ? draft.avatarImage : undefined;
+  const referenceImage =
+    draft.referenceImage && isServerImagePath(draft.referenceImage)
+      ? draft.referenceImage
+      : undefined;
 
   const next: CharacterCard = {
     id: draft.id,
     name: cleanName,
     ...(avatarImage ? { avatarImage } : {}),
+    ...(referenceImage ? { referenceImage } : {}),
     aliases: parseAliases(draft.aliasesText),
     ...(briefNote ? { briefNote } : {}),
     staticTraits: {
@@ -318,8 +403,11 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
 
 onBeforeUnmount(() => {
   bumpAvatarActionToken();
+  bumpRefActionToken();
   activeAvatarUploadToken = 0;
+  activeRefUploadToken = 0;
   avatarUploading.value = false;
+  refUploading.value = false;
 });
 </script>
 
@@ -418,6 +506,13 @@ onBeforeUnmount(() => {
               class="ink-badge ink-badge--accent"
             >
               含默认常服
+            </span>
+            <span
+              v-if="card.referenceImage"
+              class="ink-badge ink-badge--info"
+              data-ink-char-ref-badge
+            >
+              含基准图
             </span>
           </div>
           <div class="ink-list-meta">
@@ -555,6 +650,98 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- Visual Identity Reference Image Picker -->
+      <div class="ink-media-field ink-char-ref-field" data-ink-char-ref-editor>
+        <div class="ink-sb-block-head">
+          <span class="ink-field-label">人物视觉基准图（参考图）</span>
+          <span v-if="!charDraft.referenceImage" class="ink-field-hint">
+            留空时按需回退使用头像
+          </span>
+        </div>
+
+        <div class="ink-media-editor-row">
+          <div class="ink-media-thumb ink-media-thumb--avatar">
+            <img
+              v-if="hasValidAvatar(charDraft.referenceImage)"
+              :src="charDraft.referenceImage"
+              :alt="`${charDraft.name || '角色'}视觉基准图`"
+              @error="markAvatarBroken(charDraft.referenceImage)"
+            />
+            <div v-else class="ink-media-thumb-empty">
+              <SvgIcon name="image" :size="18" />
+            </div>
+          </div>
+
+          <div class="ink-media-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="refUploading"
+              data-ink-action="upload-char-ref"
+              @click="refUploadInput?.click()"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>上传参考图</span>
+            </InkButton>
+            <input
+              ref="refUploadInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              class="ink-sr-file-input"
+              data-ink-input="char-ref-file"
+              @change="handleRefFileChange"
+            />
+
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="pick-char-ref"
+              @click="toggleRefPicker"
+            >
+              <SvgIcon name="image" :size="13" />
+              <span>从画廊选择</span>
+            </InkButton>
+
+            <InkButton
+              v-if="charDraft.referenceImage"
+              variant="ghost"
+              size="sm"
+              data-ink-action="remove-char-ref"
+              @click="removeDraftReferenceImage"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>移除</span>
+            </InkButton>
+          </div>
+        </div>
+
+        <div
+          v-if="refPickerOpen"
+          class="ink-history-picker"
+          data-ink-gallery-picker="char-ref"
+        >
+          <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
+          <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
+            画廊暂无可用图片
+          </div>
+          <div v-else class="ink-history-picker-grid">
+            <button
+              v-for="entry in imageHistoryEntries"
+              :key="entry.id"
+              type="button"
+              class="ink-history-picker-item"
+              :class="{
+                'ink-history-picker-item--selected': charDraft.referenceImage === entry.path,
+              }"
+              :data-ink-ref-picker-entry-id="entry.id"
+              @click="pickRefFromHistory(entry.path)"
+            >
+              <img :src="entry.path" :alt="entry.stylePresetName || '历史图'" loading="lazy" />
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkInput
           v-model="charDraft.name"
@@ -626,6 +813,7 @@ onBeforeUnmount(() => {
         <InkButton
           variant="primary"
           size="sm"
+          :disabled="avatarUploading || refUploading"
           data-ink-action="save-character"
           @click="saveCharacterDraft"
         >

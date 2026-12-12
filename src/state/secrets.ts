@@ -1,12 +1,19 @@
 const STORAGE_KEY = 'inkframe_secrets_v1';
-const sensitiveKeyPattern = '(?:(?:[a-z0-9]+[_-])*(?:(?:api|subscription|private|secret|access|auth)[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?value|proxy[_-]?password|password|secrets?)|authorization|token|cookie|set[_-]?cookie)';
+const sensitiveKeyPattern = '(?:(?:[a-z0-9]+[_-])*(?:(?:api|subscription|private|secret|access|auth)[_-]?key|(?:auth|access|refresh|id)[_-]?token|auth[_-]?value|proxy[_-]?password|password|passwd|client[_-]?secret|secrets?)|authorization|token|cookie|set[_-]?cookie)';
 const sensitiveKey = new RegExp(`^${sensitiveKeyPattern}$`, 'i');
-const sensitiveText = new RegExp(`(?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}["']?\\s*:`, 'i');
-const jsonCredential = new RegExp(`(["'])(${sensitiveKeyPattern})\\1(\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^,\\s}\\]]+)`, 'gi');
-const escapedJsonCredential = new RegExp(`(\\\\"${sensitiveKeyPattern}\\\\"\\s*:\\s*\\\\")[\\s\\S]*?(?=\\\\")`, 'gi');
-const headerCredential = new RegExp(`((?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}\\s*:[ \\t]*)([^\\r\\n<>]+)`, 'gi');
-const queryCredential = new RegExp(`([?&](?:${sensitiveKeyPattern}|key)=)[^&#\\s"'<>]*`, 'gi');
-const urlCredential = new RegExp(`https?:\\/\\/[^/@\\s]+@|[?&](?:${sensitiveKeyPattern}|key)=`, 'i');
+const sensitiveText = new RegExp(`(?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}["']?\\s*[:=]`, 'i');
+const textCredential = new RegExp(String.raw`(?<![A-Za-z0-9_-])(["']?${sensitiveKeyPattern}["']?\s*[:=]\s*)(?:(?:Bearer|Basic|Token)\s+)?("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&#"'<>;,，。；}\]]+)`, 'gi');
+const escapedJsonCredential = new RegExp(`(\\\\"${sensitiveKeyPattern}\\\\"\\s*[:=]\\s*\\\\")[\\s\\S]*?(?=\\\\")`, 'gi');
+const cookieCredential = /((?:^|[^A-Za-z0-9_-])(?:set[_-]?cookie|cookie)\s*:[ \t]*)[^\r\n<>]+/gi;
+// HTTP auth-scheme is a token. Parameter lists (Digest, AWS, etc.) can span the whole header.
+const httpToken = "[!#$%&'*+.^_`|~a-z0-9-]+";
+const authParams = String.raw`${httpToken}[ \t]*=[ \t]*(?=[^=\s])[^\r\n<>]+`;
+const authValue = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\x21-\x7e][^\s"'<>;,，。；}\]]*`;
+const authorizationCredential = new RegExp(String.raw`(?<![\w-])(["']?authorization["']?[ \t]*[:=][ \t]*)${httpToken}[ \t]+(?:${authParams}|${authValue})`, 'gi');
+const queryKey = `(?:${sensitiveKeyPattern}|key|sig(?:nature)?|x-(?:amz|goog)-(?:signature|credential|security-token))`;
+const queryPrefix = `(?:\\?|&(?:amp;)?)${queryKey}=`;
+const queryCredential = new RegExp(`(${queryPrefix})[^&#\\s"'<>]+`, 'gi');
+const urlCredential = new RegExp(`https?:\\/\\/[^/@\\s]+@|${queryPrefix}`, 'i');
 const bearerOrTokenCredential = /\bBearer\s+[^\s"'<>;,}]+|\b(?:sk|pst)-[A-Za-z0-9_.-]+/i;
 
 export function readSecrets(): Record<string, string> {
@@ -41,16 +48,19 @@ export function sanitizeSecrets<T>(value: T): T {
       if (parsed !== null && typeof parsed === 'object') return JSON.stringify(walk(parsed));
       if (typeof parsed === 'string') return JSON.stringify(cleanString(parsed));
     }
+    text = text.replace(/^([ \t]*data:[ \t]*)([[{"].*)$/gm, (_, prefix: string, frame: string) => prefix + cleanString(frame));
     for (const secret of stored) {
       if (secret.length >= 6) text = text.split(secret).join('***');
     }
     return text.replace(escapedJsonCredential, '$1***')
-      .replace(jsonCredential, (_match, quote: string, key: string, separator: string) => `${quote}${key}${quote}${separator}"***"`)
-      .replace(headerCredential, '$1***')
+      .replace(cookieCredential, '$1***')
+      .replace(authorizationCredential, '$1***')
+      .replace(queryCredential, '$1***')
+      .replace(textCredential, (_, prefix: string, value: string) =>
+        prefix + (value.startsWith('"') ? '"***"' : value.startsWith("'") ? "'***'" : '***'))
       .replace(/\bBearer\s+[^\s"'<>;,}]+/gi, 'Bearer ***')
       .replace(/\b(?:sk|pst)-[A-Za-z0-9_.-]+/g, '***')
-      .replace(/(https?:\/\/)[^/@\s]+@/gi, '$1***@')
-      .replace(queryCredential, '$1***');
+      .replace(/(https?:\/\/)[^/@\s]+@/gi, '$1***@');
   };
   const walk = (entry: unknown): unknown => {
     if (typeof entry === 'string') return cleanString(entry);

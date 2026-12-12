@@ -1,8 +1,11 @@
-import type { ImageDimensions, OpenAiImageApiMode, OpenAiImageConnection } from '../core/types';
+import type { ImageDimensions, LlmContentPart, OpenAiImageApiMode, OpenAiImageConnection, VisualReferenceRole } from '../core/types';
 import { assertNoSecrets } from '../state/secrets';
 import { checkedFetch, createRequestScope, normalizeRequestError } from './nai';
 import { unpackNaiResponse } from './naiUnpack';
-import { BackendError, type GenerateImageRequest, type GenerateImageResult, type UnpackedImage } from './types';
+import { extractImageDimensions, toDataUrl } from './imageMedia';
+import { BackendError, type GenerateImageRequest, type GenerateImageResult } from './types';
+
+export { extractImageDimensions };
 
 type JsonObject = Record<string, unknown>;
 const object = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -24,9 +27,15 @@ export function resolveOpenAiImageEndpoint(connection: OpenAiImageConnection, ap
   if (!/\/(?:images\/generations|chat\/completions)$/.test(path)) url.pathname = `${path || '/v1'}${apiMode === 'chat' ? '/chat/completions' : '/images/generations'}`;
   return url.toString();
 }
+export function resolveOpenAiImageEditEndpoint(connection: OpenAiImageConnection): string {
+  const url = endpointUrl(connection);
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:images\/generations|chat\/completions)$/, '/images/edits');
+  url.pathname = path.endsWith('/images/edits') ? path : `${path || '/v1'}/images/edits`;
+  return url.toString();
+}
 export function resolveOpenAiModelsEndpoint(connection: OpenAiImageConnection): string {
   const url = endpointUrl(connection);
-  const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:images\/generations|chat\/completions|models)$/, '');
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:images\/(?:generations|edits)|chat\/completions|models)$/, '');
   url.pathname = `${path || '/v1'}/models`;
   return url.toString();
 }
@@ -50,18 +59,54 @@ export function parseOpenAiExtraBody(raw?: string): JsonObject {
   assertNoSecrets(parsed);
   return parsed;
 }
+
+const referenceHints: Record<VisualReferenceRole, string> = {
+  identity: '角色身份参考，保持人物的面部特征、发型与身份一致。',
+  outfit: '服装参考，保持服装的款式、材质、配色和配饰一致。',
+  style: '画风参考，延续画风、笔触和色彩表现。',
+  environment: '场景参考，延续场景布局、光影和氛围。',
+  composition: '构图参考，沿用机位、景别和主体的相对位置。',
+  base: '修改底图，基于此图定向修改，保留未指定修改的细节。',
+  mask: '局部重绘遮罩，限定底图中允许修改的区域。',
+};
+
 export function buildOpenAiImagePayload(request: GenerateImageRequest): JsonObject {
   const params = request.profile.openaiParams;
   if (request.connection.type !== 'openai' || !params?.model.trim() || !['images', 'chat'].includes(params.apiMode) || !['size', 'aspect_ratio', 'none'].includes(params.sizeParam)) {
     throw new BackendError({ code: 'CONFIG_ERROR', userMessage: '请配置有效的 OpenAI 生图模型和调用模式' });
   }
   const extra = parseOpenAiExtraBody(params.extraBodyJson);
+  for (const key of ['model', 'prompt', 'n', 'image', 'images', 'mask', 'messages', 'stream', 'response_format']) delete extra[key];
   const size = `${request.dimensions.width}x${request.dimensions.height}`;
-  const promptText = [request.prompt.positive, request.prompt.nl].filter(Boolean).join('\n\n').trim();
+  const refs = request.resolvedReferences ?? [];
+  let promptText = [request.prompt.positive, request.prompt.nl].filter(Boolean).join('\n\n').trim();
   if (!promptText) throw new BackendError({ code: 'CONFIG_ERROR', userMessage: '提示词不能为空' });
-  const payload: JsonObject = params.apiMode === 'chat'
-    ? { model: params.model, messages: [{ role: 'user', content: promptText }], stream: Boolean(params.stream) }
-    : { model: params.model, prompt: promptText, n: 1 };
+  if (refs.length) {
+    const edit = request.shot?.editInstruction?.trim();
+    if (edit && !promptText.includes(edit)) promptText += `\n\n${edit}`;
+  }
+  const payload: JsonObject = { model: params.model };
+  if (params.apiMode === 'chat') {
+    const parts: LlmContentPart[] = [];
+    for (const ref of refs) {
+      const name = ref.characterId && request.shot?.subjects.find(subject => subject.characterId === ref.characterId)?.name;
+      const label = name || ref.label;
+      parts.push({ type: 'text', text: (label ? `「${label}」` : '') + referenceHints[ref.role] },
+        { type: 'image_url', image_url: { url: toDataUrl(ref) } });
+    }
+    if (refs.length) parts.push({ type: 'text', text: promptText });
+    payload.messages = [{ role: 'user', content: refs.length ? parts : promptText }];
+    payload.stream = Boolean(params.stream);
+  } else {
+    payload.prompt = promptText;
+    payload.n = 1;
+    if (refs.length) {
+      const mask = refs.find(ref => ref.role === 'mask');
+      const images = [...refs.filter(ref => ref.role === 'base'), ...refs.filter(ref => ref.role !== 'mask' && ref.role !== 'base')];
+      payload.images = images.map(ref => ({ image_url: toDataUrl(ref) }));
+      if (mask) payload.mask = { image_url: toDataUrl(mask) };
+    }
+  }
   if (params.sizeParam === 'size') payload.size = size;
   if (params.sizeParam === 'aspect_ratio') {
     const aspect_ratio = dimensionsToAspectRatio(request.dimensions);
@@ -74,45 +119,6 @@ export function buildOpenAiImagePayload(request: GenerateImageRequest): JsonObje
     else payload.quality = params.quality;
   }
   return { ...payload, ...extra, ...(object(payload.image_config) && object(extra.image_config) ? { image_config: { ...payload.image_config, ...extra.image_config } } : {}) };
-}
-
-export function extractImageDimensions(image: UnpackedImage): ImageDimensions | undefined {
-  const bytes = image.bytes, view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const valid = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined;
-  if (image.mimeType === 'image/png' && bytes.length >= 24) return valid(view.getUint32(16), view.getUint32(20));
-  if (image.mimeType === 'image/jpeg') {
-    let at = 2;
-    while (at + 4 <= bytes.length) {
-      if (bytes[at++] !== 0xff) break;
-      while (bytes[at] === 0xff) at++;
-      const marker = bytes[at++];
-      if (marker === undefined || marker === 0xd9 || marker === 0xda) break;
-      if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
-      if (at + 2 > bytes.length) break;
-      const size = view.getUint16(at);
-      if (size < 2 || at + size > bytes.length) break;
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && size >= 8) return valid(view.getUint16(at + 5), view.getUint16(at + 3));
-      at += size;
-    }
-  }
-  if (image.mimeType === 'image/webp') {
-    const ascii = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
-    for (let at = 12; at + 8 <= bytes.length;) {
-      const size = view.getUint32(at + 4, true), data = at + 8;
-      if (data + size > bytes.length) break;
-      if (ascii(at) === 'VP8X' && size >= 10) {
-        const uint24 = (offset: number) => bytes[offset]! | bytes[offset + 1]! << 8 | bytes[offset + 2]! << 16;
-        return valid(1 + uint24(data + 4), 1 + uint24(data + 7));
-      }
-      if (ascii(at) === 'VP8 ' && size >= 10) return valid(view.getUint16(data + 6, true) & 0x3fff, view.getUint16(data + 8, true) & 0x3fff);
-      if (ascii(at) === 'VP8L' && size >= 5) {
-        const bits = view.getUint32(data + 1, true);
-        return valid((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
-      }
-      at = data + size + size % 2;
-    }
-  }
-  return undefined;
 }
 
 function imageFromText(text: string): string | undefined {
@@ -144,18 +150,35 @@ function chatImage(value: unknown, depth = 0): string | undefined {
   return undefined;
 }
 
+function partType(value: unknown): string | undefined {
+  if (!object(value)) return;
+  if (typeof value.type === 'string') return value.type;
+  return ['image_url', 'b64_json', 'inline_data', 'inlineData', 'text'].find(name => Object.hasOwn(value, name));
+}
+
 /** SSE image fields may be split across multiple deltas, including base64 and URL strings. */
 function mergeDelta(previous: unknown, next: unknown, key = ''): unknown {
   if (typeof next === 'string') return ['type', 'role', 'mime_type', 'mimeType'].includes(key) ? next : (typeof previous === 'string' ? previous : '') + next;
   if (Array.isArray(next)) {
     const result: unknown[] = Array.isArray(previous) ? [...previous] : [];
-    next.forEach((part, index) => {
-      let at = object(part) && typeof part.index === 'number' ? part.index : index;
+    const used = new Set<number>();
+    let cursor = 0;
+    for (const part of next) {
+      let at = cursor;
+      const type = partType(part);
+      if (object(part) && typeof part.index === 'number') at = part.index;
+      else if (type) {
+        // Each unindexed part can continue one matching element from a previous frame.
+        at = result.length;
+        for (let i = result.length - 1; i >= 0; i--) {
+          if (!used.has(i) && partType(result[i]) === type) { at = i; break; }
+        }
+      }
       if (!Number.isSafeInteger(at) || at < 0 || at > 10000) invalid('SSE 图片索引无效');
-      const previousPart = result[at];
-      if (object(part) && object(previousPart) && part.type && previousPart.type && part.type !== previousPart.type) at = result.length;
       result[at] = mergeDelta(result[at], part);
-    });
+      used.add(at);
+      cursor = at + 1;
+    }
     return result;
   }
   if (object(next)) {
@@ -212,7 +235,9 @@ async function collectChatSse(response: Response, signal: AbortSignal): Promise<
 const authHeaders = (secret: string): Record<string, string> => secret.trim() ? { Authorization: `Bearer ${secret}` } : {};
 export async function generateOpenAiImage(request: GenerateImageRequest): Promise<GenerateImageResult> {
   const payload = buildOpenAiImagePayload(request), params = request.profile.openaiParams!;
-  const endpoint = resolveOpenAiImageEndpoint(request.connection as OpenAiImageConnection, params.apiMode);
+  const connection = request.connection as OpenAiImageConnection;
+  const endpoint = params.apiMode === 'images' && request.resolvedReferences?.length
+    ? resolveOpenAiImageEditEndpoint(connection) : resolveOpenAiImageEndpoint(connection, params.apiMode);
   const scope = createRequestScope(request.signal, request.connection.timeoutMs);
   try {
     request.onPayloadReady?.(payload, endpoint);

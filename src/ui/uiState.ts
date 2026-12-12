@@ -3,8 +3,6 @@ import type { IconName } from './components';
 import {
   saveChatSettings,
   saveSettings,
-  settings,
-  validateSettings,
 } from '../state/settings';
 import { uploadImage } from '../st/files';
 import appCss from './styles/app.css?inline';
@@ -16,6 +14,7 @@ export type SettingsTabId =
   | 'profiles'
   | 'presets'
   | 'characters'
+  | 'continuity'
   | 'cleaning'
   | 'gallery'
   | 'debug'
@@ -32,6 +31,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: 'profiles', label: '模型方案', icon: 'layers' },
   { id: 'presets', label: '预设库', icon: 'palette' },
   { id: 'characters', label: '角色卡', icon: 'user' },
+  { id: 'continuity', label: '视觉账本', icon: 'git-branch' },
   { id: 'cleaning', label: '标签清洗', icon: 'sliders' },
   { id: 'gallery', label: '历史画廊', icon: 'image' },
   { id: 'debug', label: '调试日志', icon: 'terminal' },
@@ -72,16 +72,9 @@ export interface PersistNotifier {
 
 /**
  * Single source of truth for persisting global settings from UI pages.
- * Always validates and invokes saveSettings(), catching missing ST context safely.
+ * Delegates validation and persistence to saveSettings(), catching missing ST context safely.
  */
 export function persistSettings(notify?: PersistNotifier): boolean {
-  try {
-    validateSettings(settings);
-  } catch (error) {
-    notify?.error?.(error instanceof Error ? error.message : String(error));
-    return false;
-  }
-
   try {
     saveSettings();
     return true;
@@ -146,12 +139,11 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function downloadJsonFile(filename: string, content: string): boolean {
-  if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+export function downloadBlobFile(filename: string, blob: Blob): boolean {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return false;
   }
   try {
-    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -160,11 +152,18 @@ export function downloadJsonFile(filename: string, content: string): boolean {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL?.(url), 1000);
     return true;
   } catch {
     return false;
   }
+}
+
+export function downloadJsonFile(filename: string, content: string): boolean {
+  if (typeof Blob === 'undefined') {
+    return false;
+  }
+  return downloadBlobFile(filename, new Blob([content], { type: 'application/json;charset=utf-8' }));
 }
 
 function resolveImageExtension(file: File): 'png' | 'jpg' | 'webp' | null {
