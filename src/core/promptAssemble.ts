@@ -1,6 +1,7 @@
 import { DEFAULT_SIZE_DIMENSIONS, type CharacterCard, type DraftCharacterSlot, type FinalPromptSnapshot, type ImageDimensions,
   type ModelProfile, type PromptDraft, type PromptMode, type SizePreset, type StylePreset, type VisualState } from './types';
-import { expandCharacterSlot, expandInlineCharacters, findCharacter, joinPromptParts, mergeCharacterCards } from './charExpand';
+import { appendBeforeTrailingText, expandCharacterSlot, expandInlineCharacters, findCharacter, joinPromptParts,
+  mergeCharacterCards, splitTrailingTextBlock } from './charExpand';
 import { compileDirectorDirectives, matchSubjects, resolveEffectiveNaiModel, resolveShotCharCenters } from './director';
 
 /** Official Heavy V5 Full UC: https://docs.novelai.net/en/image/undesiredcontent/ */
@@ -25,6 +26,35 @@ function newSceneDirectives(scene: string, mode: PromptMode, existing: string): 
   }).join(tags ? ', ' : ' ');
 }
 
+function splitPromptTerms(text: string): string[] {
+  const terms: string[] = [];
+  let start = 0;
+  // Consume a whole numeric weight group before looking for the next separator.
+  for (const match of text.matchAll(/(?<![\d.])-?(?:\d+(?:\.\d+)?|\.\d+)::[\s\S]*?::|[,，]/g)) {
+    if (match[0].length > 1) continue;
+    terms.push(text.slice(start, match.index).trim());
+    start = match.index! + 1;
+  }
+  terms.push(text.slice(start).trim());
+  return terms.filter(Boolean);
+}
+
+function mergeNegativeTags(sources: string[], existing = ''): string {
+  const seen = new Set(splitPromptTerms(existing).map(term => term.toLowerCase()));
+  return sources.flatMap(splitPromptTerms).filter(term => {
+    const key = term.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join(', ');
+}
+
+function mergeSceneNegative(styleNegative: string, sceneNegative?: string): string {
+  if (!sceneNegative?.trim()) return styleNegative;
+  const added = mergeNegativeTags([sceneNegative], styleNegative);
+  return added ? joinPromptParts(styleNegative, added) : styleNegative;
+}
+
 export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style: StylePreset,
   globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState }): FinalPromptSnapshot {
   const cards = mergeCharacterCards(globalCharacters, chatCharacters);
@@ -34,7 +64,8 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const seen = new Set<string>();
   const slotKey = (slot: DraftCharacterSlot) => findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.name.toLocaleLowerCase();
   const uniqueSlots = draft.characters.filter(slot => {
-    const id = slotKey(slot);
+    const id = JSON.stringify([slotKey(slot), slot.slotId, slot.dynamicOverride?.trim() ?? '',
+      slot.dynamicMode ?? '', slot.negative?.trim() ?? '']);
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
@@ -42,37 +73,57 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const coords = columns ? resolveShotCharCenters(uniqueSlots, draft.shot, profile) : undefined;
   const slots = uniqueSlots.slice(0, coords?.centers.length ?? 0);
   const expanded = new Set(slots.map(slotKey));
-  const { sceneDirectives, subjectDirectives } = compileDirectorDirectives(draft.shot, profile.promptMode, profile.backendType,
+  const { sceneDirectives, subjectDirectives, subjectNegativeDirectives } = compileDirectorDirectives(draft.shot, profile.promptMode, profile.backendType,
     { usesNativeCoords: Boolean(coords?.useCoords) });
   const textDirectives = coords?.useCoords && slots.length < uniqueSlots.length
     ? compileDirectorDirectives(draft.shot, profile.promptMode, profile.backendType, { usesNativeCoords: false }).subjectDirectives
     : subjectDirectives;
   const directives = new Map<DraftCharacterSlot, string>();
-  if (draft.shot) matchSubjects(uniqueSlots, draft.shot.subjects).forEach((subject, i) => {
+  const subjects = matchSubjects(uniqueSlots, draft.shot?.subjects ?? []);
+  subjects.forEach((subject, i) => {
     if (subject) directives.set(uniqueSlots[i]!, (i < slots.length ? subjectDirectives : textDirectives)[subject.slotId]!);
   });
+  const slotNegative = (slot: DraftCharacterSlot, i: number) => {
+    if (medium) return '';
+    const subject = subjects[i];
+    const directive = subject && subjectNegativeDirectives[subject.slotId];
+    const negative = slot.negative?.trim() ?? '';
+    return directive ? mergeNegativeTags([negative, directive]) : negative;
+  };
   const expandSlot = (slot: DraftCharacterSlot) => {
     const traits = expandCharacterSlot(slot, cards, profile.promptMode, ledger);
-    const directive = directives.get(slot);
-    return directive ? joinPromptParts(traits, directive) : traits;
+    return appendBeforeTrailingText(traits, directives.get(slot));
   };
   // Tag directives stay beside their subject. Complete sentences must not split an inline reference from its verb.
   const tags = profile.promptMode === 'tags';
-  const base = expandInlineCharacters(draft.basePrompt, cards, profile.promptMode, uniqueSlots, expanded, ledger, tags ? directives : undefined);
-  const appended = uniqueSlots.slice(slots.length).map(slot => {
-    if (!expanded.has(slotKey(slot))) return expandSlot(slot);
-    return tags ? undefined : directives.get(slot);
+  const { body, textBlock } = splitTrailingTextBlock(draft.basePrompt);
+  const allTextBlocks = textBlock ? [textBlock] : [];
+  const base = expandInlineCharacters(body, cards, profile.promptMode, uniqueSlots, expanded, ledger,
+    tags ? directives : undefined, allTextBlocks);
+  const appended = uniqueSlots.map((slot, i) => {
+    // Inline expansion covers only the first slot for a card, never its other panels.
+    const wasExpanded = expanded.delete(slotKey(slot));
+    if (i < slots.length) return;
+    if (wasExpanded) return tags ? undefined : directives.get(slot);
+    const traits = expandCharacterSlot(slot, cards, profile.promptMode, ledger);
+    const { body, textBlock } = splitTrailingTextBlock(traits);
+    if (textBlock) allTextBlocks.push(textBlock);
+    return joinPromptParts(body, directives.get(slot));
   });
+  const suffix = allTextBlocks.length ? splitPromptTerms(style.positiveSuffix).filter(term => term.toLowerCase() !== 'no text').join(', ')
+    : style.positiveSuffix;
   const main = joinPromptParts(base, ...appended);
   const scene = sceneDirectives && newSceneDirectives(sceneDirectives, profile.promptMode,
-    joinPromptParts(style.positivePrefix, main, style.positiveSuffix));
+    joinPromptParts(style.positivePrefix, main, suffix));
+  const prefixBody = joinPromptParts(style.positivePrefix, main, scene, suffix);
   const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, cards, 'natural', uniqueSlots, undefined, ledger);
   return {
-    positive: joinPromptParts(style.positivePrefix, main, scene, style.positiveSuffix),
+    positive: [prefixBody, ...allTextBlocks].filter(Boolean).join('\n'),
     nl,
-    negative: medium ? NAI_V5_HEAVY_UC : draft.negativeOverride !== undefined ? draft.negativeOverride : style.negativePrompt,
+    negative: medium ? NAI_V5_HEAVY_UC : draft.negativeOverride !== undefined ? draft.negativeOverride
+      : mergeSceneNegative(style.negativePrompt, draft.sceneNegative),
     charCaptions: coords ? slots.map((slot, i) => ({
-      positive: expandSlot(slot), negative: medium ? '' : slot.negative?.trim() ?? '',
+      positive: expandSlot(slot), negative: slotNegative(slot, i),
       ...(coords.useCoords ? { center: coords.centers[i] } : {}),
     })) : undefined,
   };

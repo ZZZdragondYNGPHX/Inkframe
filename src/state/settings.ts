@@ -229,9 +229,24 @@ export function saveSettings(context?: STContext): void {
     else assertNoWorkflowImages(json);
   });
   const st = context ?? getStContext();
-  st.extensionSettings.inkframe = validated;
-  recordDeviceConnectionFingerprints(validated);
-  st.saveSettingsDebounced?.();
+  const { extensionSettings } = st;
+  const hadSettings = Object.hasOwn(extensionSettings, 'inkframe');
+  const previous = extensionSettings.inkframe;
+  const previousFingerprints = localStorage.getItem(ENDPOINT_BINDINGS_KEY);
+  const secretKeys = Object.keys(readSecrets());
+  extensionSettings.inkframe = validated;
+  try {
+    st.saveSettingsDebounced?.();
+    recordDeviceConnectionFingerprints(validated, secretKeys);
+  } catch (error) {
+    if (hadSettings) extensionSettings.inkframe = previous;
+    else delete extensionSettings.inkframe;
+    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== previousFingerprints) {
+      if (previousFingerprints === null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+      else localStorage.setItem(ENDPOINT_BINDINGS_KEY, previousFingerprints);
+    }
+    throw error;
+  }
   legacyWorkflows = unchanged;
 }
 function chronicle(input: unknown): ChronicleConfig {
@@ -324,9 +339,7 @@ function readStoredFingerprints(): Record<string, string> {
   }
 }
 
-function recordDeviceConnectionFingerprints(config: InkframeSettings): void {
-  const secrets = readSecrets();
-  const keys = Object.keys(secrets);
+function recordDeviceConnectionFingerprints(config: InkframeSettings, keys = Object.keys(readSecrets())): void {
   if (!keys.length) {
     if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
     return;

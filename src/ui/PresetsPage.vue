@@ -5,6 +5,7 @@ import type {
   LlmPromptPreset,
   StylePreset,
 } from '../core/types';
+import { DEFAULT_LLM_PRESETS } from '../core/presets';
 import { getPromptProtocolPreview } from '../core/promptContext';
 import { isServerImagePath } from '../st/files';
 import {
@@ -92,8 +93,75 @@ function startCreateLlmPreset(): void {
     systemRules: '',
     extraRules: '',
     contextTemplate:
-      '阅读本楼正文与前文，只为选定原句生成画面；角色用 @角色名 引用，不要复述静态外貌。',
+      '阅读本楼正文与有限前文，只为选定原句生成画面；名录角色使用 @角色名 引用且不复述静态外貌，未入名录的同框互动角色同样单独建槽写清外观与动作。',
   };
+}
+
+function hasBuiltinLlmPreset(id: string): boolean {
+  return DEFAULT_LLM_PRESETS.some((b) => b.id === id);
+}
+
+function syncBuiltinLlmPresets(): void {
+  const existingIds = new Set(settings.llmPresets.map((p) => p.id));
+  const missing = DEFAULT_LLM_PRESETS.filter((preset) => !existingIds.has(preset.id));
+  if (missing.length === 0) {
+    toast.info('内置预设已全部存在');
+    return;
+  }
+
+  const clones = missing.map(
+    (preset) => JSON.parse(JSON.stringify(preset)) as LlmPromptPreset,
+  );
+  const startIdx = settings.llmPresets.length;
+  settings.llmPresets.push(...clones);
+
+  if (!persistSettings(toast)) {
+    settings.llmPresets.splice(startIdx, clones.length);
+    return;
+  }
+
+  toast.success(`已补全 ${clones.length} 套内置预设`);
+}
+
+async function resetLlmPresetToBuiltin(preset: LlmPromptPreset): Promise<void> {
+  const builtin = DEFAULT_LLM_PRESETS.find((b) => b.id === preset.id);
+  if (!builtin) return;
+
+  const accepted = await confirm({
+    title: '重置为最新内置预设',
+    message: `确定用最新内置规则覆盖「${preset.name}」的当前内容吗？`,
+    confirmText: '确认重置',
+    cancelText: '取消',
+  });
+  if (!accepted) return;
+
+  const idx = settings.llmPresets.findIndex((p) => p.id === preset.id);
+  if (idx < 0) return;
+
+  const previous = JSON.parse(JSON.stringify(settings.llmPresets[idx])) as LlmPromptPreset;
+  const replacement = JSON.parse(JSON.stringify(builtin)) as LlmPromptPreset;
+  settings.llmPresets.splice(idx, 1, replacement);
+
+  if (!persistSettings(toast)) {
+    settings.llmPresets.splice(idx, 1, previous);
+    return;
+  }
+
+  if (llmPresetDraft.value?.id === preset.id) {
+    llmPresetDraft.value = {
+      id: replacement.id,
+      isNew: false,
+      builtin: replacement.builtin,
+      name: replacement.name,
+      note: replacement.note ?? '',
+      targetHint: replacement.targetHint,
+      systemRules: replacement.systemRules,
+      extraRules: replacement.extraRules,
+      contextTemplate: replacement.contextTemplate,
+    };
+  }
+
+  toast.success(`已将「${replacement.name}」重置为最新内置预设`);
 }
 
 function startEditLlmPreset(preset: LlmPromptPreset): void {
@@ -698,6 +766,15 @@ onBeforeUnmount(() => {
             <span>导出全部</span>
           </InkButton>
           <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="sync-builtin-llm-presets"
+            @click="syncBuiltinLlmPresets"
+          >
+            <SvgIcon name="refresh" :size="13" />
+            <span>补全内置</span>
+          </InkButton>
+          <InkButton
             variant="primary"
             size="sm"
             data-ink-action="add-llm-preset"
@@ -770,6 +847,16 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="ink-list-actions">
+            <InkButton
+              v-if="hasBuiltinLlmPreset(preset.id)"
+              variant="ghost"
+              size="sm"
+              data-ink-action="reset-llm-preset"
+              @click="resetLlmPresetToBuiltin(preset)"
+            >
+              <SvgIcon name="refresh" :size="13" />
+              <span>重置默认</span>
+            </InkButton>
             <InkButton
               variant="ghost"
               size="sm"
@@ -846,7 +933,7 @@ onBeforeUnmount(() => {
         <InkTextarea
           v-model="llmPresetDraft.systemRules"
           label="系统规则"
-          :rows="4"
+          :rows="10"
           placeholder="描述画面语法、构图与光线要求..."
         />
 

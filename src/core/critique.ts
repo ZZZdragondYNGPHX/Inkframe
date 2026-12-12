@@ -1,4 +1,4 @@
-import { joinPromptParts } from './charExpand';
+import { joinPromptParts, splitTrailingTextBlock } from './charExpand';
 import { computeDeterministicDigest } from './continuity';
 import { createDefaultShotSpec } from './director';
 import { stripThinkBlocks } from './promptProtocol';
@@ -20,9 +20,16 @@ function predicateId(category: string, predicate: string, factId?: string): stri
   return 'p-' + computeDeterministicDigest([category, key(predicate), factId]).slice(-16);
 }
 
+function sameSlotIdentity(a: DraftCharacterSlot, b: DraftCharacterSlot): boolean {
+  return Boolean(a.cardId && b.cardId && a.cardId === b.cardId) || key(a.name) === key(b.name);
+}
+
+function hasRepeatedSlot(slot: DraftCharacterSlot, slots: DraftCharacterSlot[]): boolean {
+  return slots.some(other => other !== slot && sameSlotIdentity(other, slot));
+}
+
 function slotLabel(slot: DraftCharacterSlot, slots: DraftCharacterSlot[]): string {
-  const ambiguous = slots.some(other => other.cardId !== slot.cardId && key(other.name) === key(slot.name));
-  return ambiguous ? `${slot.name.trim()}（角色${slots.indexOf(slot) + 1}）` : slot.name.trim();
+  return hasRepeatedSlot(slot, slots) ? `${slot.name.trim()}（角色${slots.indexOf(slot) + 1}）` : slot.name.trim();
 }
 
 function usedFactsFor(annotation: SentenceAnnotation, options: CritiqueOptions, slots = annotation.draft.characters): UsedFactSnapshot[] {
@@ -55,6 +62,7 @@ export function buildCritiquePredicates(annotation: SentenceAnnotation, options:
   const slots = rewritten ? [] : annotation.draft.characters;
   const absent = new Set(units.filter(unit => unit.role === 'subject' && unit.negated)
     .flatMap(unit => [unit.text, ...(unit.aliases ?? [])].map(key)));
+  for (const slot of slots) if (absent.has(key(slot.name))) absent.add(key(slotLabel(slot, slots)));
   const facts = usedFactsFor(annotation, options, slots).filter(fact => !fact.entityId.startsWith('char:') || !absent.has(key(fact.entityLabel)));
   const items: CritiquePredicate[] = [];
   const subjects = new Map<string, Subject>();
@@ -115,15 +123,17 @@ export function buildCritiquePredicates(annotation: SentenceAnnotation, options:
     const owner = unit.role === 'setting' ? undefined : named ?? active;
     detail(unit.role, unit.negated ? `不应出现「${text}」` : text, unit.weight, owner);
   }
-  if (rewritten || (!units.length && !facts.length)) {
-    for (const slot of slots) {
-      if (!slot.dynamicOverride || slot.dynamicMode === 'empty') continue;
-      for (const value of slot.dynamicOverride.split(/[,，;；\n]/).map(part => part.trim()).filter(Boolean)) {
-        detail('dynamic', value, 1, subjects.get(key(slotLabel(slot, slots))));
-      }
+  const fallback = rewritten || (!units.length && !facts.length);
+  for (const slot of slots) {
+    if (!slot.dynamicOverride || slot.dynamicMode === 'empty' || absent.has(key(slot.name))) continue;
+    // Facts and semantic units do not identify individual panels of a repeated character.
+    if (!fallback && !hasRepeatedSlot(slot, slots)) continue;
+    const owner = subjects.get(key(slotLabel(slot, slots)));
+    for (const value of splitTrailingTextBlock(slot.dynamicOverride).body.split(/[,，;；\n]/).map(part => part.trim()).filter(Boolean)) {
+      detail('dynamic', value, 1, owner);
     }
-    if (quote.trim()) detail('quote', quote.trim(), 1);
   }
+  if (fallback && quote.trim()) detail('quote', quote.trim(), 1);
   return items;
 }
 
@@ -238,9 +248,16 @@ export function parseVisionCritiqueResponse(raw: string, candidateId: string, pr
 }
 
 function appendCorrection(prompt: string, correction: string): string {
-  const present = new Set(prompt.split(/[,，]/).map(key));
-  const missing = correction.split(/[,，]/).filter(part => !present.has(key(part)));
-  return missing.length ? joinPromptParts(prompt, ...missing) : prompt;
+  const { body, textBlock } = splitTrailingTextBlock(prompt);
+  const present = new Set(body.split(/[,，]/).map(key));
+  const missing = correction.split(/[,，]/).filter(part => {
+    const term = key(part);
+    if (!term || present.has(term)) return false;
+    present.add(term);
+    return true;
+  });
+  const updatedBody = missing.length ? joinPromptParts(body, ...missing) : body;
+  return textBlock ? [updatedBody, textBlock].filter(Boolean).join('\n') : updatedBody;
 }
 
 export function buildSurgicalRepairPlan(annotation: SentenceAnnotation, critique: VisualCritique,

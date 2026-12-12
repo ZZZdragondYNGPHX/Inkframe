@@ -173,6 +173,8 @@ const isNaiMedium = computed<boolean>(
     activeProfile.value.naiParams?.model === 'nai-diffusion-5-full-medium',
 );
 
+const isOpenAiBackend = computed(() => activeProfile.value?.backendType === 'openai');
+
 const showNlPrompt = computed<boolean>(
   () =>
     activeProfile.value?.promptMode === 'hybrid' ||
@@ -497,6 +499,10 @@ function updateBasePrompt(value: string): void {
 
 function updateNlPrompt(value: string): void {
   emit('update-draft', { nlPrompt: value });
+}
+
+function updateSceneNegative(value: string): void {
+  emit('update-draft', { sceneNegative: value.trim() === '' ? undefined : value });
 }
 
 function updateNegativeOverride(value: string): void {
@@ -1102,14 +1108,36 @@ function updateCharacterField(
       />
 
       <InkTextarea
-        label="负面词覆盖"
+        label="场景负面补充（Scene UC）"
         :rows="2"
         monospace
-        :disabled="isNaiMedium"
+        data-ink-input="scene-negative"
+        :disabled="isNaiMedium || isOpenAiBackend"
         :hint="
           isNaiMedium
             ? '性能版已锁定官方 Heavy UC'
-            : '留空沿用画风负面词'
+            : isOpenAiBackend
+              ? 'OpenAI 兼容后端不支持负面提示词'
+              : annotation.draft.negativeOverride !== undefined
+                ? '已被下方「负面词覆盖」完全替换'
+                : '追加到画风负面词之后（分级底线 / 场景排除项）'
+        "
+        placeholder="例如：censored, mosaic 或 nude, completely nude（自动追加到画风负面词后）"
+        :model-value="annotation.draft.sceneNegative ?? ''"
+        @update:model-value="updateSceneNegative"
+      />
+
+      <InkTextarea
+        label="负面词覆盖"
+        :rows="2"
+        monospace
+        :disabled="isNaiMedium || isOpenAiBackend"
+        :hint="
+          isNaiMedium
+            ? '性能版已锁定官方 Heavy UC'
+            : isOpenAiBackend
+              ? 'OpenAI 兼容后端不支持负面提示词'
+              : '留空沿用画风负面词'
         "
         placeholder="留空则沿用画风预设负面词..."
         :model-value="annotation.draft.negativeOverride ?? ''"
@@ -1169,8 +1197,10 @@ function updateCharacterField(
             </div>
           </div>
 
-          <InkInput
-            size="sm"
+          <InkTextarea
+            :rows="2"
+            monospace
+            data-ink-input="char-dynamic"
             :disabled="slot.dynamicMode === 'empty'"
             :placeholder="
               slot.dynamicMode === 'empty'

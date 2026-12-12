@@ -1,7 +1,7 @@
 import { reactive, toRaw, watch } from 'vue';
 import type { AnnotationImpact, AnnotationTargetKey, CandidateLineage, CharacterCard, CritiqueFinding, DebugLogImageDetail,
-  DebugLogLlmDetail, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, LlmMessage, ModelProfile, PromptDraft,
-  SentenceAnnotation, ShotSpec, StoryboardPage, StylePreset, SwipeInkframeBucket, VisualCritique, VisualEvent, VisualReference, VisualState } from '../core/types';
+  DebugLogLlmDetail, DraftCharacterSlot, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, LlmMessage, ModelProfile, PromptDraft,
+  SentenceAnnotation, ShotSpec, ShotSubjectLayout, StoryboardPage, StylePreset, SwipeInkframeBucket, VisualCritique, VisualEvent, VisualReference, VisualState } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { cleanMessageText, resolveCleanedQuoteRange } from '../core/textCleaner';
 import { expandCharacterSlot, findCharacter, mergeCharacterCards } from '../core/charExpand';
@@ -9,7 +9,7 @@ import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, create
   normalizeObjectEntityId, replayVisualStateUpTo, resolveVisibleAnchor, snapshotUsedFacts } from '../core/continuity';
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
   parseVisionCritiqueResponse } from '../core/critique';
-import { createDefaultShotSpec, resolveEffectiveNaiModel } from '../core/director';
+import { createDefaultShotSpec, matchSubjects, resolveEffectiveNaiModel } from '../core/director';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type ContinuityProtocolEvent, type PromptProtocolItem } from '../core/promptProtocol';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
@@ -364,6 +364,9 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
   const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
   Object.assign(annotation.draft, { basePrompt: item.basePrompt, nlPrompt: item.nlPrompt,
     characters: item.characters.map(slot => ({ ...slot, cardId: findCharacter(cards, slot.name)?.id })) });
+  const sceneNegative = item.negative?.trim();
+  if (sceneNegative) annotation.draft.sceneNegative = sceneNegative;
+  else delete annotation.draft.sceneNegative;
   if (annotation.draft.shot && item.characters.length) syncShotSubjects(annotation.draft);
   if (item.semanticUnits?.length) {
     annotation.anchor.semanticUnits = item.semanticUnits.map(unit => ({ ...unit, ...(unit.aliases ? { aliases: [...unit.aliases] } : {}) }));
@@ -497,6 +500,7 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
     const validRuns = activeRuns.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!validRuns.length) return [];
     const snapshots = new Map<string, { draft: PromptDraft; writtenBasePrompt: string; writtenNlPrompt: string | undefined;
+      writtenSceneNegative: string | undefined;
       writtenCharacters: PromptDraft['characters']; writtenShot?: ShotSpec; semanticUnits: SentenceAnnotation['anchor']['semanticUnits'];
       semanticDismissedQuote?: string; writtenUnits: SentenceAnnotation['anchor']['semanticUnits'] }>();
     let rollbackEvents: (() => void) | undefined;
@@ -506,12 +510,14 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
         const run = activeRuns[index]!, annotation = liveAnnotation(location, run.target, run.runToken);
         if (annotation) {
           const previous = { draft: { ...annotation.draft },
-            writtenBasePrompt: '', writtenNlPrompt: undefined as string | undefined, writtenCharacters: [] as PromptDraft['characters'],
+            writtenBasePrompt: '', writtenNlPrompt: undefined as string | undefined, writtenSceneNegative: undefined as string | undefined,
+            writtenCharacters: [] as PromptDraft['characters'],
             semanticUnits: annotation.anchor.semanticUnits, semanticDismissedQuote: annotation.anchor.semanticDismissedQuote,
             writtenUnits: undefined as SentenceAnnotation['anchor']['semanticUnits'] };
           applyPrompt(annotation, items[index]!);
           previous.writtenBasePrompt = annotation.draft.basePrompt;
           previous.writtenNlPrompt = annotation.draft.nlPrompt;
+          previous.writtenSceneNegative = annotation.draft.sceneNegative;
           previous.writtenCharacters = annotation.draft.characters;
           if (items[index]!.semanticUnits?.length) previous.writtenUnits = annotation.anchor.semanticUnits;
           snapshots.set(annotation.id, { ...previous, writtenShot: annotation.draft.shot });
@@ -530,6 +536,10 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
           if (annotation.draft.nlPrompt === previous.writtenNlPrompt) {
             if (previous.draft.nlPrompt === undefined) delete annotation.draft.nlPrompt;
             else annotation.draft.nlPrompt = previous.draft.nlPrompt;
+          }
+          if (annotation.draft.sceneNegative === previous.writtenSceneNegative) {
+            if (previous.draft.sceneNegative === undefined) delete annotation.draft.sceneNegative;
+            else annotation.draft.sceneNegative = previous.draft.sceneNegative;
           }
           if (annotation.draft.characters === previous.writtenCharacters) annotation.draft.characters = previous.draft.characters;
           if (previous.writtenShot && annotation.draft.shot === previous.writtenShot) annotation.draft.shot = previous.draft.shot;
@@ -915,13 +925,17 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     }
     const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters, { ledgerState });
     if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
+      const { subjects } = draft.shot;
       for (const slot of draft.characters) slot.cardId = findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.cardId;
-      prompt.charCaptions = draft.shot.subjects.map(subject => {
+      for (const subject of subjects) {
         subject.characterId = findCharacter(cards, subject.name, subject.characterId)?.id ?? subject.characterId;
-        const slot = draft.characters.find(item => item.slotId === subject.slotId)
-          ?? draft.characters.find(item => subject.characterId && item.cardId === subject.characterId)
-          ?? draft.characters.find(item => item.name === subject.name && !(item.cardId && subject.characterId))
-          ?? { name: subject.name, cardId: subject.characterId };
+      }
+      const slotsBySubject = new Map<ShotSubjectLayout, DraftCharacterSlot>();
+      matchSubjects(draft.characters, subjects).forEach((subject, i) => {
+        if (subject) slotsBySubject.set(subject, draft.characters[i]!);
+      });
+      prompt.charCaptions = subjects.map(subject => {
+        const slot = slotsBySubject.get(subject) ?? { name: subject.name, cardId: subject.characterId };
         subject.characterId = slot.cardId ?? subject.characterId;
         return { positive: expandCharacterSlot(slot, cards, profile.promptMode, ledgerState), negative: slot.negative ?? '' };
       });
@@ -1044,7 +1058,7 @@ function applyDraftPatch(draft: PromptDraft, changes: Partial<PromptDraft>) {
   if (changes.shot?.references.some(ref => !isServerImagePath(ref.path))) throw new Error('参考图必须使用酒馆服务端图片路径');
   const before = { ...draft };
   Object.assign(draft, changes);
-  for (const key of ['negativeOverride', 'stylePresetId', 'nlPrompt', 'customWidth', 'customHeight', 'shot'] as const) {
+  for (const key of ['negativeOverride', 'sceneNegative', 'stylePresetId', 'nlPrompt', 'customWidth', 'customHeight', 'shot'] as const) {
     if (Object.hasOwn(changes, key) && changes[key] === undefined) delete draft[key];
   }
   return () => {

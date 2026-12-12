@@ -2,19 +2,134 @@ import { createDefaultTextCleaningConfig } from './textCleaner';
 import type { ImageConnection, InkframeSettings, LlmConnection, LlmPromptPreset, ModelProfile, StylePreset } from './types';
 import { NAI_V5_HEAVY_UC } from './promptAssemble';
 
-const contextTemplate = '阅读本楼正文与有限前文；只为选定原句生成画面。角色使用 @角色名 引用，动态变化放入 dynamicOverride；不要复述静态外貌。同次输出顺带拆解原句的加权 semanticUnits（含同义 aliases 与否定 negated），供本地语义锚定使用。';
+const sharedCoreVisualRules = [
+  '# 四级分级判定（每图独立判定，禁止自我审查或委婉缩水）',
+  '- Q1 有裸体？（内衣/泳装不算裸体）｜Q2 有性器官露出？（乳头/乳晕/阴部/阴茎/肛门；乳沟/臀缝不算）｜Q3 有性行为？（性交/口交/手淫/插入/爱抚生殖器；亲吻/拥抱不算）',
+  '- **General（全年龄常规穿衣）**：`sfw, rating:general`｜Scene UC 底线：`nsfw, nude, naked, nipples, pussy, penis, topless, bottomless`。',
+  '- **Sensitive（泳装/内衣/浴巾/露背/高开叉/轻擦边，不露点）**：`sfw, rating:sensitive`｜Scene UC 底线：`nsfw, nude, naked, nipples, pussy, penis, explicit`（严禁写 `exposed, undressed`，防误伤清凉穿搭）。',
+  '- **Questionable / R（半裸或有物理遮挡的裸体、强暗示，无露点无性行为）**：`nsfw, rating:questionable`，用直白短句写清遮挡物与被遮部位｜Scene UC 底线：`nipples, pussy, penis, vagina, anus, genitals, uncensored, explicit, penetration`。',
+  '- **Explicit / X（明确露点或有性行为）**：`nsfw, uncensored, rating:explicit`，器官、裸露、体位、插入与体液必须使用标准直白标签写齐（如 `sex, vaginal, penetration, penis, pussy, ass, dress lift, bottomless, completely nude, aroused, cum` 等），禁止用含糊短语弱化｜Scene UC 底线：`censored, mosaic, bar censor, blur censor`（仅在全员全裸或支持角色级负面词时排除 `clothes, dressed, underwear, bra, panties`，半脱/穿衣性爱不排）。',
+  '',
+  '# 自然语言 4 条硬标准（标签为主，短句补足力学与空间关系）',
+  '1. 只写镜头拍得到的物理事实（部位、方向、接触点、层次遮挡、物体位置、光线落点）；严禁写原因（`because`）、目的（`in order to`）、心理活动或时间先后（`after/before`）。',
+  '2. 一句只说 1 件事，用句号 `.` 切开，严禁 `while / as / which / so that` 长从句套娃。',
+  '3. 零空洞水词（严禁 `She is a girl who is wearing...` / `seemingly` / `as if`），每个词都必须对应画面上的实体、材质、位置或光影。',
+  '4. 多人主串严禁 `she / her / him` 模糊混指，统一用发色或显眼服饰点名（如 `the black-haired girl`）。',
+  '',
+  '# 构图、多人互动、防崩与连续性铁律',
+  '- 优先级：先画对（核心主体、动作、关系）→ 再画稳（跨图状态与道具连贯）→ 后画美（生理与环境微细节）；不得猜测像素宽高。',
+  '- 构图与焦点解耦：景别与机位同维度单选不打架（严禁叠写 `wide shot, full body`）；常规中近景与多人互动禁滥用 `scenery`（防强行拉远缩脸）；局部焦点（`ass focus / thigh focus / foot focus`）不等于无头断肢，仅在分级达 Sensitive+ 或原文明确聚焦局部且确需裁切时才用 `head out of frame`。多人同框优先采用剧情角色视角（`over shoulder shot`、`pov`、贴身同高俯仰），单人自然挂靠物理支点，主动轮换高低斜角。',
+  '- 多人防镜像与视线锁定：同框 ≥2 人时，`basePrompt` 严禁写 `from behind / looking back` 等全局朝向词，各角色分别写错开的朝向与前后纵深；每名露脸角色仅写 1 个明确视线目标（禁空泛 `looking ahead`）；双人贴近/对话严格二选一（`mutual#eye contact` 对视 或 共同目标，禁一人看对方一人看镜头）；先转头再给眼神。',
+  '- 物理占手与受力对齐：同框 ≥2 人每人最多 1 个核心手部主动作（单手禁兼两职），空手正面写 `empty hand`（严禁写 `not holding...` 防反向召唤）；双人复杂接触由主串定站位与唯一接触点，主动方写发力部位与方向、被动方同步写受力配合姿态。',
+  '- 服装 4 项硬锚点与状态延续：每件服装必带颜色（纯透明豁免），锁死袖长、下装形态与长度、开合状态、主色材质；衣物掀开/褪下/半脱/真空/湿透/破损用标准词明确表达（`dress lift, bottomless, no panties, partially undressed, wet clothes, torn clothes`）；状态继承≠省略文本，凡有动态变化必须在 `dynamicOverride` 完整写出当前保留衣物，禁写 `same outfit`；持续持物写 `still holding...`，腾手交代道具去向。',
+  '- 外貌防崩与污染词避坑：不写空泛美词（`cute face, gentle eyes`），用眼型（`tsurime/tareme/jitome`）与脸型眉型区分；健康小麦色降权 `0.5::light tan::`（防画成黑皮）；严禁污染发色词（`snow white`→`milky/pearl white`、`sky blue`→`celeste blue`、`lamp black`→`jet black`、`coffee brown`→`cocoa brown`、`tan hair`→`beige/camel`、`baby blue`→`light blue`、`mouse grey`→`ash grey`、`burnt sienna`→`raw sienna`）；严禁词尾裸数字；闭眼删瞳色与视线，吃东西禁多余嘴词；按景别与朝向裁剪画外不可见词，移除互斥冲突词（`bra↔topless`、`pantyhose↔barefoot`、`standing sex↔lying` 等）。',
+].join('\n');
+
+const naiUcDivisionRule = [
+  '# 负面补充分工（NAI 支持 Scene UC + Char UC，不复述画风通用画质负面词）',
+  '- 条目 `negative`（Scene UC）：只写全场成立的分级底线与全局场景排除项（如 `monitor`）；不把仅针对单个角色的排除项塞进全局。',
+  '- 各角色 `characters[].negative`（Char UC）：① 画外裁切部位（半身/牛仔镜头排 `feet, shoes, boots`，近景排 `lower body, feet, shoes, boots`）；② 非看镜头角色槽必加 `looking at viewer`，非正面加 `facing viewer`；③ 同框多角色用 `1.3::...::` 互斥对方核心发色、发型、发饰与 1~2 个显眼标志服饰（严禁互斥双方共有服饰）；④ 纯非人怪物槽排 `1.5::human, girl, boy, human face::`。',
+].join('\n');
+
+const globalOnlyUcRule = [
+  '# 负面补充分工（当前后端仅下发全局负面词，不复述画风通用画质负面词）',
+  '- 仅在条目 `negative` 填写对全场所有主体与背景都成立的分级底线和全局排除项；不要填写 `characters[].negative`（该字段不会被当前后端发送）。',
+  '- 若画面中同时存在穿衣与裸露角色，切勿把 `clothes, dressed` 写入全局 `negative` 以免误伤。',
+].join('\n');
+
+const contextTemplate = [
+  '阅读本楼正文与有限前文，只为选定原句生成画面；严格继承「当前已确立视觉状态」中的未变事实，状态变化（汗水、红晕、衣物移位、裸露、体液残留、湿衣、持物等）不得自动复原。',
+  '角色槽规则：',
+  '- 名录内角色使用 `@角色名` 引用，绝不复述其静态外貌；在 `dynamicOverride` 中完整写清本次着装、暴露状态、表情与动作（非空会完全替换默认动态，切勿省略当前保留衣物）。',
+  '- 画面中实际出场并参与互动、但不在名录中的角色（如男主、配角、POV 肢体或重点互动客体）同样必须单独建槽（如 `@路易` 或 `@faceless male`），把性别/视觉年龄/体貌、着装与动作直接写入 `dynamicOverride`；禁止因对方不在名录而把双人互动缩成单人槽。',
+  '同次输出顺带拆解原句的加权 `semanticUnits`（含同义 `aliases` 与否定 `negated`），供本地语义锚定使用。',
+].join('\n');
+
 export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
-  { id: 'nai-columns', name: 'NAI V4.5/V5 分栏预设', builtin: true, targetHint: 'nai', systemRules: '为 NovelAI V4.5/V5 编写英文 Danbooru 标签。basePrompt 只写公共场景、构图与光线。每个角色单独放入 characters，使用 characterRef 引用名录角色；dynamicOverride 写本次服装、表情和动作，非空时会完全替换默认动态。不得猜测画幅。V4.5 最多 6 个角色，V5 最多 22 个角色。', extraRules: '', contextTemplate },
-  { id: 'anima-hybrid', name: 'ComfyUI Anima 混合预设', builtin: true, targetHint: 'anima', systemRules: '为 Anima 生成英文标签 basePrompt 与补充镜头关系的英文自然语言 nlPrompt。角色放入 characters，使用 characterRef；dynamicOverride 描述本次动态并完全替换默认动态。不要重复静态外貌，不得猜测画幅。', extraRules: '', contextTemplate },
-  { id: 'moss-natural', name: 'ComfyUI Moss 自然语言预设', builtin: true, targetHint: 'moss', systemRules: '为 Moss 编写清晰连贯的英文自然语言 basePrompt，描述场景、动作、构图与光线。使用角色名录引用，动态变化写入 dynamicOverride，并完全替换默认动态。不要重复静态外貌，不得猜测画幅。', extraRules: '', contextTemplate },
-  { id: 'openai-natural', name: 'OpenAI 自然语言预设', builtin: true, targetHint: 'openai', systemRules: '编写清晰连贯的英文自然语言 basePrompt，描述场景、动作、构图与光线。使用角色名录引用，动态变化写入 dynamicOverride，不重复静态外貌，不得猜测画幅。', extraRules: '', contextTemplate },
+  {
+    id: 'nai-columns', name: 'NAI V5 Full 分栏预设', builtin: true, targetHint: 'nai',
+    note: '适配 nai-diffusion-5-full：标签＋分层自然语言构图、四级 rating、多角色交互与完整 UC 分工',
+    systemRules: [
+      '为 NovelAI Diffusion V5 Full 编写「Danbooru 标签 × 精确英文自然语言」混合提示词（单格插画）。',
+      '- 固定词序（越靠前权重越高）：',
+      '  - `basePrompt`：分级前缀与 `rating:` → 人数标签 → 载体/核心道具与单选景别机位 → 场所环境、主光源方向与景深 → 句号 `.` 断开后用 1~2 句英文短句写清分层/空间站位与核心交互（复杂场景按需写 `Foreground:` / `Middle ground:` / `Background:`，缺层省略）→ 如需画内文字/气泡，在最末尾换行写 `Text: 台词`。',
+      '  - 各 `characters[].dynamicOverride`：当前可见服装与全部标志装饰 → 独立朝向、姿态与配对 `#` 互动 → 具体嘴部表情与单一明确视线 → 句号 `.` 断开后用 1~2 句英文短句写清精准动作、双边受力对齐与身体支点。',
+      '- V5 预算与特性：上限约 1471 tokens，常规保持精炼，复杂多人按需展开；可按需加 `high complexity` / `depthness`；不重复堆叠画质词或编造画师名（画风预设负责质量与画风）。',
+      '- 多角色互动：`source#action` / `target#action` / `mutual#action` 仅限高频标准短词且严格配对（严禁自造长短语塞进 `#`）。',
+      '- 权重克制：优先靠词序与准确词，仅对核心易丢要素用 `1.1::...::` ~ `1.5::...::` 纠偏（极少用 1.6~2.0，严禁超高权重），弱化次要背景用 `0.5::...::` ~ `0.8::...::`。',
+      '- 最多 22 个角色；专注单格构图，严禁混入 `2koma / 4koma` 多格分镜。',
+    ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + naiUcDivisionRule,
+    extraRules: '', contextTemplate,
+  },
+  {
+    id: 'nai-v45-columns', name: 'NAI V4.5 Full 分栏预设', builtin: true, targetHint: 'nai',
+    note: '适配 nai-diffusion-4-5-full：标签主导＋简短英文关系、512 token 精炼预算与四级 rating/UC 规范',
+    systemRules: [
+      '为 NovelAI Diffusion V4.5 Full 编写英文 Danbooru 标签主导、简短英文自然语言补充的提示词。',
+      '- 分工与 512 token 预算：`basePrompt` 写分级前缀与 `rating:`、人数、整体关系、背景、单选景别机位与光影；每个出场主体单独放入 `characters` 承载私有特征、可见着装、动作、表情与单一视线。`basePrompt` 与全部 `characters` 合计保持在约 512 T5 tokens 内，单人可详写，多人优先保身份、核心互动、关键着装与空间关系并压缩背景装饰；不重复堆叠画质词或编造画师名。',
+      '- 标签主导＋短句补足：身份、着装、体位、景别、机位优先用标准 Danbooru 标签，仅在标签拼不出的力学/空间关系处补 1~2 句简短英文。',
+      '- 多角色互动：`basePrompt` 声明整体人数与关系；各 `characters` 用高频标准短词 `source#action` / `target#action` / `mutual#action` 严格配对标明施受方，并分写手部动作与双边受力对齐。',
+      '- 权重克制：仅对易丢核心词用 `1.1::...::` ~ `1.5::...::` 纠偏，次要元素用 `0.5::...::` ~ `0.8::...::`。',
+      '- 仅支持英文文字渲染；如需文字，在 `basePrompt` 含 `text, english text` 并在最末尾换行用 `Text: ...`（≤118 字符）。',
+      '- 最多 6 个角色。',
+    ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + naiUcDivisionRule,
+    extraRules: '', contextTemplate,
+  },
+  {
+    id: 'nai-v5-manga', name: 'NAI V5 原生多格漫画预设', builtin: true, targetHint: 'nai',
+    note: '适配 nai-diffusion-5-full：单页 3~4 格多格分镜、同角色跨格分槽、180° 轴线与气泡对齐',
+    systemRules: [
+      '为 NovelAI Diffusion V5 Full 编写「原生多格漫画页（Manga Page）」纯英文提示词（仅气泡台词 `Text:` 可用中文）。',
+      '- 仅用于 NAI V5 Full（最多 22 槽，预算 ≤1471 tokens）；`basePrompt` 必须声明页级去重人数（禁写 `solo`）、`manga, manga page, comic, border, irregular panels`、阅读顺序与清晰英文层级布局句（如 `The page is a manga page with narrow gutter, divided into three panels: two panels side by side across the top row, and one wide panel across the bottom.`），以及 15~25 词全局舞台光影句。',
+      '- 格面积 × 景别像素红线（主力 3~4 格，单页单核 + 唯一通栏大格 Payoff）：极小格仅限 `extreme close-up / tight close-up / chibi`；中格限 `close-up / upper body` 配 `blurry background` 或纯色/速度线底突出大脸；仅通栏大格画全身、双人交互或巨型主体；常规小格严禁写 `scenery`。',
+      '- 跨格分槽语法（支持同一角色在不同画格重复建槽）：每个画格中的主体单独占一个 `characters` 槽，其 `dynamicOverride` 必须以 `In the <画格方位与大小> panel, <景别>:` 开头，单槽精炼控制在 50~85 英文词并按本格景别裁剪画外项；纯物件/怪物空镜格建独立槽写 `no humans` 并在 Char UC 排 `1girl, 1boy, person, face, hands`。',
+      '- 180° 轴线与邻格视线：左格角色朝右、右格角色朝左；单人邻格对话写 `looking off-frame to the right/left`（禁写 `looking at another`），且非看镜头槽 Char UC 必排 `looking at viewer`。',
+      '- 气泡与文字（按需）：如需画内对白，在对应说话槽末尾补 `. There\'s a round speech bubble with black text next to the character\'s head.` 并换行 `Text: 简短台词`（单句 ≤12 字、全页 ≤35 字）；同时在 `basePrompt` 最末尾按从左到右、从上到下顺序汇总 `Text:` 块；无台词槽在 Char UC 排 `speech bubble, text`；全页无字时全员排 `speech bubble, text`。',
+    ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + naiUcDivisionRule,
+    extraRules: '', contextTemplate,
+  },
+  {
+    id: 'anima-hybrid', name: 'ComfyUI Anima 混合预设', builtin: true, targetHint: 'anima',
+    note: '适配 Anima：Danbooru 标签 basePrompt + 镜头事实英文自然语言 nlPrompt（全局负向）',
+    systemRules: [
+      '为 ComfyUI Anima 生成英文标签 `basePrompt`、角色槽 `characters` 与英文自然语言 `nlPrompt`（Description）。',
+      '- 标签规则（`basePrompt` 与 `characters`）：关联度高的标签跨分类相邻排列；保留 Danbooru 复合标签；将中文意象转译为明确视觉标签；禁止质量词（`masterpiece` 等）与画师名。',
+      '- `basePrompt` 写分级前缀与 `rating:`、情境、计数、关系、场景背景（现实地点≥2 个环境细节，特写可虚化）、单选景别机位与光影。',
+      '- `characters` 为每个出场互动主体单独写外观（名录角色不复述静态外貌）、可见着装、拆解后的肢体动作、表情与单一视线；不要填写 `characters[].negative`。',
+      '- `nlPrompt`（Description）：用 6~12 句（按复杂度增减）符合自然语言 4 条硬标准的英文客观描述镜头直接拍到的画面事实（谁在画面里、彼此正在做什么、衣物层次与空间关系）；以具体对象为主语，只写画面可见之物，可含层级关系（`layered over...`）。',
+    ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + globalOnlyUcRule,
+    extraRules: '', contextTemplate,
+  },
+  {
+    id: 'moss-natural', name: 'ComfyUI Moss 自然语言预设', builtin: true, targetHint: 'moss',
+    note: '适配 Moss：连贯英文自然语言描述、四级直白表达与全局负向规范',
+    systemRules: [
+      '为 ComfyUI Moss 编写清晰、具体、连贯的英文自然语言 `basePrompt`，直接描述镜头可见的场景、人物空间关系、动作、构图、光线与氛围。',
+      '- 每个出场互动主体放入 `characters`（名录角色只引用 `@角色名` 不复述静态外貌，未入名录的同框角色也需建槽并在 `dynamicOverride` 中用英文自然语言描述外貌、着装与动作）；不要填写 `characters[].negative`。',
+      '- 明确分级与视觉直白度：严禁对正文中的裸露、着装滑落或亲密互动做委婉删改，用准确客观的英文画面描写呈现姿态、暴露状态与表情细节；全局排除项统一写入条目 `negative`。',
+      '- 严格遵循自然语言 4 条硬标准与可见性清理，不写被裁切或遮挡的不可见部位，不堆砌无关画质词。',
+    ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + globalOnlyUcRule,
+    extraRules: '', contextTemplate,
+  },
+  {
+    id: 'openai-natural', name: 'OpenAI 自然语言预设', builtin: true, targetHint: 'openai',
+    note: '适配 OpenAI 兼容生图：清晰英文自然语言镜头描述与多角色空间关系',
+    systemRules: [
+      '为 OpenAI 兼容生图模型编写清晰、连贯的英文自然语言 `basePrompt`，聚焦镜头中真实可见的主体、空间布局、动作交互、构图景别、光线与环境细节。',
+      '- 自然语言 4 条硬标准：① 只写镜头拍得到的物理事实（禁因果/目的/心理活动/时间先后）；② 一句一事实、句号 `.` 切开（禁长从句套娃）；③ 零空洞水词；④ 多人主串用发色或显眼服饰点名，禁模糊代词混指。',
+      '- 每个出场互动主体放入 `characters`（名录角色使用 `@角色名` 引用且不复述静态外貌；未入名录的同框互动角色同样建槽并在 `dynamicOverride` 描述本次外观、服装与动作）。',
+      '- 严格按景别、朝向与遮挡控制可见内容，不描述镜头外或被遮挡的细节；每件服装写清颜色、款式、长度与状态；不得猜测具体像素宽高。',
+      '- OpenAI 兼容接口不使用负面提示词字段：不要填写条目 `negative` 或 `characters[].negative`，需要避免的干扰元素请直接用正面视觉描述约束（如简洁背景、明确视线与空手状态）。',
+    ].join('\n'),
+    extraRules: '', contextTemplate,
+  },
 ];
 
 export const DEFAULT_STYLE_PRESETS: StylePreset[] = [
   { id: 'default-style', name: '默认画风', builtin: true, positivePrefix: 'very aesthetic, masterpiece', positiveSuffix: 'no text', negativePrompt: NAI_V5_HEAVY_UC },
 ];
 export const DEFAULT_LLM_CONNECTIONS: LlmConnection[] = [
-  { id: 'llm-default', name: '独立提示词 API', mode: 'custom', baseUrl: '', model: '', stream: true, temperature: 0.7, maxTokens: 2048, timeoutMs: 120_000 },
+  { id: 'llm-default', name: '独立提示词 API', mode: 'custom', baseUrl: '', model: '', stream: true, temperature: 0.7, maxTokens: 4096, timeoutMs: 120_000 },
 ];
 export const DEFAULT_IMAGE_CONNECTIONS: ImageConnection[] = [
   { id: 'nai-official', type: 'nai', name: 'NovelAI 官方', endpoint: 'https://image.novelai.net', autoAppendPath: true, timeoutMs: 120_000 },

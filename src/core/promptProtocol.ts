@@ -16,6 +16,7 @@ export interface PromptProtocolItem {
   quote?: string;
   basePrompt: string;
   nlPrompt?: string;
+  negative?: string;
   characters: DraftCharacterSlot[];
   semanticUnits?: SemanticUnit[];
   continuityEvents?: ContinuityProtocolEvent[];
@@ -47,11 +48,16 @@ export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual', opt
   const properties = {
     ...(mode === 'manual' ? { index: { type: 'integer', minimum: 1, description: '对应 [1]..[N]，每个编号恰好一次' } } : { quote: { type: 'string', minLength: 1, description: '必须逐字摘录本楼正文原句，不得改写' } }),
     basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
+    negative: { type: 'string', description: '本图场景级通用负面补充（Scene UC），如分级底线与全局场景排除项；不复述画风通用画质负面词' },
     semanticUnits: { type: 'array', description: '顺带拆解原句中 2~6 个影响插画的核心视觉语义单元，用原句语言表达；aliases 预展开等价同义、近义表达及指代以容忍改写润色，negated 表示原命题是否否定。', items: { type: 'object', additionalProperties: false, required: ['role', 'text', 'weight'], properties: {
       role: { enum: ['subject', 'action', 'object', 'state', 'setting'] }, text: { type: 'string', minLength: 1 },
       weight: { type: 'number', minimum: 0.1, maximum: 1 }, aliases: { type: 'array', items: { type: 'string' } }, negated: { type: 'boolean' },
     } } },
-    characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: { characterRef: { type: 'string', description: '@角色名；不复述静态外貌' }, dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须包含所有本次需要保留的服装和动作' }, negative: { type: 'string' } } } },
+    characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: {
+      characterRef: { type: 'string', description: '@角色名；名录角色只引用不复述静态外貌，未入名录的同框互动角色也必须建槽并在 dynamicOverride 写清外观、着装与动作' },
+      dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须完整写清本次保留服装、暴露状态、表情与动作' },
+      negative: { type: 'string', description: '单角色负面补充（Char UC）：因景别/背对/遮挡不可见的部位、互斥词、防串色排除其他角色标志特征、防默认视线与构图漂移' },
+    } } },
     ...(options?.continuityEnabled ? { continuityEvents: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['operation', 'entity', 'category', 'field'], properties: eventProperties,
     } } } : {}),
@@ -135,7 +141,7 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
   const quotes = new Set<string>();
   const items: PromptProtocolItem[] = parsed.map((value: unknown) => {
     if (!isRecord(value)) throw new Error('提示词条目必须为对象');
-    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'characters', 'semanticUnits', 'continuityEvents']);
+    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'negative', 'characters', 'semanticUnits', 'continuityEvents']);
     if (typeof value.basePrompt !== 'string' || !value.basePrompt.trim()) throw new Error('basePrompt 不能为空');
     if (!Array.isArray(value.characters)) throw new Error('characters 必须为数组');
     const item: PromptProtocolItem = { basePrompt: value.basePrompt.trim(), nlPrompt: optionalString(value.nlPrompt, 'nlPrompt'), characters: value.characters.map((slot: unknown) => {
@@ -144,6 +150,7 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
       if (typeof slot.characterRef !== 'string' || !/^@\S/.test(slot.characterRef.trim())) throw new Error('角色必须使用 @角色名 引用');
       return { name: slot.characterRef.trim().slice(1), dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
     }) };
+    if (value.negative !== undefined) item.negative = optionalString(value.negative, 'negative');
     if (value.semanticUnits !== undefined) item.semanticUnits = parseSemanticUnits(value.semanticUnits);
     if (value.continuityEvents !== undefined) item.continuityEvents = parseContinuityEvents(value.continuityEvents);
     if (config.mode === 'manual') {

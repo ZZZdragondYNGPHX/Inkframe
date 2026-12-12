@@ -5,6 +5,17 @@ export function joinPromptParts(...parts: Array<string | undefined>): string {
   return parts.map(part => part?.trim().replace(/^[,，\s]+|[,，\s]+$/g, '').replace(/(?:[,，]\s*){2,}/g, ', ') ?? '').filter(Boolean).join(', ');
 }
 
+export function splitTrailingTextBlock(text: string): { body: string; textBlock: string } {
+  const index = text.search(/(?:^|\r?\n)\s*Text:/i);
+  return index < 0 ? { body: text, textBlock: '' } : { body: text.slice(0, index), textBlock: text.slice(index).trim() };
+}
+
+export function appendBeforeTrailingText(base: string, ...extras: Array<string | undefined>): string {
+  const { body, textBlock } = splitTrailingTextBlock(base);
+  const head = joinPromptParts(body, ...extras);
+  return textBlock ? [head, textBlock].filter(Boolean).join('\n') : head;
+}
+
 export function mergeCharacterCards(global: CharacterCard[], chat: CharacterCard[] = []): CharacterCard[] {
   const result = [...global];
   for (const card of chat) {
@@ -29,7 +40,10 @@ export function expandCharacter(card: CharacterCard, dynamicOverride?: string, m
   dynamicMode?: DynamicResolutionMode): string {
   const traits = traitValue(card.staticTraits, mode);
   if (dynamicMode === 'empty') return traits;
-  return joinPromptParts(traits, dynamicOverride?.trim() || traitValue(card.defaultDynamic, mode));
+  const dynamic = dynamicOverride?.trim() || traitValue(card.defaultDynamic, mode);
+  const { body, textBlock } = splitTrailingTextBlock(dynamic);
+  const head = joinPromptParts(traits, body);
+  return textBlock ? [head, textBlock].filter(Boolean).join('\n') : head;
 }
 
 export function expandCharacterSlot(slot: DraftCharacterSlot, cards: CharacterCard[], mode: PromptMode, ledgerState?: VisualState): string {
@@ -44,7 +58,7 @@ export function expandCharacterSlot(slot: DraftCharacterSlot, cards: CharacterCa
 
 export function expandInlineCharacters(text: string, cards: CharacterCard[], mode: PromptMode,
   slots: DraftCharacterSlot[] = [], expanded = new Set<string>(), ledgerState?: VisualState,
-  subjectDirectives?: ReadonlyMap<DraftCharacterSlot, string>): string {
+  subjectDirectives?: ReadonlyMap<DraftCharacterSlot, string>, collectedTextBlocks?: string[]): string {
   const names = cards.flatMap(card => [card.name, ...card.aliases]).filter(Boolean).sort((a, b) => b.length - a.length);
   if (!names.length) return text;
   const pattern = new RegExp('@(' + names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (/[A-Za-z0-9_]$/.test(name) ? '(?![A-Za-z0-9_])' : '')).join('|') + ')', 'gi');
@@ -55,6 +69,9 @@ export function expandInlineCharacters(text: string, cards: CharacterCard[], mod
     const slot = slots.find(item => findCharacter(cards, item.name, item.cardId)?.id === card.id);
     const traits = expandCharacterSlot(slot ?? { name, cardId: card.id }, cards, mode, ledgerState);
     const directive = slot && subjectDirectives?.get(slot);
-    return directive ? joinPromptParts(traits, directive) : traits;
+    if (!collectedTextBlocks) return appendBeforeTrailingText(traits, directive);
+    const { body, textBlock } = splitTrailingTextBlock(traits);
+    if (textBlock) collectedTextBlocks.push(textBlock);
+    return joinPromptParts(body, directive);
   });
 }

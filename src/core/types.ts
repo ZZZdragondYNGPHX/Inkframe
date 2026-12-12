@@ -328,6 +328,8 @@ export interface PromptDraft {
   customHeight?: number;
   basePrompt: string;
   nlPrompt?: string;
+  /** Scene UC supplements the style unless negativeOverride replaces both. */
+  sceneNegative?: string;
   negativeOverride?: string;
   characters: DraftCharacterSlot[];
   /** V2: Optional structured director framing, blocking coordinates & visual references. */

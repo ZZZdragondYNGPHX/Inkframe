@@ -767,6 +767,9 @@ onBeforeUnmount(() => {
       <!-- Static Traits -->
       <div class="ink-editor-subblock">
         <h5 class="ink-editor-subtitle">固定外貌</h5>
+        <span class="ink-field-hint">
+          仅写发色、瞳色、体型等固定特征；勿写 solo、服装或固定表情（多人场景会冲突）
+        </span>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkTextarea
             v-model="charDraft.staticTags"

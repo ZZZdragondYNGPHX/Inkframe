@@ -164,7 +164,12 @@ export function createDefaultShotSpec(characters: readonly DraftCharacterSlot[],
 export function compileDirectorDirectives(shot: ShotSpec | undefined, promptMode: PromptMode, backendType: BackendType,
   options?: { usesNativeCoords?: boolean }) {
   const subjectDirectives: Record<string, string> = Object.create(null);
-  if (!shot) return { sceneDirectives: '', subjectDirectives };
+  const subjectNegativeDirectives: Record<string, string> = Object.create(null);
+  if (!shot) {
+    // Keep the serialized empty-shot result unchanged.
+    return Object.defineProperty({ sceneDirectives: '', subjectDirectives, subjectNegativeDirectives },
+      'subjectNegativeDirectives', { enumerable: false });
+  }
   const usesNativeCoords = options?.usesNativeCoords ?? (backendType === 'nai' && Boolean(shot.useCoords));
   const tags = promptMode === 'tags';
   const framing = { auto: '', close: 'close-up', medium: tags ? 'upper body' : 'medium shot', wide: 'wide shot' }[shot.framing];
@@ -182,6 +187,7 @@ export function compileDirectorDirectives(shot: ShotSpec | undefined, promptMode
     const side = subject.x < 0.4 ? 'on the left' : subject.x > 0.6 ? 'on the right' : 'in the center';
     const depth = { front: 'in the foreground', middle: 'in the middle distance', back: 'in the background' }[subject.depth];
     const target = subject.gazeTarget;
+    subjectNegativeDirectives[subject.slotId] = target && target !== 'viewer' ? 'looking at viewer' : '';
     const other = shot.subjects.find(item => item.slotId === target);
     const gaze = target === 'viewer' ? (tags ? 'looking at viewer' : 'looking at the viewer')
       : target === 'left' || target === 'right' ? `looking ${target}`
@@ -190,7 +196,7 @@ export function compileDirectorDirectives(shot: ShotSpec | undefined, promptMode
     const fragments = [position, tags && subject.depth === 'middle' ? '' : depth, gaze].filter(Boolean);
     subjectDirectives[subject.slotId] = tags ? fragments.join(', ') : `${subject.name} is ${fragments.join(', ')}.`;
   }
-  return { sceneDirectives, subjectDirectives };
+  return { sceneDirectives, subjectDirectives, subjectNegativeDirectives };
 }
 
 export function resolveShotCharCenters(uniqueSlots: readonly DraftCharacterSlot[], shot: ShotSpec | undefined, profile: ModelProfile) {
