@@ -649,6 +649,7 @@
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  touch-action: manipulation;
 }
 
 /* Subtle top hairline quote overlay */

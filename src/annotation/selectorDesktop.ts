@@ -107,7 +107,7 @@ export function attachDesktopSelector(context: AnnotationSelectorContext): () =>
   context.root.addEventListener('mousedown', down);
   context.root.addEventListener('click', click);
   doc.addEventListener('mousemove', move);
-  doc.addEventListener('mouseup', up);
+  doc.addEventListener('mouseup', up, true);
 
   return () => {
     anchorOffset = currentOffset = null;
@@ -115,6 +115,6 @@ export function attachDesktopSelector(context: AnnotationSelectorContext): () =>
     context.root.removeEventListener('mousedown', down);
     context.root.removeEventListener('click', click);
     doc.removeEventListener('mousemove', move);
-    doc.removeEventListener('mouseup', up);
+    doc.removeEventListener('mouseup', up, true);
   };
 }

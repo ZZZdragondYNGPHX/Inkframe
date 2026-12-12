@@ -430,9 +430,9 @@ function releasePointerCaptureSafely(pointerId?: number): void {
 
 function detachDragListeners(): void {
   if (typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', handleWindowPointerMove);
-  window.removeEventListener('pointerup', handleWindowPointerUp);
-  window.removeEventListener('pointercancel', handleWindowPointerCancel);
+  window.removeEventListener('pointermove', handleWindowPointerMove, true);
+  window.removeEventListener('pointerup', handleWindowPointerUp, true);
+  window.removeEventListener('pointercancel', handleWindowPointerCancel, true);
 }
 
 function handleWindowPointerMove(event: PointerEvent): void {
@@ -531,9 +531,9 @@ function handleTokenPointerDown(subject: ShotSubjectLayout, event: PointerEvent)
   }
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('pointermove', handleWindowPointerMove);
-    window.addEventListener('pointerup', handleWindowPointerUp);
-    window.addEventListener('pointercancel', handleWindowPointerCancel);
+    window.addEventListener('pointermove', handleWindowPointerMove, true);
+    window.addEventListener('pointerup', handleWindowPointerUp, true);
+    window.addEventListener('pointercancel', handleWindowPointerCancel, true);
   }
 }
 

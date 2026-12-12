@@ -446,6 +446,51 @@ export function attachShadowInputGuard(root: ShadowRoot | HTMLElement): () => vo
   };
 }
 
+const SHADOW_INTERACTION_BUBBLE_EVENTS = [
+  'click',
+  'dblclick',
+  'mousedown',
+  'mouseup',
+  'pointerdown',
+  'pointerup',
+  'contextmenu',
+] as const;
+
+const SHADOW_INTERACTION_PASSIVE_EVENTS = [
+  'touchstart',
+  'touchmove',
+  'touchend',
+  'touchcancel',
+] as const;
+
+/**
+ * Attaches a boundary interaction guard on a ShadowRoot (or container element)
+ * that stops pointer/mouse/touch/click events from bubbling out to SillyTavern's
+ * host DOM (e.g., `.mes_text` / `.mes` / `#chat` swipe/branch handlers) without
+ * calling `preventDefault()`, keeping native vertical/horizontal scrolling intact.
+ */
+export function attachShadowInteractionGuard(root: ShadowRoot | HTMLElement): () => void {
+  const stopPropagation = (event: Event) => {
+    event.stopPropagation();
+  };
+
+  for (const type of SHADOW_INTERACTION_BUBBLE_EVENTS) {
+    root.addEventListener(type, stopPropagation);
+  }
+  for (const type of SHADOW_INTERACTION_PASSIVE_EVENTS) {
+    root.addEventListener(type, stopPropagation, { passive: true });
+  }
+
+  return () => {
+    for (const type of SHADOW_INTERACTION_BUBBLE_EVENTS) {
+      root.removeEventListener(type, stopPropagation);
+    }
+    for (const type of SHADOW_INTERACTION_PASSIVE_EVENTS) {
+      root.removeEventListener(type, stopPropagation);
+    }
+  };
+}
+
 // ============================================================================
 // Shadow Host Factory
 // ============================================================================
@@ -458,6 +503,7 @@ export interface CreateShadowHostOptions {
   theme?: ThemeMode;
   extraCss?: string | string[];
   guardInputs?: boolean;
+  guardInteractions?: boolean;
   env?: ThemeDetectEnv;
 }
 
@@ -470,7 +516,8 @@ export interface ShadowHostHandle {
 
 /**
  * Creates or hydrates a Shadow DOM host element with shared stylesheets,
- * reactive theme sync, an inner mount container, and keyboard input isolation.
+ * reactive theme sync, an inner mount container, keyboard input isolation,
+ * and host interaction event isolation.
  */
 export function createShadowHost(options: CreateShadowHostOptions = {}): ShadowHostHandle {
   const doc = options.env?.doc ?? document;
@@ -497,6 +544,8 @@ export function createShadowHost(options: CreateShadowHostOptions = {}): ShadowH
 
   const detachGuard =
     options.guardInputs === false ? null : attachShadowInputGuard(shadowRoot);
+  const detachInteractionGuard =
+    options.guardInteractions === false ? null : attachShadowInteractionGuard(shadowRoot);
 
   return {
     host,
@@ -505,6 +554,7 @@ export function createShadowHost(options: CreateShadowHostOptions = {}): ShadowH
     dispose() {
       unregisterTheme?.();
       detachGuard?.();
+      detachInteractionGuard?.();
     },
   };
 }

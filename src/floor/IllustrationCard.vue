@@ -219,6 +219,17 @@ const hasCandidates = computed(() => props.annotation.candidates.length > 0);
 const isHidden = computed(
   () => props.annotation.selectedCandidateId === null && hasCandidates.value,
 );
+const isEmptyDraft = computed<boolean>(
+  () =>
+    !props.annotation.draft.basePrompt.trim() &&
+    !(props.annotation.draft.nlPrompt ?? '').trim(),
+);
+const isRetryPromptSave = computed<boolean>(
+  () =>
+    props.runtime?.phase === 'error' &&
+    props.runtime?.failedPhase === 'prompting' &&
+    props.runtime?.retryPromptSave === true,
+);
 
 const busyPhase = computed<'prompting' | 'queued' | 'generating' | null>(() => {
   const phase = props.runtime?.phase;
@@ -413,7 +424,7 @@ function handleRetry(): void {
     emit('generate');
     return;
   }
-  if (!props.annotation.draft.basePrompt.trim() && !hasCandidates.value) {
+  if (isEmptyDraft.value && !hasCandidates.value) {
     emit('rerun-prompt');
   } else {
     emit('generate');
@@ -716,7 +727,7 @@ function updateCharacterField(
           :src="selectedCandidate.path"
           :alt="annotation.anchor.exact"
           loading="lazy"
-          @click="controlsVisible = !controlsVisible"
+          @click.stop="controlsVisible = !controlsVisible"
         />
 
         <!-- Restrained Top Quote Overlay -->
@@ -943,12 +954,26 @@ function updateCharacterField(
 
       <p
         class="ink-card-draft-summary"
-        :class="{ 'ink-card-draft-summary--empty': !annotation.draft.basePrompt.trim() }"
+        :class="{ 'ink-card-draft-summary--empty': isEmptyDraft }"
       >
-        {{ annotation.draft.basePrompt.trim() || '提示词草稿为空，可点击「展开微调」手写或重写提示词。' }}
+        {{
+          isEmptyDraft
+            ? '提示词草稿为空，可直接重新生成提示词，或点击「展开微调」手写。'
+            : (annotation.draft.basePrompt.trim() || (annotation.draft.nlPrompt ?? '').trim())
+        }}
       </p>
 
       <div class="ink-card-draft-actions">
+        <InkButton
+          v-if="isEmptyDraft"
+          variant="ghost"
+          size="sm"
+          data-ink-action="draft-delete"
+          @click="handleDelete"
+        >
+          <SvgIcon name="trash" :size="13" />
+          <span>删除</span>
+        </InkButton>
         <InkButton
           variant="ghost"
           size="sm"
@@ -959,6 +984,18 @@ function updateCharacterField(
           <span>{{ isEditorOpen ? '收起微调' : '展开微调' }}</span>
         </InkButton>
         <InkButton
+          v-if="isEmptyDraft"
+          variant="primary"
+          size="sm"
+          :disabled="isBusy"
+          data-ink-action="draft-rerun-prompt"
+          @click="isRetryPromptSave ? handleRetry() : emit('rerun-prompt')"
+        >
+          <SvgIcon name="refresh" :size="13" />
+          <span>{{ isRetryPromptSave ? '重试保存' : '生成提示词' }}</span>
+        </InkButton>
+        <InkButton
+          v-else
           variant="primary"
           size="sm"
           data-ink-action="generate"

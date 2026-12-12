@@ -686,11 +686,11 @@ export function createSelectionOverlay(options: SelectionOverlayOptions): Select
   startHandle.addEventListener('mousedown', startMouseHandler);
   endHandle.addEventListener('mousedown', endMouseHandler);
 
-  doc.addEventListener('touchmove', onDocTouchMove, { passive: false });
-  doc.addEventListener('touchend', onDocTouchEnd, { passive: false });
-  doc.addEventListener('touchcancel', onDocTouchEnd, { passive: false });
+  doc.addEventListener('touchmove', onDocTouchMove, { capture: true, passive: false });
+  doc.addEventListener('touchend', onDocTouchEnd, { capture: true, passive: false });
+  doc.addEventListener('touchcancel', onDocTouchEnd, { capture: true, passive: false });
   doc.addEventListener('mousemove', onDocMouseMove);
-  doc.addEventListener('mouseup', onDocMouseUp);
+  doc.addEventListener('mouseup', onDocMouseUp, true);
 
   win.addEventListener('resize', scheduleSync);
   doc.addEventListener('scroll', scheduleSync, true);
@@ -729,11 +729,11 @@ export function createSelectionOverlay(options: SelectionOverlayOptions): Select
       endHandle.removeEventListener('touchstart', endTouchHandler);
       startHandle.removeEventListener('mousedown', startMouseHandler);
       endHandle.removeEventListener('mousedown', endMouseHandler);
-      doc.removeEventListener('touchmove', onDocTouchMove);
-      doc.removeEventListener('touchend', onDocTouchEnd);
-      doc.removeEventListener('touchcancel', onDocTouchEnd);
+      doc.removeEventListener('touchmove', onDocTouchMove, true);
+      doc.removeEventListener('touchend', onDocTouchEnd, true);
+      doc.removeEventListener('touchcancel', onDocTouchEnd, true);
       doc.removeEventListener('mousemove', onDocMouseMove);
-      doc.removeEventListener('mouseup', onDocMouseUp);
+      doc.removeEventListener('mouseup', onDocMouseUp, true);
       overlay.remove();
     },
   };

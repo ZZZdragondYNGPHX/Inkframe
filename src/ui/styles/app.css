@@ -148,8 +148,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1 1 240px;
   min-width: 0;
-  flex: 1;
 }
 
 .ink-page-title {
@@ -201,6 +201,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -944,8 +945,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 200px;
   min-width: 0;
-  flex: 1;
 }
 
 .ink-setting-label {
@@ -1469,8 +1470,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1 1 180px;
   min-width: 0;
-  flex: 1;
 }
 
 .ink-cleaning-save-preset {
@@ -1606,22 +1607,29 @@
     top: 0;
     z-index: 10;
     width: 100%;
-    padding: 4px 10px 0;
+    padding: 6px 12px 0;
     border-right: none;
     border-bottom: 1px solid var(--ink-border);
     overflow-x: auto;
     overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .ink-settings-nav::-webkit-scrollbar {
+    display: none;
   }
 
   .ink-settings-nav .ink-tabs {
     flex-direction: row;
     align-items: center;
     border-bottom: none;
+    overflow-x: visible;
   }
 
   .ink-settings-nav .ink-tab {
+    flex-shrink: 0;
     min-height: var(--ink-touch-min);
-    padding: 10px 13px;
+    padding: 10px 12px 12px;
   }
 
   .ink-settings-nav-summary {
@@ -1630,6 +1638,52 @@
 
   .ink-settings-content {
     padding: 16px 16px calc(24px + var(--ink-safe-bottom));
+  }
+
+  .ink-page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .ink-page-heading {
+    flex: none;
+    width: 100%;
+  }
+
+  .ink-page-actions {
+    width: 100%;
+  }
+
+  .ink-setting-row {
+    gap: 10px 14px;
+  }
+
+  .ink-setting-info {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .ink-range-wrap {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .ink-setting-row > .ink-segmented {
+    display: flex;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ink-setting-row > .ink-segmented::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ink-setting-row > .ink-segmented .ink-segmented-btn {
+    flex: 1 0 auto;
+    padding: 6px 10px;
   }
 
   .ink-editor {

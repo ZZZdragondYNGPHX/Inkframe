@@ -86,7 +86,23 @@ interface Location {
   messageUid?: string;
   swipeUid?: string;
 }
-export interface PromptBatchOptions { chatId?: string; swipeId?: string; expectedMessageText?: string; domText?: string }
+export interface BatchPromptFailure {
+  error: unknown;
+  errorMessage: string;
+  chatId: string;
+  messageId: number;
+  swipeId: string;
+  expectedMessageText: string;
+  domText?: string;
+  selections: PendingSelection[];
+}
+export interface PromptBatchOptions {
+  chatId?: string;
+  swipeId?: string;
+  expectedMessageText?: string;
+  domText?: string;
+  onBatchPromptFailed?: (failure: BatchPromptFailure) => void;
+}
 function locate(messageId: number, options: PromptBatchOptions = {}): Location | undefined {
   const context = getStContext();
   const message = context.chat?.[messageId];
@@ -419,9 +435,36 @@ async function requestPrompt(location: Location, profile: ModelProfile, controll
   return items.map(item => ({ ...item, parentDigest }));
 }
 
-async function promptAnnotations(location: Location, annotations: SentenceAnnotation[], initialSave?: () => Promise<void>, options: { retrySave?: boolean } = {}): Promise<SentenceAnnotation[]> {
+interface PromptRun { target: AnnotationTargetKey; runToken: string; annotation: SentenceAnnotation; pendingDraft?: PromptItem }
+
+async function rollbackEmptyAnnotations(location: Location, runs: PromptRun[]): Promise<Set<string>> {
+  const removed: Array<{ annotation: SentenceAnnotation; index: number }> = [];
+  const pristine = (run: PromptRun) => {
+    const annotation = liveAnnotation(location, run.target, run.runToken);
+    return annotation && !annotation.draft.basePrompt.trim() && !annotation.draft.nlPrompt?.trim() &&
+      !annotation.candidates.length && !runtimeEntries.get(runtimeKey(run.target))?.pendingDraft;
+  };
+  if (runs.some(pristine)) {
+    await writeMessage(location, () => {
+      const annotations = getMessageBucket(location.message, location.swipeId)!.annotations;
+      // Recheck ownership after earlier saves, edits and cancellations have settled.
+      for (const run of runs) {
+        if (!pristine(run)) continue;
+        const index = annotations.findIndex(item => item.id === run.target.annotationId);
+        removed.push({ annotation: annotations.splice(index, 1)[0]!, index });
+      }
+    }, bucket => {
+      for (const { annotation, index } of removed.reverse()) bucket!.annotations.splice(index, 0, annotation);
+    }, () => runs.some(pristine));
+    refreshBranchImpacts();
+  }
+  return new Set(removed.map(item => item.annotation.id));
+}
+
+async function promptAnnotations(location: Location, annotations: SentenceAnnotation[], initialSave?: () => Promise<void>,
+  options: { retrySave?: boolean; batch?: PromptBatchOptions & { selections: PendingSelection[] } } = {}): Promise<SentenceAnnotation[]> {
   const controller = new AbortController();
-  const runs: Array<{ target: AnnotationTargetKey; runToken: string; annotation: SentenceAnnotation; pendingDraft?: PromptItem }> = [];
+  const runs: PromptRun[] = [];
   const cancel = () => {
     if (runs.every(run => !isCurrentRun(run.target, run.runToken))) controller.abort();
     notifyFloorRefresh(location.messageId);
@@ -434,8 +477,11 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
   if (!runs.length) return [];
   if (!initialSave) notifyFloorRefresh(location.messageId);
   const landed: SentenceAnnotation[] = [];
+  let stage: 'initialSave' | 'request' | 'draft' = 'initialSave';
+  let failure: BatchPromptFailure | undefined;
   try {
     await initialSave?.();
+    stage = 'request';
     if (!current(location) || controller.signal.aborted) return [];
     const activeRuns = runs.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!activeRuns.length) return [];
@@ -447,6 +493,7 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
       items = await requestPrompt(location, activeProfile(activeRuns[0]!.annotation.draft.profileId), controller,
         { mode: 'manual', selections: activeRuns.map(run => run.annotation.anchor.exact) }, activeRuns.map(run => run.annotation.id));
     }
+    stage = 'draft';
     const validRuns = activeRuns.filter(run => liveAnnotation(location, run.target, run.runToken));
     if (!validRuns.length) return [];
     const snapshots = new Map<string, { draft: PromptDraft; writtenBasePrompt: string; writtenNlPrompt: string | undefined;
@@ -512,18 +559,38 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
     }
     await Promise.all(imageTasks);
   } catch (error) {
+    const cancelled = controller.signal.aborted || error instanceof Error && error.name === 'AbortError' ||
+      error instanceof BackendError && error.code === 'CANCELLED';
+    let errorMessage = errorInfo(error).errorSummary;
+    if (options.batch && stage !== 'draft' && !cancelled && current(location)) {
+      // The initial write already undoes its own additions if saving fails.
+      let removed = new Set<string>();
+      if (stage === 'request') {
+        try {
+          removed = await rollbackEmptyAnnotations(location, runs);
+        } catch (saveError) {
+          errorMessage += `（撤销空白标注保存失败：${errorInfo(saveError).errorSummary}）`;
+        }
+      }
+      const retryIds = new Set(runs.filter(({ target, runToken }) => isCurrentRun(target, runToken) &&
+        (stage === 'initialSave' ? !annotationAt(location, target.annotationId) : removed.has(target.annotationId)))
+        .map(run => run.target.annotationId));
+      failure = { error, errorMessage, chatId: location.chatId, messageId: location.messageId, swipeId: location.swipeId,
+        expectedMessageText: location.text, domText: options.batch.domText, selections: options.batch.selections.filter(item => retryIds.has(item.id)) };
+    }
     for (const run of runs) if (liveAnnotation(location, run.target, run.runToken)) {
-      if (controller.signal.aborted || error instanceof DOMException && error.name === 'AbortError') finishRuntime(run.target, run.runToken);
+      if (cancelled) finishRuntime(run.target, run.runToken);
       else {
         const pending = runtimeEntries.get(runtimeKey(run.target));
         updateRuntime(run.target, run.runToken, { phase: 'error', failedPhase: 'prompting',
-          retryPromptSave: !!(pending?.pendingDraft || pending?.pendingAnchorSync), errorMessage: errorInfo(error).errorSummary });
+          retryPromptSave: !!(pending?.pendingDraft || pending?.pendingAnchorSync), errorMessage });
       }
     }
   } finally {
     for (const run of runs) if (!current(location) || !annotationAt(location, run.target.annotationId)) finishRuntime(run.target, run.runToken);
     notifyFloorRefresh(location.messageId);
   }
+  if (failure && !controller.signal.aborted && current(location)) options.batch?.onBatchPromptFailed?.(failure);
   return landed;
 }
 
@@ -534,8 +601,8 @@ export async function runPromptBatchForSelections(messageId: number, selections:
   if (!selections.length) return [];
   const profile = activeProfile();
   const occupied = annotationOccupancy(location, options.domText);
-  const annotations = selections.filter(selection => occupied.reserve(selection))
-    .map(selection => emptyAnnotation(selection.id, selection.anchor, 'manual', profile));
+  const accepted = selections.filter(selection => occupied.reserve(selection));
+  const annotations = accepted.map(selection => emptyAnnotation(selection.id, selection.anchor, 'manual', profile));
   if (!annotations.length) return [];
   return promptAnnotations(location, annotations, async () => {
     const added: SentenceAnnotation[] = [];
@@ -550,7 +617,7 @@ export async function runPromptBatchForSelections(messageId: number, selections:
       return annotations.every(item => currentRanges.reserve(item));
     });
     refreshBranchImpacts();
-  });
+  }, { batch: { ...options, selections: accepted } });
 }
 
 export async function rerunPromptForAnnotation(messageId: number, swipeId: string, annotationId: string, options: { retrySave?: boolean } = {}): Promise<void> {
@@ -1256,17 +1323,20 @@ export async function handleSwipeDeleted(event: SwipeDeletedEvent): Promise<void
 
 export function createFloorActionHandlers(options: {
   onOpenLightbox: FloorActionHandlers['onOpenLightbox'];
+  onBatchPromptFailed?: PromptBatchOptions['onBatchPromptFailed'];
   onSelectExisting?: (messageId: number, annotationId: string) => void;
   onNotice?: (message: string) => void;
   onOpenStoryboard?: FloorActionHandlers['onOpenStoryboard'];
   onOpenContinuity?: FloorActionHandlers['onOpenContinuity'];
   onJumpToMessage?: FloorActionHandlers['onJumpToMessage'];
-}): Required<FloorActionHandlers> {
+}) {
   return {
-    onEnterAnnotation: (messageId, element) => enterAnnotationMode(messageId, element, {
-      onConfirm: async payload => { await runPromptBatchForSelections(payload.messageId, payload.selections, payload); },
+    onEnterAnnotation: (messageId, element, initialSelections?: readonly PendingSelection[]) => enterAnnotationMode(messageId, element, {
+      onConfirm: async payload => {
+        await runPromptBatchForSelections(payload.messageId, payload.selections, { ...payload, onBatchPromptFailed: options.onBatchPromptFailed });
+      },
       onSelectExisting: id => options.onSelectExisting?.(messageId, id), onNotice: options.onNotice,
-    }),
+    }, { initialSelections }),
     onAutoSelectMessage: async messageId => { await runAutoSelectForMessage(messageId, { source: 'manual' }); },
     onGenerateImage: generateImageForAnnotation, onRerunPrompt: rerunPromptForAnnotation, onCancelTask: cancelAnnotationTask,
     onSyncAndRerunPrompt: syncAnnotationAnchorAndRerunPrompt, onDismissDrift: dismissAnnotationDrift,
@@ -1279,5 +1349,5 @@ export function createFloorActionHandlers(options: {
     onOpenStoryboard: payload => options.onOpenStoryboard?.(payload),
     onOpenContinuity: messageId => options.onOpenContinuity?.(messageId),
     onJumpToMessage: messageId => options.onJumpToMessage?.(messageId),
-  };
+  } satisfies Required<FloorActionHandlers>;
 }

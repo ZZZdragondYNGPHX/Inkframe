@@ -737,12 +737,12 @@ function releaseCurtainCapture(): void {
 
 function detachCurtainListeners(): void {
   if (typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', handleCurtainPointerMove);
-  window.removeEventListener('pointerup', handleCurtainPointerEnd);
-  window.removeEventListener('pointercancel', handleCurtainPointerEnd);
-  window.removeEventListener('touchmove', handleCurtainTouchMove);
-  window.removeEventListener('touchend', handleCurtainTouchEnd);
-  window.removeEventListener('touchcancel', handleCurtainTouchEnd);
+  window.removeEventListener('pointermove', handleCurtainPointerMove, true);
+  window.removeEventListener('pointerup', handleCurtainPointerEnd, true);
+  window.removeEventListener('pointercancel', handleCurtainPointerEnd, true);
+  window.removeEventListener('touchmove', handleCurtainTouchMove, true);
+  window.removeEventListener('touchend', handleCurtainTouchEnd, true);
+  window.removeEventListener('touchcancel', handleCurtainTouchEnd, true);
 }
 
 function handleCurtainPointerMove(event: PointerEvent): void {
@@ -829,9 +829,9 @@ function startCurtainPointerDrag(event: PointerEvent): void {
   }
   updateSplitFromClientX(event.clientX);
   if (typeof window !== 'undefined') {
-    window.addEventListener('pointermove', handleCurtainPointerMove);
-    window.addEventListener('pointerup', handleCurtainPointerEnd);
-    window.addEventListener('pointercancel', handleCurtainPointerEnd);
+    window.addEventListener('pointermove', handleCurtainPointerMove, true);
+    window.addEventListener('pointerup', handleCurtainPointerEnd, true);
+    window.addEventListener('pointercancel', handleCurtainPointerEnd, true);
   }
 }
 
@@ -844,9 +844,9 @@ function startCurtainTouchDrag(event: TouchEvent): void {
   activeCurtainTouchId = touch.identifier ?? null;
   updateSplitFromClientX(touch.clientX);
   if (typeof window !== 'undefined') {
-    window.addEventListener('touchmove', handleCurtainTouchMove, { passive: true });
-    window.addEventListener('touchend', handleCurtainTouchEnd);
-    window.addEventListener('touchcancel', handleCurtainTouchEnd);
+    window.addEventListener('touchmove', handleCurtainTouchMove, { capture: true, passive: true });
+    window.addEventListener('touchend', handleCurtainTouchEnd, { capture: true, passive: true });
+    window.addEventListener('touchcancel', handleCurtainTouchEnd, { capture: true, passive: true });
   }
 }
 

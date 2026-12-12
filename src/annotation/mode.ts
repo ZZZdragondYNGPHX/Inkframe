@@ -256,7 +256,7 @@ function findPendingAtOffset(current: Session, rawOffset: number): PendingSelect
 export function addCharSelection(
   rawStart: number,
   rawEnd: number,
-  options: { mergeAdjacent?: boolean; activate?: boolean } = {},
+  options: { mergeAdjacent?: boolean; activate?: boolean; allowSavedOverlap?: boolean } = {},
 ): PendingSelection | undefined {
   if (!session || !Number.isInteger(rawStart) || !Number.isInteger(rawEnd)) return;
   let start = Math.min(rawStart, rawEnd);
@@ -284,7 +284,7 @@ export function addCharSelection(
     }
   }
 
-  if (session.saved.some(saved => overlaps({ start, end }, saved))) {
+  if (!options.allowSavedOverlap && session.saved.some(saved => overlaps({ start, end }, saved))) {
     session.callbacks.onNotice?.('这段文字已有标注，请选择其他片段。');
     return;
   }
@@ -429,10 +429,35 @@ export function clearPendingSelections(): void {
 export interface EnterAnnotationOptions {
   chatId?: string;
   swipeId?: string;
+  initialSelections?: readonly PendingSelection[];
+  preserveSelections?: boolean;
   inputMode?: AnnotationInputMode;
   longPressMs?: number;
   pointToOffset?: PointToOffsetFn;
   touchHandleYOffset?: number;
+}
+
+function resolveSavedRanges(
+  message: NonNullable<ReturnType<typeof getStContext>['chat']>[number],
+  swipeId: string,
+  fullText: string,
+  expectedMessageText: string,
+): SavedOffsetRange[] {
+  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const saved: SavedOffsetRange[] = [];
+  for (const annotation of getMessageBucket(message, swipeId)?.annotations ?? []) {
+    const domRange = resolveAnchor(fullText, annotation.anchor, { characters });
+    const range = domRange.status === 'orphaned'
+      ? resolveAnchor(expectedMessageText, annotation.anchor, { characters })
+      : domRange;
+    if (range.status === 'orphaned') continue;
+    const clampedStart = Math.max(0, Math.min(fullText.length, range.start));
+    const clampedEnd = Math.max(clampedStart, Math.min(fullText.length, range.end));
+    if (clampedEnd > clampedStart) {
+      saved.push({ start: clampedStart, end: clampedEnd, id: annotation.id });
+    }
+  }
+  return saved;
 }
 
 export function enterAnnotationMode(
@@ -458,19 +483,7 @@ export function enterAnnotationMode(
   const expectedMessageText = message.mes;
 
   const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
-  const saved: SavedOffsetRange[] = [];
-  for (const annotation of getMessageBucket(message, swipeId)?.annotations ?? []) {
-    const domRange = resolveAnchor(fullText, annotation.anchor, { characters });
-    const range = domRange.status === 'orphaned'
-      ? resolveAnchor(expectedMessageText, annotation.anchor, { characters })
-      : domRange;
-    if (range.status === 'orphaned') continue;
-    const clampedStart = Math.max(0, Math.min(fullText.length, range.start));
-    const clampedEnd = Math.max(clampedStart, Math.min(fullText.length, range.end));
-    if (clampedEnd > clampedStart) {
-      saved.push({ start: clampedStart, end: clampedEnd, id: annotation.id });
-    }
-  }
+  const saved = resolveSavedRanges(message, swipeId, fullText, expectedMessageText);
 
   const savedStyle = root.getAttribute('style');
   const hadClass = root.classList.contains('ink-annotating');
@@ -535,7 +548,15 @@ export function enterAnnotationMode(
     rangeAnchorToken: null,
   });
 
-  syncOverlay();
+  const preserveSelections = options.preserveSelections === true;
+  for (const item of options.initialSelections ?? []) {
+    const range = fullText.slice(item.start, item.end) === item.anchor.exact
+      ? { status: 'exact' as const, start: item.start, end: item.end }
+      : resolveAnchor(fullText, item.anchor, { characters });
+    if (range.status === 'orphaned' || (!preserveSelections && saved.some(existing => overlaps(existing, range)))) continue;
+    addCharSelection(range.start, range.end, { mergeAdjacent: false, activate: false, allowSavedOverlap: preserveSelections });
+  }
+  if (!annotationSession.selections.length) syncOverlay();
 
   const selectorContext: AnnotationSelectorContext = {
     root,
@@ -580,6 +601,35 @@ export function enterAnnotationMode(
     cleanupSelector();
     root.ownerDocument.removeEventListener('keydown', keydown);
   };
+}
+
+/** A host render or floor bucket change may replace text nodes or saved annotations without changing message text. */
+export function refreshAnnotationMode(): void {
+  const id = annotationSession.messageId;
+  if (!session || id === null) return;
+  const context = getStContext(), message = context.chat?.[id];
+  const root = document.querySelector<HTMLElement>(`#chat .mes[mesid="${id}"] .mes_text`);
+  if (!message || getChatId(context) !== annotationSession.chatId || getSwipeId(message) !== annotationSession.swipeId ||
+      message.mes !== session.expectedMessageText || !root) return exitAnnotationMode();
+  const { text, segments } = extractBlockAwareDomText(root);
+  const nextSaved = resolveSavedRanges(message, annotationSession.swipeId, text, session.expectedMessageText);
+  const previous = session.segments;
+  const sameDom = root === session.root && Boolean(root.querySelector('.ink-sel-overlay')) && text === session.fullText &&
+      segments.length === previous.length && segments.every(({ node, start, end }, index) =>
+        node === previous[index]?.node && start === previous[index]?.start && end === previous[index]?.end);
+  if (sameDom) {
+    const prevSaved = session.saved;
+    const sameSaved = nextSaved.length === prevSaved.length && nextSaved.every((item, index) =>
+      item.id === prevSaved[index]?.id && item.start === prevSaved[index]?.start && item.end === prevSaved[index]?.end);
+    if (sameSaved) return;
+    prevSaved.splice(0, prevSaved.length, ...nextSaved);
+    syncOverlay();
+    return;
+  }
+  enterAnnotationMode(id, root, session.callbacks, {
+    initialSelections: annotationSession.selections,
+    preserveSelections: true,
+  });
 }
 
 export function exitAnnotationMode(): void {

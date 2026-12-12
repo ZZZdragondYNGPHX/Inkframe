@@ -4,6 +4,7 @@ import {
   clearPendingSelections,
   confirmAnnotationMode,
   exitAnnotationMode,
+  refreshAnnotationMode,
   removePendingSelection,
   selectPendingSelection,
 } from './annotation/mode';
@@ -100,8 +101,16 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       owned.push(() => { if (ball) { ball.onclick = null; ball.remove(); } });
     }
 
-    const hydrator = createFloorHydrator(createFloorActionHandlers({
+    const handlers = createFloorActionHandlers({
       onOpenLightbox: openLightbox,
+      onBatchPromptFailed: failure => {
+        toast.error(`提示词生成失败：${failure.errorMessage}`);
+        if (annotationSession.active || !failure.selections.length || getChatId(context) !== failure.chatId) return;
+        const message = context.chat?.[failure.messageId];
+        if (!message || getSwipeId(message) !== failure.swipeId || message.mes !== failure.expectedMessageText) return;
+        const element = document.querySelector<HTMLElement>(`#chat .mes[mesid="${failure.messageId}"]`);
+        if (element?.querySelector('.mes_text')) handlers.onEnterAnnotation(failure.messageId, element, failure.selections);
+      },
       onSelectExisting: (_id, annotationId) => { hydrator.scrollToAnnotation(annotationId); },
       onNotice: message => { toast.info(message); },
       onOpenStoryboard: payload => openStoryboardModal(payload),
@@ -112,7 +121,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
           toast.info('当前页面未找到对应楼层');
         }
       },
-    }));
+    });
+    const hydrator = createFloorHydrator(handlers);
     const floors = new Map<number, HTMLElement>();
     function hydrateFloor(id?: number): void {
       const elements = new Map<number, HTMLElement>();
@@ -133,6 +143,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         if (id !== undefined && id !== currentId) continue;
         hydrator.hydrateMessage(element, getChatId(context), currentId, context.chat![currentId]!);
         floors.set(currentId, element);
+      }
+      if (annotationSession.active && (id === undefined || annotationSession.messageId === id)) {
+        refreshAnnotationMode();
       }
     }
     owned.push(() => {
@@ -168,9 +181,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       }
     };
     function refreshMessage(value: unknown): void {
-      const id = messageId(value);
-      if (id === undefined || annotationSession.messageId === id) exitAnnotationMode();
-      hydrateFloor(id);
+      hydrateFloor(messageId(value));
     }
     function cancelMessageRuntime(id?: number): void {
       const activeChatId = getChatId(context);
