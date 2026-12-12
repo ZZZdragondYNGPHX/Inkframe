@@ -860,24 +860,130 @@
 }
 
 /* --------------------------------------------------------------------------
- * IllustrationCard — Expandable Fine-Tune Editor Panel
+ * IllustrationCard — Expandable Fine-Tune Editor Panel (Compact Segmented Tabs)
  * -------------------------------------------------------------------------- */
 .ink-card-editor {
   margin-top: 8px;
-  padding: 15px 16px;
+  padding: 12px 13px;
   border-radius: 12px;
   background: var(--ink-bg-elevated);
   border: 1px solid var(--ink-border-strong);
   box-shadow: var(--ink-shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+}
+
+.ink-card-editor-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--ink-radius-pill);
+  background: var(--ink-bg-subtle);
+  border: 1px solid var(--ink-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ink-card-editor-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ink-card-editor-tab {
+  flex: 1 1 0;
+  min-width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ink-radius-pill);
+  background: transparent;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--ink-duration-fast) var(--ink-ease),
+    border-color var(--ink-duration-fast) var(--ink-ease),
+    color var(--ink-duration-fast) var(--ink-ease),
+    box-shadow var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-card-editor-tab:hover {
+  color: var(--ink-text-primary);
+  background: var(--ink-bg-hover);
+}
+
+.ink-card-editor-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--ink-focus-ring);
+}
+
+.ink-card-editor-tab--active {
+  background: var(--ink-bg-base);
+  border-color: var(--ink-accent-border);
+  color: var(--ink-accent);
+  font-weight: 600;
+  box-shadow: var(--ink-shadow-sm);
+}
+
+.ink-card-editor-tab--active:hover {
+  background: var(--ink-bg-base);
+  color: var(--ink-accent);
+}
+
+.ink-card-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--ink-radius-pill);
+  background: var(--ink-bg-elevated);
+  border: 1px solid var(--ink-border);
+  color: var(--ink-text-muted);
+  font-family: var(--ink-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ink-card-editor-tab--active .ink-card-tab-badge {
+  background: var(--ink-accent-soft);
+  border-color: var(--ink-accent-border);
+  color: var(--ink-accent);
+}
+
+.ink-card-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-accent);
+  flex-shrink: 0;
+}
+
+.ink-card-tab-dot--alert {
+  background: var(--ink-danger);
+  box-shadow: 0 0 0 2px var(--ink-danger-soft);
+}
+
+.ink-card-editor-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
 }
 
 .ink-card-editor-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .ink-card-size-group {
@@ -886,31 +992,57 @@
   gap: 6px;
 }
 
+.ink-card-size-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ink-card-size-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: var(--ink-text-xs);
+  font-weight: 500;
+  color: var(--ink-text-secondary);
+  white-space: nowrap;
+}
+
+.ink-card-size-dims {
+  font-family: var(--ink-font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-text-muted);
+}
+
 .ink-card-size-pills {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
+  gap: 3px;
+  padding: 2px;
   border-radius: var(--ink-radius-sm);
   background: var(--ink-bg-subtle);
   border: 1px solid var(--ink-border);
   width: fit-content;
   max-width: 100%;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .ink-card-size-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 11px;
+  height: 26px;
+  padding: 0 10px;
   border: none;
   border-radius: 5px;
   background: transparent;
   color: var(--ink-text-secondary);
   font-size: var(--ink-text-xs);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--ink-duration-fast) var(--ink-ease),
@@ -935,21 +1067,21 @@
 .ink-card-custom-dims {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 140px));
-  gap: 10px;
-  margin-top: 4px;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .ink-card-chars {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .ink-card-char-row {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border-radius: var(--ink-radius-sm);
   background: var(--ink-bg-base);
   border: 1px solid var(--ink-border);
@@ -959,7 +1091,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -1063,7 +1195,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   padding-top: 8px;
   border-top: 1px solid var(--ink-border-subtle);
@@ -1072,8 +1204,9 @@
 .ink-card-editor-footer-group {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 /* --------------------------------------------------------------------------
@@ -2811,7 +2944,6 @@
     justify-content: flex-end;
   }
 
-  .ink-card-editor-grid,
   .ink-critique-bars {
     grid-template-columns: 1fr;
   }
@@ -2875,6 +3007,53 @@
   }
 }
 
+@media (max-width: 640px) {
+  .ink-card-editor {
+    padding: 10px 11px;
+    gap: 9px;
+  }
+
+  .ink-card-editor-pane {
+    gap: 9px;
+  }
+
+  .ink-card-editor-grid {
+    gap: 6px;
+  }
+
+  .ink-card-editor-tab {
+    padding: 0 7px;
+  }
+
+  .ink-card-size-row {
+    gap: 6px;
+  }
+
+  .ink-card-size-pill {
+    padding: 0 8px;
+  }
+
+  .ink-card-editor-footer {
+    gap: 5px;
+    padding-top: 7px;
+  }
+
+  .ink-card-editor-footer-group {
+    gap: 5px;
+  }
+
+  .ink-card-editor-footer .ink-btn--sm {
+    padding: 0 9px;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 359px) {
+  .ink-card-editor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (pointer: coarse), (max-width: 768px) {
   .ink-ann-chip-remove {
     min-width: var(--ink-touch-min);
@@ -2892,7 +3071,14 @@
     min-height: var(--ink-touch-min);
   }
 
-  .ink-card-size-pill,
+  .ink-card-editor-tab {
+    min-height: 34px;
+  }
+
+  .ink-card-size-pill {
+    min-height: 32px;
+  }
+
   .ink-director-pill,
   .ink-critique-status-btn {
     min-height: 36px;

@@ -127,14 +127,36 @@ const SIZE_OPTIONS: ReadonlyArray<{ value: SizePreset; label: string }> = [
 ];
 
 const { confirm } = useConfirm();
+type EditorTabId = 'basic' | 'characters' | 'negative' | 'advanced';
+const editorTab = ref<EditorTabId>('basic');
 const isEditorOpen = ref(false);
+const hasMountedAdvanced = ref(false);
 const isDirectorOpen = ref(false);
 const isCritiqueOpen = ref(false);
 const isPreviewOpen = ref(false);
 const controlsVisible = ref(false);
 
 watch(
-  () => isEditorOpen.value && isPreviewOpen.value,
+  () => [isEditorOpen.value, editorTab.value] as const,
+  ([open, tab]) => {
+    if (!open) hasMountedAdvanced.value = false;
+    else if (tab === 'advanced') hasMountedAdvanced.value = true;
+  },
+  { flush: 'sync' },
+);
+
+watch(
+  () => props.annotation.draft.characters.length,
+  (len) => {
+    if (len === 0 && editorTab.value === 'characters') {
+      editorTab.value = 'basic';
+    }
+  },
+  { flush: 'sync' },
+);
+
+watch(
+  () => isEditorOpen.value && editorTab.value === 'advanced' && isPreviewOpen.value,
   (open) => {
     emit('preview-change', open);
   },
@@ -175,11 +197,23 @@ const isNaiMedium = computed<boolean>(
 
 const isOpenAiBackend = computed(() => activeProfile.value?.backendType === 'openai');
 
-const showNlPrompt = computed<boolean>(
+const isPrimaryNlMode = computed<boolean>(
   () =>
     activeProfile.value?.promptMode === 'hybrid' ||
-    activeProfile.value?.backendType === 'comfyui' ||
+    activeProfile.value?.backendType === 'comfyui',
+);
+
+const showNlPrompt = computed<boolean>(
+  () =>
+    isPrimaryNlMode.value ||
     props.annotation.draft.nlPrompt !== undefined,
+);
+
+const hasNegativeCustom = computed<boolean>(() =>
+  Boolean(
+    props.annotation.draft.sceneNegative?.trim() ||
+      props.annotation.draft.negativeOverride !== undefined,
+  ),
 );
 
 const showCharNegative = computed<boolean>(
@@ -300,7 +334,14 @@ const selectedCritiqueHasFail = computed<boolean>(() =>
 );
 
 const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
-  if (!isEditorOpen.value || !isPreviewOpen.value || !activeProfile.value) return null;
+  if (
+    !isEditorOpen.value ||
+    editorTab.value !== 'advanced' ||
+    !isPreviewOpen.value ||
+    !activeProfile.value
+  ) {
+    return null;
+  }
   return assemblePrompt(
     props.annotation.draft,
     activeProfile.value,
@@ -376,6 +417,7 @@ function updateShot(shot: ShotSpec | undefined): void {
 
 function openCritiquePanel(): void {
   isEditorOpen.value = true;
+  editorTab.value = 'advanced';
   isCritiqueOpen.value = true;
 }
 
@@ -383,6 +425,7 @@ function handleStartEditCandidate(): void {
   if (!selectedCandidate.value) return;
   emit('start-edit-candidate', selectedCandidate.value.id);
   isEditorOpen.value = true;
+  editorTab.value = 'advanced';
   isDirectorOpen.value = true;
 }
 
@@ -1013,370 +1056,483 @@ function updateCharacterField(
       </div>
     </div>
 
-    <!-- Expandable Structured Fine-Tune Panel -->
+    <!-- Expandable Structured Fine-Tune Panel (Compact Segmented Tabs) -->
     <section
       v-if="isEditorOpen"
       class="ink-card-editor"
       aria-label="插图提示词微调面板"
       data-ink-editor
     >
-      <div v-if="shotSummary" class="ink-card-shot-strip ink-card-shot-strip--editor" data-ink-editor-shot-summary>
-        <SvgIcon name="compass" :size="13" />
-        <span>{{ shotSummary }}</span>
-      </div>
-
-      <div class="ink-card-editor-grid">
-        <InkSelect
-          label="模型方案"
-          size="sm"
-          :model-value="annotation.draft.profileId"
-          :options="profileOptions"
-          @update:model-value="updateProfile"
-        />
-        <InkSelect
-          label="画风预设"
-          size="sm"
-          :model-value="effectiveStyleId"
-          :options="styleOptions"
-          @update:model-value="updateStyle"
-        />
-      </div>
-
-      <!-- Fixed Aspect Size Selector (Zero LLM size guessing) -->
-      <div class="ink-card-size-group">
-        <span class="ink-field-label">
-          固定画幅（{{ dimensions.width }} × {{ dimensions.height }}）
-        </span>
-        <div class="ink-card-size-pills" role="group" aria-label="固定画幅">
-          <button
-            v-for="item in SIZE_OPTIONS"
-            :key="item.value"
-            type="button"
-            class="ink-card-size-pill"
-            :class="{
-              'ink-card-size-pill--active': annotation.draft.sizePreset === item.value,
-            }"
-            :data-ink-size="item.value"
-            :aria-pressed="annotation.draft.sizePreset === item.value ? 'true' : 'false'"
-            @click="updateSizePreset(item.value)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
-
-        <div v-if="annotation.draft.sizePreset === 'custom'" class="ink-card-custom-dims">
-          <InkInput
-            type="number"
-            size="sm"
-            label="宽度 (px)"
-            :min="64"
-            :max="2048"
-            :step="64"
-            :model-value="annotation.draft.customWidth ?? dimensions.width"
-            @update:model-value="updateCustomWidth"
-          />
-          <InkInput
-            type="number"
-            size="sm"
-            label="高度 (px)"
-            :min="64"
-            :max="2048"
-            :step="64"
-            :model-value="annotation.draft.customHeight ?? dimensions.height"
-            @update:model-value="updateCustomHeight"
-          />
-        </div>
-      </div>
-
-      <!-- Prompts -->
-      <InkTextarea
-        label="主提示词"
-        :rows="3"
-        monospace
-        placeholder="场景、构图、光线与主体..."
-        :model-value="annotation.draft.basePrompt"
-        @update:model-value="updateBasePrompt"
-      />
-
-      <InkTextarea
-        v-if="showNlPrompt"
-        label="自然语言描述"
-        :rows="2"
-        placeholder="补充自然语言画面描述..."
-        :model-value="annotation.draft.nlPrompt ?? ''"
-        @update:model-value="updateNlPrompt"
-      />
-
-      <InkTextarea
-        label="场景负面补充（Scene UC）"
-        :rows="2"
-        monospace
-        data-ink-input="scene-negative"
-        :disabled="isNaiMedium || isOpenAiBackend"
-        :hint="
-          isNaiMedium
-            ? '性能版已锁定官方 Heavy UC'
-            : isOpenAiBackend
-              ? 'OpenAI 兼容后端不支持负面提示词'
-              : annotation.draft.negativeOverride !== undefined
-                ? '已被下方「负面词覆盖」完全替换'
-                : '追加到画风负面词之后（分级底线 / 场景排除项）'
-        "
-        placeholder="例如：censored, mosaic 或 nude, completely nude（自动追加到画风负面词后）"
-        :model-value="annotation.draft.sceneNegative ?? ''"
-        @update:model-value="updateSceneNegative"
-      />
-
-      <InkTextarea
-        label="负面词覆盖"
-        :rows="2"
-        monospace
-        :disabled="isNaiMedium || isOpenAiBackend"
-        :hint="
-          isNaiMedium
-            ? '性能版已锁定官方 Heavy UC'
-            : isOpenAiBackend
-              ? 'OpenAI 兼容后端不支持负面提示词'
-              : '留空沿用画风负面词'
-        "
-        placeholder="留空则沿用画风预设负面词..."
-        :model-value="annotation.draft.negativeOverride ?? ''"
-        @update:model-value="updateNegativeOverride"
-      />
-
-      <!-- Character Slots (Static Anchor + Dynamic Override Invariant) -->
-      <div v-if="annotation.draft.characters.length > 0" class="ink-card-chars">
-        <span class="ink-field-label">角色动态（固定外貌自动保留）</span>
-        <div
-          v-for="(slot, idx) in annotation.draft.characters"
-          :key="`${slot.cardId ?? slot.name}-${idx}`"
-          class="ink-card-char-row"
+      <!-- Top Segmented Pill Tab Bar -->
+      <div class="ink-card-editor-tabs" role="tablist" aria-label="微调面板分组">
+        <button
+          type="button"
+          role="tab"
+          class="ink-card-editor-tab"
+          :class="{ 'ink-card-editor-tab--active': editorTab === 'basic' }"
+          :aria-selected="editorTab === 'basic' ? 'true' : 'false'"
+          data-ink-editor-tab="basic"
+          @click="editorTab = 'basic'"
         >
-          <div class="ink-card-char-head">
-            <div class="ink-card-char-title">
-              <span class="ink-card-char-name">
-                <SvgIcon name="user" :size="13" />
-                <span>@{{ slot.name }}</span>
-              </span>
-              <span
-                v-if="slot.dynamicMode === 'empty'"
-                class="ink-card-char-badge ink-card-char-badge--warn"
-                data-ink-char-status="empty"
-              >
-                已屏蔽默认常服
-              </span>
-              <span
-                v-else-if="hasLedgerFactsForSlot(slot)"
-                class="ink-card-char-badge ink-card-char-badge--accent"
-                data-ink-char-status="ledger"
-              >
-                已承接账本事实
-              </span>
-            </div>
+          <span>基础</span>
+        </button>
 
-            <div class="ink-card-char-tools">
+        <button
+          v-if="annotation.draft.characters.length > 0"
+          type="button"
+          role="tab"
+          class="ink-card-editor-tab"
+          :class="{ 'ink-card-editor-tab--active': editorTab === 'characters' }"
+          :aria-selected="editorTab === 'characters' ? 'true' : 'false'"
+          data-ink-editor-tab="characters"
+          @click="editorTab = 'characters'"
+        >
+          <span>角色</span>
+          <span class="ink-card-tab-badge">{{ annotation.draft.characters.length }}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          class="ink-card-editor-tab"
+          :class="{ 'ink-card-editor-tab--active': editorTab === 'negative' }"
+          :aria-selected="editorTab === 'negative' ? 'true' : 'false'"
+          data-ink-editor-tab="negative"
+          @click="editorTab = 'negative'"
+        >
+          <span>负面</span>
+          <span v-if="hasNegativeCustom" class="ink-card-tab-dot" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          class="ink-card-editor-tab"
+          :class="{ 'ink-card-editor-tab--active': editorTab === 'advanced' }"
+          :aria-selected="editorTab === 'advanced' ? 'true' : 'false'"
+          data-ink-editor-tab="advanced"
+          @click="editorTab = 'advanced'"
+        >
+          <span>高级</span>
+          <span
+            v-if="selectedCritiqueHasFail"
+            class="ink-card-tab-dot ink-card-tab-dot--alert"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="shotSummary"
+            class="ink-card-tab-dot"
+            aria-hidden="true"
+          />
+        </button>
+      </div>
+
+      <!-- Tab 1: Basic (One-screen core editing) -->
+      <div
+        v-if="editorTab === 'basic'"
+        class="ink-card-editor-pane"
+        role="tabpanel"
+        data-ink-editor-pane="basic"
+      >
+        <div class="ink-card-editor-grid">
+          <InkSelect
+            label="模型方案"
+            size="sm"
+            :model-value="annotation.draft.profileId"
+            :options="profileOptions"
+            @update:model-value="updateProfile"
+          />
+          <InkSelect
+            label="画风预设"
+            size="sm"
+            :model-value="effectiveStyleId"
+            :options="styleOptions"
+            @update:model-value="updateStyle"
+          />
+        </div>
+
+        <!-- Compact Single-Row Aspect Size Selector -->
+        <div class="ink-card-size-group">
+          <div class="ink-card-size-row">
+            <span class="ink-card-size-label">
+              画幅
+              <span class="ink-card-size-dims">{{ dimensions.width }}×{{ dimensions.height }}</span>
+            </span>
+            <div class="ink-card-size-pills" role="group" aria-label="固定画幅">
               <button
+                v-for="item in SIZE_OPTIONS"
+                :key="item.value"
                 type="button"
-                class="ink-card-char-empty-toggle"
-                :class="{ 'ink-card-char-empty-toggle--active': slot.dynamicMode === 'empty' }"
-                :aria-pressed="slot.dynamicMode === 'empty' ? 'true' : 'false'"
-                data-ink-action="toggle-char-empty"
-                @click="toggleCharacterEmptyMode(idx)"
+                class="ink-card-size-pill"
+                :class="{
+                  'ink-card-size-pill--active': annotation.draft.sizePreset === item.value,
+                }"
+                :data-ink-size="item.value"
+                :aria-pressed="annotation.draft.sizePreset === item.value ? 'true' : 'false'"
+                @click="updateSizePreset(item.value)"
               >
-                显式清空（不用默认常服）
+                {{ item.label }}
               </button>
-              <span class="ink-card-char-note">
-                {{
-                  slot.dynamicMode === 'empty'
-                    ? '不回退默认常服'
-                    : hasDefaultDynamic(slot)
-                      ? '留空回退默认常服'
-                      : '描述服装与动作'
-                }}
-              </span>
             </div>
           </div>
 
-          <InkTextarea
-            :rows="2"
-            monospace
-            data-ink-input="char-dynamic"
-            :disabled="slot.dynamicMode === 'empty'"
-            :placeholder="
-              slot.dynamicMode === 'empty'
-                ? '已显式清空动态服装（取消上方开关可重新编辑）'
-                : '服装、表情、姿态...'
-            "
-            :model-value="slot.dynamicOverride ?? ''"
-            @update:model-value="(val) => updateCharacterField(idx, 'dynamicOverride', val)"
-          />
-
-          <InkInput
-            v-if="showCharNegative"
-            size="sm"
-            placeholder="单角色负面词（可选）"
-            :model-value="slot.negative ?? ''"
-            @update:model-value="(val) => updateCharacterField(idx, 'negative', val)"
-          />
+          <div v-if="annotation.draft.sizePreset === 'custom'" class="ink-card-custom-dims">
+            <InkInput
+              type="number"
+              size="sm"
+              label="宽度 (px)"
+              :min="64"
+              :max="2048"
+              :step="64"
+              :model-value="annotation.draft.customWidth ?? dimensions.width"
+              @update:model-value="updateCustomWidth"
+            />
+            <InkInput
+              type="number"
+              size="sm"
+              label="高度 (px)"
+              :min="64"
+              :max="2048"
+              :step="64"
+              :model-value="annotation.draft.customHeight ?? dimensions.height"
+              @update:model-value="updateCustomHeight"
+            />
+          </div>
         </div>
+
+        <InkTextarea
+          label="主提示词"
+          :rows="3"
+          monospace
+          placeholder="场景、构图、光线与主体..."
+          :model-value="annotation.draft.basePrompt"
+          @update:model-value="updateBasePrompt"
+        />
+
+        <InkTextarea
+          v-if="isPrimaryNlMode"
+          label="自然语言描述"
+          :rows="2"
+          placeholder="补充自然语言画面描述..."
+          :model-value="annotation.draft.nlPrompt ?? ''"
+          @update:model-value="updateNlPrompt"
+        />
       </div>
 
-      <!-- Collapsible Panel 1: Interactive 2D Director Stage -->
-      <div class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-director"
-          :aria-expanded="isDirectorOpen ? 'true' : 'false'"
-          @click="isDirectorOpen = !isDirectorOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="compass" :size="14" />
-            <span>导演台 · 站位与参考</span>
-            <span v-if="shotSummary" class="ink-card-badge ink-card-badge--accent">已自定义</span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isDirectorOpen }"
-          />
-        </button>
-
-        <div v-if="isDirectorOpen" class="ink-card-preview-body">
-          <DirectorStage
-            :shot="annotation.draft.shot"
-            :characters="annotation.draft.characters"
-            :dimensions="dimensions"
-            :profile="activeProfile"
-            :connection="connection"
-            :global-characters="globalCharacters"
-            :chat-characters="chatCharacters"
-            :previous-shot="previousShot"
-            :candidates="annotation.candidates"
-            @update:shot="updateShot"
-          />
-        </div>
-      </div>
-
-      <!-- Collapsible Panel 2: Visual Fact Critique & Repair -->
-      <div v-if="selectedCandidate" class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-critique"
-          :aria-expanded="isCritiqueOpen ? 'true' : 'false'"
-          @click="isCritiqueOpen = !isCritiqueOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="shield-check" :size="14" />
-            <span>视觉质检与修复</span>
-            <span
-              v-if="selectedCritiquePassPct !== null"
-              class="ink-card-badge"
-              :class="{ 'ink-card-badge--accent': !selectedCritiqueHasFail }"
-            >
-              {{ selectedCritiquePassPct }}% 符合
-            </span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isCritiqueOpen }"
-          />
-        </button>
-
-        <div v-if="isCritiqueOpen" class="ink-card-preview-body">
-          <CritiquePanel
-            :annotation="annotation"
-            :candidate="selectedCandidate"
-            :busy="critiqueBusy"
-            @run-vision="emit('run-vision-critique', selectedCandidate.id)"
-            @save-manual="(findings) => emit('save-manual-critique', selectedCandidate!.id, findings)"
-            @apply-repair="(options) => emit('apply-critique-repair', selectedCandidate!.id, options)"
-            @save-and-apply-repair="
-              (findings, options) =>
-                emit('save-and-apply-critique-repair', selectedCandidate!.id, findings, options)
-            "
-          />
-        </div>
-      </div>
-
-      <!-- Collapsible Readonly Final Assembled Prompt Preview (Single Source of Truth) -->
-      <div class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-preview"
-          :aria-expanded="isPreviewOpen ? 'true' : 'false'"
-          @click="isPreviewOpen = !isPreviewOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="layers" :size="14" />
-            <span>最终展开预览（实际发给生图模型）</span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isPreviewOpen }"
-          />
-        </button>
-
-        <div v-if="isPreviewOpen && assembledPreview" class="ink-card-preview-body" data-ink-preview>
-          <div class="ink-card-preview-section">
-            <span class="ink-card-preview-label">Positive</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.positive || '（空）' }}</pre>
-          </div>
-
-          <div v-if="assembledPreview.nl !== undefined && assembledPreview.nl !== ''" class="ink-card-preview-section">
-            <span class="ink-card-preview-label">NL</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.nl }}</pre>
-          </div>
-
-          <div class="ink-card-preview-section">
-            <span class="ink-card-preview-label">Negative</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.negative || '（空）' }}</pre>
-          </div>
-
+      <!-- Tab 2: Characters (Static Anchor + Dynamic Override Invariant) -->
+      <div
+        v-else-if="editorTab === 'characters' && annotation.draft.characters.length > 0"
+        class="ink-card-editor-pane"
+        role="tabpanel"
+        data-ink-editor-pane="characters"
+      >
+        <div class="ink-card-chars">
+          <span class="ink-field-label">角色动态（固定外貌自动保留）</span>
           <div
-            v-if="assembledPreview.charCaptions && assembledPreview.charCaptions.length > 0"
-            class="ink-card-preview-section"
+            v-for="(slot, idx) in annotation.draft.characters"
+            :key="`${slot.cardId ?? slot.name}-${idx}`"
+            class="ink-card-char-row"
           >
-            <span class="ink-card-preview-label">
-              角色分栏 (charCaptions · {{ assembledPreview.charCaptions.length }})
-            </span>
-            <pre
-              v-for="(caption, idx) in assembledPreview.charCaptions"
-              :key="idx"
-              class="ink-card-preview-code"
-            >#{{ idx + 1 }} + {{ caption.positive || '（空）' }}{{ caption.negative ? `\n    - ${caption.negative}` : '' }}</pre>
+            <div class="ink-card-char-head">
+              <div class="ink-card-char-title">
+                <span class="ink-card-char-name">
+                  <SvgIcon name="user" :size="13" />
+                  <span>@{{ slot.name }}</span>
+                </span>
+                <span
+                  v-if="slot.dynamicMode === 'empty'"
+                  class="ink-card-char-badge ink-card-char-badge--warn"
+                  data-ink-char-status="empty"
+                >
+                  已屏蔽默认常服
+                </span>
+                <span
+                  v-else-if="hasLedgerFactsForSlot(slot)"
+                  class="ink-card-char-badge ink-card-char-badge--accent"
+                  data-ink-char-status="ledger"
+                >
+                  已承接账本事实
+                </span>
+              </div>
+
+              <div class="ink-card-char-tools">
+                <button
+                  type="button"
+                  class="ink-card-char-empty-toggle"
+                  :class="{ 'ink-card-char-empty-toggle--active': slot.dynamicMode === 'empty' }"
+                  :aria-pressed="slot.dynamicMode === 'empty' ? 'true' : 'false'"
+                  data-ink-action="toggle-char-empty"
+                  @click="toggleCharacterEmptyMode(idx)"
+                >
+                  显式清空（不用默认常服）
+                </button>
+                <span class="ink-card-char-note">
+                  {{
+                    slot.dynamicMode === 'empty'
+                      ? '不回退默认常服'
+                      : hasDefaultDynamic(slot)
+                        ? '留空回退默认常服'
+                        : '描述服装与动作'
+                  }}
+                </span>
+              </div>
+            </div>
+
+            <InkTextarea
+              :rows="2"
+              monospace
+              data-ink-input="char-dynamic"
+              :disabled="slot.dynamicMode === 'empty'"
+              :placeholder="
+                slot.dynamicMode === 'empty'
+                  ? '已显式清空动态服装（取消上方开关可重新编辑）'
+                  : '服装、表情、姿态...'
+              "
+              :model-value="slot.dynamicOverride ?? ''"
+              @update:model-value="(val) => updateCharacterField(idx, 'dynamicOverride', val)"
+            />
+
+            <InkInput
+              v-if="showCharNegative"
+              size="sm"
+              placeholder="单角色负面词（可选）"
+              :model-value="slot.negative ?? ''"
+              @update:model-value="(val) => updateCharacterField(idx, 'negative', val)"
+            />
           </div>
         </div>
       </div>
 
-      <!-- Editor Footer Actions -->
+      <!-- Tab 3: Negative Prompts & Secondary NL Description -->
+      <div
+        v-else-if="editorTab === 'negative'"
+        class="ink-card-editor-pane"
+        role="tabpanel"
+        data-ink-editor-pane="negative"
+      >
+        <InkTextarea
+          label="场景负面补充（Scene UC）"
+          :rows="2"
+          monospace
+          data-ink-input="scene-negative"
+          :disabled="isNaiMedium || isOpenAiBackend"
+          :hint="
+            isNaiMedium
+              ? '性能版已锁定官方 Heavy UC'
+              : isOpenAiBackend
+                ? 'OpenAI 兼容后端不支持负面提示词'
+                : annotation.draft.negativeOverride !== undefined
+                  ? '已被下方「负面词覆盖」完全替换'
+                  : '追加到画风负面词之后（分级底线 / 场景排除项）'
+          "
+          placeholder="例如：censored, mosaic 或 nude, completely nude（自动追加到画风负面词后）"
+          :model-value="annotation.draft.sceneNegative ?? ''"
+          @update:model-value="updateSceneNegative"
+        />
+
+        <InkTextarea
+          label="负面词覆盖"
+          :rows="2"
+          monospace
+          :disabled="isNaiMedium || isOpenAiBackend"
+          :hint="
+            isNaiMedium
+              ? '性能版已锁定官方 Heavy UC'
+              : isOpenAiBackend
+                ? 'OpenAI 兼容后端不支持负面提示词'
+                : '留空沿用画风负面词'
+          "
+          placeholder="留空则沿用画风预设负面词..."
+          :model-value="annotation.draft.negativeOverride ?? ''"
+          @update:model-value="updateNegativeOverride"
+        />
+
+        <InkTextarea
+          v-if="!isPrimaryNlMode && showNlPrompt"
+          label="附加自然语言描述"
+          :rows="2"
+          placeholder="补充自然语言画面描述..."
+          :model-value="annotation.draft.nlPrompt ?? ''"
+          @update:model-value="updateNlPrompt"
+        />
+      </div>
+
+      <!-- Tab 4: Advanced (Director Stage, Critique & Repair, Final Preview) -->
+      <div
+        v-if="hasMountedAdvanced"
+        v-show="editorTab === 'advanced'"
+        class="ink-card-editor-pane"
+        role="tabpanel"
+        data-ink-editor-pane="advanced"
+      >
+        <div
+          v-if="shotSummary"
+          class="ink-card-shot-strip ink-card-shot-strip--editor"
+          data-ink-editor-shot-summary
+        >
+          <SvgIcon name="compass" :size="13" />
+          <span>{{ shotSummary }}</span>
+        </div>
+
+        <!-- Collapsible Panel 1: Interactive 2D Director Stage -->
+        <div class="ink-card-preview-box">
+          <button
+            type="button"
+            class="ink-card-preview-toggle"
+            data-ink-action="toggle-director"
+            :aria-expanded="isDirectorOpen ? 'true' : 'false'"
+            @click="isDirectorOpen = !isDirectorOpen"
+          >
+            <span class="ink-card-preview-toggle-left">
+              <SvgIcon name="compass" :size="14" />
+              <span>导演台 · 站位与参考</span>
+              <span v-if="shotSummary" class="ink-card-badge ink-card-badge--accent">已自定义</span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-card-preview-chevron"
+              :class="{ 'ink-card-preview-chevron--open': isDirectorOpen }"
+            />
+          </button>
+
+          <div v-if="isDirectorOpen" class="ink-card-preview-body">
+            <DirectorStage
+              :shot="annotation.draft.shot"
+              :characters="annotation.draft.characters"
+              :dimensions="dimensions"
+              :profile="activeProfile"
+              :connection="connection"
+              :global-characters="globalCharacters"
+              :chat-characters="chatCharacters"
+              :previous-shot="previousShot"
+              :candidates="annotation.candidates"
+              @update:shot="updateShot"
+            />
+          </div>
+        </div>
+
+        <!-- Collapsible Panel 2: Visual Fact Critique & Repair -->
+        <div v-if="selectedCandidate" class="ink-card-preview-box">
+          <button
+            type="button"
+            class="ink-card-preview-toggle"
+            data-ink-action="toggle-critique"
+            :aria-expanded="isCritiqueOpen ? 'true' : 'false'"
+            @click="isCritiqueOpen = !isCritiqueOpen"
+          >
+            <span class="ink-card-preview-toggle-left">
+              <SvgIcon name="shield-check" :size="14" />
+              <span>视觉质检与修复</span>
+              <span
+                v-if="selectedCritiquePassPct !== null"
+                class="ink-card-badge"
+                :class="{ 'ink-card-badge--accent': !selectedCritiqueHasFail }"
+              >
+                {{ selectedCritiquePassPct }}% 符合
+              </span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-card-preview-chevron"
+              :class="{ 'ink-card-preview-chevron--open': isCritiqueOpen }"
+            />
+          </button>
+
+          <div v-if="isCritiqueOpen" class="ink-card-preview-body">
+            <CritiquePanel
+              :annotation="annotation"
+              :candidate="selectedCandidate"
+              :busy="critiqueBusy"
+              @run-vision="emit('run-vision-critique', selectedCandidate.id)"
+              @save-manual="(findings) => emit('save-manual-critique', selectedCandidate!.id, findings)"
+              @apply-repair="(options) => emit('apply-critique-repair', selectedCandidate!.id, options)"
+              @save-and-apply-repair="
+                (findings, options) =>
+                  emit('save-and-apply-critique-repair', selectedCandidate!.id, findings, options)
+              "
+            />
+          </div>
+        </div>
+
+        <!-- Collapsible Readonly Final Assembled Prompt Preview (Single Source of Truth) -->
+        <div class="ink-card-preview-box">
+          <button
+            type="button"
+            class="ink-card-preview-toggle"
+            data-ink-action="toggle-preview"
+            :aria-expanded="isPreviewOpen ? 'true' : 'false'"
+            @click="isPreviewOpen = !isPreviewOpen"
+          >
+            <span class="ink-card-preview-toggle-left">
+              <SvgIcon name="layers" :size="14" />
+              <span>最终展开预览（实际发给生图模型）</span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-card-preview-chevron"
+              :class="{ 'ink-card-preview-chevron--open': isPreviewOpen }"
+            />
+          </button>
+
+          <div v-if="isPreviewOpen && assembledPreview" class="ink-card-preview-body" data-ink-preview>
+            <div class="ink-card-preview-section">
+              <span class="ink-card-preview-label">Positive</span>
+              <pre class="ink-card-preview-code">{{ assembledPreview.positive || '（空）' }}</pre>
+            </div>
+
+            <div v-if="assembledPreview.nl !== undefined && assembledPreview.nl !== ''" class="ink-card-preview-section">
+              <span class="ink-card-preview-label">NL</span>
+              <pre class="ink-card-preview-code">{{ assembledPreview.nl }}</pre>
+            </div>
+
+            <div class="ink-card-preview-section">
+              <span class="ink-card-preview-label">Negative</span>
+              <pre class="ink-card-preview-code">{{ assembledPreview.negative || '（空）' }}</pre>
+            </div>
+
+            <div
+              v-if="assembledPreview.charCaptions && assembledPreview.charCaptions.length > 0"
+              class="ink-card-preview-section"
+            >
+              <span class="ink-card-preview-label">
+                角色分栏 (charCaptions · {{ assembledPreview.charCaptions.length }})
+              </span>
+              <pre
+                v-for="(caption, idx) in assembledPreview.charCaptions"
+                :key="idx"
+                class="ink-card-preview-code"
+              >#{{ idx + 1 }} + {{ caption.positive || '（空）' }}{{ caption.negative ? `\n    - ${caption.negative}` : '' }}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Persistent Compact Editor Footer Actions -->
       <div class="ink-card-editor-footer">
         <div class="ink-card-editor-footer-group">
           <InkButton
             variant="secondary"
             size="sm"
             :disabled="isBusy"
+            title="重写提示词"
             data-ink-action="rerun-prompt"
             @click="emit('rerun-prompt')"
           >
             <SvgIcon name="refresh" :size="13" />
-            <span>重写提示词</span>
+            <span>重写</span>
           </InkButton>
           <InkButton
             variant="danger"
             size="sm"
+            title="删除标注"
             data-ink-action="delete"
             @click="handleDelete"
           >
             <SvgIcon name="trash" :size="13" />
-            <span>删除标注</span>
+            <span>删除</span>
           </InkButton>
         </div>
 
