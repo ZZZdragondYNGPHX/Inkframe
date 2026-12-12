@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import type { ThemeMode } from '../core/types';
 import { tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
@@ -15,6 +15,7 @@ import { setThemeMode } from './shadow';
 import {
   InkButton,
   InkSelect,
+  InkSubPage,
   InkSwitch,
   InkTextarea,
   SvgIcon,
@@ -33,6 +34,22 @@ const toast = useToast();
 const importPanelOpen = ref(false);
 const importJsonText = ref('');
 const importFileInput = ref<HTMLInputElement | null>(null);
+let importFileToken = 0;
+
+function openImportPanel(): void {
+  importFileToken += 1;
+  importPanelOpen.value = true;
+}
+
+function closeImportPanel(): void {
+  importFileToken += 1;
+  importPanelOpen.value = false;
+  importJsonText.value = '';
+}
+
+onBeforeUnmount(() => {
+  importFileToken += 1;
+});
 
 const llmConnectionOptions = computed<InkSelectOption<string>[]>(() =>
   settings.llmConnections.map((conn) => ({
@@ -219,8 +236,7 @@ function applyImportJson(raw: string): void {
     importSettings(trimmed, targetContext);
     setThemeMode(settings.theme);
     toast.success('已导入配置');
-    importJsonText.value = '';
-    importPanelOpen.value = false;
+    closeImportPanel();
   } catch (error) {
     toast.error(`导入配置失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -231,9 +247,13 @@ async function handleImportFile(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  const token = ++importFileToken;
   try {
-    applyImportJson(await file.text());
+    const content = await file.text();
+    if (token !== importFileToken || !importPanelOpen.value) return;
+    applyImportJson(content);
   } catch {
+    if (token !== importFileToken || !importPanelOpen.value) return;
     toast.error('读取文件失败');
   }
 }
@@ -241,11 +261,55 @@ async function handleImportFile(event: Event): Promise<void> {
 
 <template>
   <div class="ink-page" data-ink-page="settings">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <h2 class="ink-page-title">通用设置</h2>
-      </div>
-    </header>
+    <InkSubPage
+      v-if="importPanelOpen"
+      subtitle="通用设置"
+      title="导入全局配置"
+      data-ink-import-settings-panel
+      @back="closeImportPanel"
+    >
+      <template #actions>
+        <InkButton variant="secondary" size="sm" @click="importFileInput?.click()">
+          <SvgIcon name="upload" :size="13" />
+          <span>选择 JSON 文件</span>
+        </InkButton>
+        <input
+          ref="importFileInput"
+          type="file"
+          accept=".json,application/json"
+          class="ink-sr-file-input"
+          @change="handleImportFile"
+        />
+      </template>
+
+      <InkTextarea
+        v-model="importJsonText"
+        label="粘贴配置 JSON"
+        monospace
+        :rows="8"
+        placeholder='{"version": 1, ...}'
+        data-ink-input="import-settings-json"
+      />
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="closeImportPanel">取消</InkButton>
+        <InkButton
+          variant="primary"
+          size="sm"
+          data-ink-action="confirm-import-settings"
+          @click="applyImportJson(importJsonText)"
+        >
+          确认导入
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <template v-else>
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">通用设置</h2>
+        </div>
+      </header>
 
     <!-- 1. Default Switching -->
     <section class="ink-section ink-section--flush">
@@ -523,50 +587,13 @@ async function handleImportFile(event: Event): Promise<void> {
           variant="secondary"
           size="sm"
           data-ink-action="toggle-import-settings"
-          @click="importPanelOpen = !importPanelOpen"
+          @click="openImportPanel"
         >
           <SvgIcon name="upload" :size="14" />
           <span>导入 JSON</span>
         </InkButton>
       </div>
-
-      <div v-if="importPanelOpen" class="ink-editor" data-ink-import-settings-panel>
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">导入配置</h4>
-          <InkButton variant="secondary" size="sm" @click="importFileInput?.click()">
-            <SvgIcon name="upload" :size="13" />
-            <span>选择 JSON</span>
-          </InkButton>
-          <input
-            ref="importFileInput"
-            type="file"
-            accept=".json,application/json"
-            class="ink-sr-file-input"
-            @change="handleImportFile"
-          />
-        </div>
-
-        <InkTextarea
-          v-model="importJsonText"
-          label="粘贴配置 JSON"
-          monospace
-          :rows="6"
-          placeholder='{"version": 1, ...}'
-          data-ink-input="import-settings-json"
-        />
-
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="importPanelOpen = false">取消</InkButton>
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="confirm-import-settings"
-            @click="applyImportJson(importJsonText)"
-          >
-            确认导入
-          </InkButton>
-        </div>
-      </div>
     </section>
+    </template>
   </div>
 </template>

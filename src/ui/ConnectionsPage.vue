@@ -30,6 +30,7 @@ import {
   InkEmptyState,
   InkInput,
   InkSelect,
+  InkSubPage,
   InkSwitch,
   SvgIcon,
   useConfirm,
@@ -135,9 +136,7 @@ const fetchedModelOptions = computed<InkSelectOption<string>[]>(() =>
 );
 
 function startCreateLlm(): void {
-  invalidateLlmAsync();
-  fetchedModels.value = [];
-  llmTestResult.value = null;
+  closeAllDrafts();
   llmDraft.value = {
     id: createUid('llm'),
     isNew: true,
@@ -154,9 +153,7 @@ function startCreateLlm(): void {
 }
 
 function startEditLlm(conn: LlmConnection): void {
-  invalidateLlmAsync();
-  fetchedModels.value = [];
-  llmTestResult.value = null;
+  closeAllDrafts();
   llmDraft.value = {
     id: conn.id,
     isNew: false,
@@ -377,7 +374,12 @@ const naiResolvedPreview = computed<{ ok: boolean; text: string }>(() => {
   }
 });
 
+function cancelNaiEdit(): void {
+  naiDraft.value = null;
+}
+
 function startCreateNai(): void {
+  closeAllDrafts();
   naiDraft.value = {
     id: createUid('nai'),
     isNew: true,
@@ -390,6 +392,7 @@ function startCreateNai(): void {
 }
 
 function startEditNai(conn: NaiConnection): void {
+  closeAllDrafts();
   naiDraft.value = {
     id: conn.id,
     isNew: false,
@@ -455,7 +458,12 @@ interface ComfyDraft {
 
 const comfyDraft = ref<ComfyDraft | null>(null);
 
+function cancelComfyEdit(): void {
+  comfyDraft.value = null;
+}
+
 function startCreateComfy(): void {
+  closeAllDrafts();
   comfyDraft.value = {
     id: createUid('comfy'),
     isNew: true,
@@ -469,6 +477,7 @@ function startCreateComfy(): void {
 }
 
 function startEditComfy(conn: ComfyConnection): void {
+  closeAllDrafts();
   comfyDraft.value = {
     id: conn.id,
     isNew: false,
@@ -592,8 +601,7 @@ const openaiResolvedPreview = computed<{
 });
 
 function startCreateOpenAi(): void {
-  invalidateOpenAiTest();
-  openaiTestResult.value = null;
+  closeAllDrafts();
   openaiDraft.value = {
     id: createUid('openai'),
     isNew: true,
@@ -606,8 +614,7 @@ function startCreateOpenAi(): void {
 }
 
 function startEditOpenAi(conn: OpenAiImageConnection): void {
-  invalidateOpenAiTest();
-  openaiTestResult.value = null;
+  closeAllDrafts();
   openaiDraft.value = {
     id: conn.id,
     isNew: false,
@@ -756,897 +763,901 @@ async function deleteImageConnection(conn: ImageConnection): Promise<void> {
     toast.success(`已删除「${conn.name}」并清理本机密钥`);
   }
 }
+function closeAllDrafts(): void {
+  cancelLlmEdit();
+  cancelNaiEdit();
+  cancelComfyEdit();
+  cancelOpenAiEdit();
+}
+
+const isInSubPage = computed(() =>
+  Boolean(llmDraft.value || naiDraft.value || comfyDraft.value || openaiDraft.value),
+);
 </script>
 
 <template>
   <div class="ink-page" data-ink-page="connections">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <h2 class="ink-page-title">API 连接</h2>
-      </div>
-    </header>
-
-    <!-- ================================================================== -->
-    <!-- Group 1: Independent Prompt LLM Connections                        -->
-    <!-- ================================================================== -->
-    <section class="ink-section ink-section--flush" data-ink-section="llm">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="sparkles" :size="15" />
-          <span>提示词 LLM</span>
-        </h3>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="add-llm"
-          @click="startCreateLlm"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新建渠道</span>
-        </InkButton>
-      </div>
-
-      <InkEmptyState
-        v-if="llmConnections.length === 0 && !llmDraft"
-        compact
-        icon="sparkles"
-        title="暂无提示词 LLM 渠道"
-      >
-        <InkButton variant="primary" size="sm" @click="startCreateLlm">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建渠道</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <div v-else-if="llmConnections.length > 0" class="ink-list">
-        <div
-          v-for="conn in llmConnections"
-          :key="conn.id"
-          class="ink-list-row"
-          :class="{ 'ink-list-row--editing': llmDraft?.id === conn.id }"
-          :data-ink-llm-id="conn.id"
-        >
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ conn.name }}</span>
-              <span
-                v-if="settings.activeLlmConnectionId === conn.id"
-                class="ink-badge ink-badge--accent"
-              >
-                当前默认
-              </span>
-              <span class="ink-badge ink-badge--muted">
-                {{ conn.mode === 'st_main' ? '跟随酒馆主 API' : '自定义反代' }}
-              </span>
-              <span
-                v-if="conn.mode === 'custom'"
-                class="ink-badge"
-                :class="
-                  hasLocalSecret(llmSecretKey(conn.id))
-                    ? 'ink-badge--success'
-                    : 'ink-badge--warning'
-                "
-              >
-                {{ hasLocalSecret(llmSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-              </span>
-            </div>
-            <div class="ink-list-meta">
-              <span v-if="conn.mode === 'custom'" class="ink-list-mono">
-                {{ conn.baseUrl || '未填 Base URL' }}
-              </span>
-              <span v-if="conn.model">模型：{{ conn.model }}</span>
-              <span>{{ conn.stream ? '流式收齐' : '非流式' }}</span>
-              <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
-            </div>
-          </div>
-
-          <div class="ink-list-actions">
-            <InkButton
-              v-if="settings.activeLlmConnectionId !== conn.id"
-              variant="ghost"
-              size="sm"
-              data-ink-action="set-default-llm"
-              @click="setDefaultLlm(conn)"
-            >
-              设为默认
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-llm"
-              @click="startEditLlm(conn)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-llm"
-              @click="deleteLlmConnection(conn)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
-          </div>
+    <template v-if="!isInSubPage">
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">API 连接</h2>
         </div>
-      </div>
+      </header>
 
-      <!-- LLM Editor -->
-      <div v-if="llmDraft" class="ink-editor" data-ink-editor="llm">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ llmDraft.isNew ? '新建提示词 LLM 渠道' : '编辑提示词 LLM 渠道' }}
-          </h4>
-          <InkButton variant="ghost" size="sm" icon-only aria-label="取消编辑" @click="cancelLlmEdit">
-            <SvgIcon name="close" :size="15" />
-          </InkButton>
-        </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="llmDraft.name"
-            label="渠道名称"
-            placeholder="例如：DeepSeek / Claude 反代"
-          />
-
-          <div class="ink-field">
-            <span class="ink-field-label">接入模式</span>
-            <div class="ink-segmented" role="radiogroup" aria-label="LLM 接入模式">
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'custom' }"
-                data-ink-llm-mode="custom"
-                @click="handleLlmModeChange('custom')"
-              >
-                自定义 OpenAI 兼容反代
-              </button>
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'st_main' }"
-                data-ink-llm-mode="st_main"
-                @click="handleLlmModeChange('st_main')"
-              >
-                跟随酒馆主 API
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="llmDraft.mode === 'st_main'" class="ink-callout ink-callout--info">
-          <SvgIcon name="info" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>仅复用酒馆主 API 连接与鉴权，不携带主聊天记录。</span>
-          </div>
-        </div>
-
-        <template v-else>
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="llmDraft.baseUrl"
-              type="url"
-              label="Base URL（OpenAI 兼容地址）"
-              placeholder="https://api.example.com/v1"
-              data-ink-input="llm-base-url"
-            />
-            <InkInput
-              v-model="llmDraft.secret"
-              type="password"
-              label="API Key（本机保存）"
-              placeholder="sk-..."
-              autocomplete="off"
-              hint="仅存本机浏览器，不随设置导出"
-              data-ink-input="llm-secret"
-            />
-          </div>
-        </template>
-
-        <div class="ink-inline-row">
-          <div class="ink-inline-grow">
-            <InkInput
-              v-model="llmDraft.model"
-              label="模型名称"
-              placeholder="例如：gpt-4o-mini / claude-sonnet-4-5"
-              data-ink-input="llm-model"
-            />
-          </div>
+      <!-- ================================================================== -->
+      <!-- Group 1: Independent Prompt LLM Connections                        -->
+      <!-- ================================================================== -->
+      <section class="ink-section ink-section--flush" data-ink-section="llm">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="sparkles" :size="15" />
+            <span>提示词 LLM</span>
+          </h3>
           <InkButton
             variant="secondary"
-            size="md"
-            :loading="fetchingModels"
-            data-ink-action="fetch-llm-models"
-            @click="handleFetchLlmModels"
+            size="sm"
+            data-ink-action="add-llm"
+            @click="startCreateLlm"
           >
-            <SvgIcon name="refresh" :size="14" />
-            <span>拉取模型</span>
+            <SvgIcon name="plus" :size="14" />
+            <span>新建渠道</span>
           </InkButton>
+        </div>
+
+        <InkEmptyState
+          v-if="llmConnections.length === 0"
+          compact
+          icon="sparkles"
+          title="暂无提示词 LLM 渠道"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateLlm">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建渠道</span>
+          </InkButton>
+        </InkEmptyState>
+
+        <div v-else class="ink-list">
+          <div
+            v-for="conn in llmConnections"
+            :key="conn.id"
+            class="ink-list-row"
+            :data-ink-llm-id="conn.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ conn.name }}</span>
+                <span
+                  v-if="settings.activeLlmConnectionId === conn.id"
+                  class="ink-badge ink-badge--accent"
+                >
+                  当前默认
+                </span>
+                <span class="ink-badge ink-badge--muted">
+                  {{ conn.mode === 'st_main' ? '跟随酒馆主 API' : '自定义反代' }}
+                </span>
+                <span
+                  v-if="conn.mode === 'custom'"
+                  class="ink-badge"
+                  :class="
+                    hasLocalSecret(llmSecretKey(conn.id))
+                      ? 'ink-badge--success'
+                      : 'ink-badge--warning'
+                  "
+                >
+                  {{ hasLocalSecret(llmSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span v-if="conn.mode === 'custom'" class="ink-list-mono">
+                  {{ conn.baseUrl || '未填 Base URL' }}
+                </span>
+                <span v-if="conn.model">模型：{{ conn.model }}</span>
+                <span>{{ conn.stream ? '流式收齐' : '非流式' }}</span>
+                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="settings.activeLlmConnectionId !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-default-llm"
+                @click="setDefaultLlm(conn)"
+              >
+                设为默认
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-llm"
+                @click="startEditLlm(conn)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-llm"
+                @click="deleteLlmConnection(conn)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- Group 2: NovelAI Sites (V4.5 / V5 ONLY)                            -->
+      <!-- ================================================================== -->
+      <section class="ink-section" data-ink-section="nai">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="image" :size="15" />
+            <span>NovelAI</span>
+          </h3>
           <InkButton
             variant="secondary"
-            size="md"
-            :loading="testingLlm"
-            data-ink-action="test-llm"
-            @click="handleTestLlmConnection"
+            size="sm"
+            data-ink-action="add-nai"
+            @click="startCreateNai"
           >
-            <SvgIcon name="check" :size="14" />
-            <span>连通性测试</span>
+            <SvgIcon name="plus" :size="14" />
+            <span>新建站点</span>
           </InkButton>
         </div>
 
-        <InkSelect
-          v-if="fetchedModelOptions.length > 0"
-          :model-value="llmDraft.model"
-          :options="fetchedModelOptions"
-          label="从已拉取列表快速选择模型"
-          placeholder="选择一个模型..."
-          @update:model-value="(val) => { if (llmDraft) llmDraft.model = String(val); }"
-        />
-
-        <div
-          v-if="llmTestResult"
-          class="ink-callout"
-          :class="llmTestResult.ok ? 'ink-callout--accent' : 'ink-callout--danger'"
-          data-ink-llm-test-result
+        <InkEmptyState
+          v-if="naiConnections.length === 0"
+          compact
+          icon="image"
+          title="暂无 NovelAI 站点"
         >
-          <SvgIcon :name="llmTestResult.ok ? 'check' : 'alert'" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>{{ llmTestResult.message }}</span>
-          </div>
-        </div>
-
-        <InkSwitch
-          v-model="llmDraft.stream"
-          label="流式接收响应"
-          description="推荐开启，减少网关超时"
-        />
-
-        <div class="ink-editor-grid ink-editor-grid--3">
-          <InkInput
-            v-model="llmDraft.temperature"
-            type="number"
-            label="温度 (Temperature)"
-            :min="0"
-            :max="2"
-            step="0.1"
-          />
-          <InkInput
-            v-model="llmDraft.maxTokens"
-            type="number"
-            label="最大输出 Token"
-            :min="1"
-            :max="1000000"
-            step="128"
-          />
-          <InkInput
-            v-model="llmDraft.timeoutSec"
-            type="number"
-            label="超时时间（秒）"
-            :min="1"
-            :max="3600"
-            step="10"
-          />
-        </div>
-
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="cancelLlmEdit">取消</InkButton>
-          <InkButton variant="primary" size="sm" data-ink-action="save-llm" @click="saveLlmDraft">
-            保存渠道
+          <InkButton variant="primary" size="sm" @click="startCreateNai">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建站点</span>
           </InkButton>
-        </div>
-      </div>
-    </section>
+        </InkEmptyState>
 
-    <!-- ================================================================== -->
-    <!-- Group 2: NovelAI Sites (V4.5 / V5 ONLY)                            -->
-    <!-- ================================================================== -->
-    <section class="ink-section" data-ink-section="nai">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="image" :size="15" />
-          <span>NovelAI</span>
-        </h3>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="add-nai"
-          @click="startCreateNai"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新建站点</span>
-        </InkButton>
-      </div>
-
-      <InkEmptyState
-        v-if="naiConnections.length === 0 && !naiDraft"
-        compact
-        icon="image"
-        title="暂无 NovelAI 站点"
-      >
-        <InkButton variant="primary" size="sm" @click="startCreateNai">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建站点</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <div v-else-if="naiConnections.length > 0" class="ink-list">
-        <div
-          v-for="conn in naiConnections"
-          :key="conn.id"
-          class="ink-list-row"
-          :class="{ 'ink-list-row--editing': naiDraft?.id === conn.id }"
-          :data-ink-nai-id="conn.id"
-        >
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ conn.name }}</span>
-              <span
-                v-if="defaultImageConnectionId('nai') === conn.id"
-                class="ink-badge ink-badge--accent"
-              >
-                默认
-              </span>
-              <span
-                class="ink-badge"
-                :class="
-                  hasLocalSecret(naiSecretKey(conn.id))
-                    ? 'ink-badge--success'
-                    : 'ink-badge--warning'
-                "
-              >
-                {{ hasLocalSecret(naiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-              </span>
-            </div>
-            <div class="ink-list-meta">
-              <span class="ink-list-mono">{{ conn.endpoint }}</span>
-              <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
-              <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
-            </div>
-          </div>
-
-          <div class="ink-list-actions">
-            <InkButton
-              v-if="defaultImageConnectionId('nai') !== conn.id"
-              variant="ghost"
-              size="sm"
-              data-ink-action="set-default-nai"
-              @click="setDefaultImageConnection(conn)"
-            >
-              设为默认
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-nai"
-              @click="startEditNai(conn)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-nai"
-              @click="deleteImageConnection(conn)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
-          </div>
-        </div>
-      </div>
-
-      <!-- NAI Editor -->
-      <div v-if="naiDraft" class="ink-editor" data-ink-editor="nai">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ naiDraft.isNew ? '新建 NovelAI 站点' : '编辑 NovelAI 站点' }}
-          </h4>
-          <InkButton variant="ghost" size="sm" icon-only aria-label="取消编辑" @click="naiDraft = null">
-            <SvgIcon name="close" :size="15" />
-          </InkButton>
-        </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="naiDraft.name"
-            label="站点名称"
-            placeholder="例如：NovelAI 官方 / 第三方反代站"
-          />
-          <InkInput
-            v-model="naiDraft.endpoint"
-            type="url"
-            label="站点地址"
-            placeholder="https://image.novelai.net"
-            data-ink-input="nai-endpoint"
-          />
-        </div>
-
-        <InkSwitch
-          v-model="naiDraft.autoAppendPath"
-          label="自动补全 /ai/generate-image"
-        />
-
-        <div class="ink-endpoint-preview" data-ink-nai-resolved>
-          <span class="ink-endpoint-preview-label">实际请求地址预览</span>
-          <span
-            :class="
-              naiResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
-            "
+        <div v-else class="ink-list">
+          <div
+            v-for="conn in naiConnections"
+            :key="conn.id"
+            class="ink-list-row"
+            :data-ink-nai-id="conn.id"
           >
-            {{ naiResolvedPreview.text }}
-          </span>
-        </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="naiDraft.secret"
-            type="password"
-            label="NovelAI API Key / Persistent Token"
-            placeholder="pst-..."
-            autocomplete="off"
-            hint="仅存本机浏览器，不随设置导出"
-            data-ink-input="nai-secret"
-          />
-          <InkInput
-            v-model="naiDraft.timeoutSec"
-            type="number"
-            label="超时时间（秒）"
-            :min="1"
-            :max="3600"
-            step="10"
-          />
-        </div>
-
-        <div class="ink-callout ink-callout--warning">
-          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>第三方兼容站由浏览器直连，需目标站点开启 CORS 跨域或同源反代。</span>
-          </div>
-        </div>
-
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="naiDraft = null">取消</InkButton>
-          <InkButton variant="primary" size="sm" data-ink-action="save-nai" @click="saveNaiDraft">
-            保存站点
-          </InkButton>
-        </div>
-      </div>
-    </section>
-
-    <!-- ================================================================== -->
-    <!-- Group 3: ComfyUI Servers                                           -->
-    <!-- ================================================================== -->
-    <section class="ink-section" data-ink-section="comfyui">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="sliders" :size="15" />
-          <span>ComfyUI</span>
-        </h3>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="add-comfy"
-          @click="startCreateComfy"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新建连接</span>
-        </InkButton>
-      </div>
-
-      <InkEmptyState
-        v-if="comfyConnections.length === 0 && !comfyDraft"
-        compact
-        icon="sliders"
-        title="暂无 ComfyUI 连接"
-      >
-        <InkButton variant="primary" size="sm" @click="startCreateComfy">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建连接</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <div v-else-if="comfyConnections.length > 0" class="ink-list">
-        <div
-          v-for="conn in comfyConnections"
-          :key="conn.id"
-          class="ink-list-row"
-          :class="{ 'ink-list-row--editing': comfyDraft?.id === conn.id }"
-          :data-ink-comfy-id="conn.id"
-        >
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ conn.name }}</span>
-              <span
-                v-if="defaultImageConnectionId('comfyui') === conn.id"
-                class="ink-badge ink-badge--accent"
-              >
-                默认
-              </span>
-              <span class="ink-badge ink-badge--info">
-                {{ conn.channel === 'st_proxy' ? '酒馆代理（免 CORS）' : '浏览器直连' }}
-              </span>
-              <span
-                v-if="conn.channel === 'direct' && conn.authHeaderName"
-                class="ink-badge"
-                :class="
-                  hasLocalSecret(comfySecretKey(conn.id))
-                    ? 'ink-badge--success'
-                    : 'ink-badge--muted'
-                "
-              >
-                {{
-                  hasLocalSecret(comfySecretKey(conn.id))
-                    ? `鉴权头 ${conn.authHeaderName}`
-                    : '未填鉴权值'
-                }}
-              </span>
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ conn.name }}</span>
+                <span
+                  v-if="defaultImageConnectionId('nai') === conn.id"
+                  class="ink-badge ink-badge--accent"
+                >
+                  默认
+                </span>
+                <span
+                  class="ink-badge"
+                  :class="
+                    hasLocalSecret(naiSecretKey(conn.id))
+                      ? 'ink-badge--success'
+                      : 'ink-badge--warning'
+                  "
+                >
+                  {{ hasLocalSecret(naiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+              </div>
             </div>
-            <div class="ink-list-meta">
-              <span class="ink-list-mono">{{ conn.endpoint }}</span>
-              <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="defaultImageConnectionId('nai') !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-default-nai"
+                @click="setDefaultImageConnection(conn)"
+              >
+                设为默认
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-nai"
+                @click="startEditNai(conn)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-nai"
+                @click="deleteImageConnection(conn)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
             </div>
           </div>
-
-          <div class="ink-list-actions">
-            <InkButton
-              v-if="defaultImageConnectionId('comfyui') !== conn.id"
-              variant="ghost"
-              size="sm"
-              data-ink-action="set-default-comfy"
-              @click="setDefaultImageConnection(conn)"
-            >
-              设为默认
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-comfy"
-              @click="startEditComfy(conn)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-comfy"
-              @click="deleteImageConnection(conn)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
-          </div>
         </div>
-      </div>
+      </section>
 
-      <!-- ComfyUI Editor -->
-      <div v-if="comfyDraft" class="ink-editor" data-ink-editor="comfyui">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ comfyDraft.isNew ? '新建 ComfyUI 服务器' : '编辑 ComfyUI 服务器' }}
-          </h4>
-          <InkButton variant="ghost" size="sm" icon-only aria-label="取消编辑" @click="comfyDraft = null">
-            <SvgIcon name="close" :size="15" />
+      <!-- ================================================================== -->
+      <!-- Group 3: ComfyUI Servers                                           -->
+      <!-- ================================================================== -->
+      <section class="ink-section" data-ink-section="comfyui">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="sliders" :size="15" />
+            <span>ComfyUI</span>
+          </h3>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="add-comfy"
+            @click="startCreateComfy"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建连接</span>
           </InkButton>
         </div>
 
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="comfyDraft.name"
-            label="连接名称"
-            placeholder="例如：本机 ComfyUI / 远端租卡机"
-          />
-
-          <div class="ink-field">
-            <span class="ink-field-label">连接通道</span>
-            <div class="ink-segmented" role="radiogroup" aria-label="ComfyUI 连接通道">
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'st_proxy' }"
-                data-ink-comfy-channel="st_proxy"
-                @click="comfyDraft.channel = 'st_proxy'"
-              >
-                酒馆代理（默认推荐）
-              </button>
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'direct' }"
-                data-ink-comfy-channel="direct"
-                @click="comfyDraft.channel = 'direct'"
-              >
-                浏览器直连
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div
-          class="ink-callout"
-          :class="comfyDraft.channel === 'st_proxy' ? 'ink-callout--info' : 'ink-callout--warning'"
+        <InkEmptyState
+          v-if="comfyConnections.length === 0"
+          compact
+          icon="sliders"
+          title="暂无 ComfyUI 连接"
         >
-          <SvgIcon
-            :name="comfyDraft.channel === 'st_proxy' ? 'info' : 'alert'"
-            :size="15"
-            class="ink-callout-icon"
-          />
-          <div class="ink-callout-body">
-            <span v-if="comfyDraft.channel === 'st_proxy'">
-              经酒馆服务端代理转发，无需在 ComfyUI 开启跨域。
-            </span>
-            <span v-else>
-              需 ComfyUI 开启 --enable-cors-header；取消时按 prompt_id 精准撤回，不误删他人任务。
-            </span>
-          </div>
-        </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="comfyDraft.endpoint"
-            type="url"
-            label="ComfyUI 服务器地址"
-            placeholder="http://127.0.0.1:8188"
-            data-ink-input="comfy-endpoint"
-          />
-          <InkInput
-            v-model="comfyDraft.timeoutSec"
-            type="number"
-            label="超时时间（秒）"
-            :min="1"
-            :max="3600"
-            step="10"
-          />
-        </div>
-
-        <div v-if="comfyDraft.channel === 'direct'" class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="comfyDraft.authHeaderName"
-            label="自定义鉴权请求头名称（可选）"
-            placeholder="例如：Authorization 或 X-API-Key"
-            data-ink-input="comfy-auth-header"
-          />
-          <InkInput
-            v-model="comfyDraft.secret"
-            type="password"
-            label="本机鉴权值（可选）"
-            placeholder="Bearer xxx 或密钥值"
-            autocomplete="off"
-            hint="仅存本机浏览器，不随设置导出"
-            data-ink-input="comfy-secret"
-          />
-        </div>
-
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="comfyDraft = null">取消</InkButton>
-          <InkButton variant="primary" size="sm" data-ink-action="save-comfy" @click="saveComfyDraft">
-            保存连接
+          <InkButton variant="primary" size="sm" @click="startCreateComfy">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建连接</span>
           </InkButton>
-        </div>
-      </div>
-    </section>
+        </InkEmptyState>
 
-    <!-- ================================================================== -->
-    <!-- Group 4: OpenAI-Compatible Image Connections                       -->
-    <!-- ================================================================== -->
-    <section class="ink-section" data-ink-section="openai">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="link" :size="15" />
-          <span>OpenAI 兼容生图</span>
-        </h3>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="add-openai"
-          @click="startCreateOpenAi"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新建连接</span>
-        </InkButton>
-      </div>
-
-      <InkEmptyState
-        v-if="openaiConnections.length === 0 && !openaiDraft"
-        compact
-        icon="link"
-        title="暂无 OpenAI 兼容生图连接"
-      >
-        <InkButton variant="primary" size="sm" @click="startCreateOpenAi">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建连接</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <div v-else-if="openaiConnections.length > 0" class="ink-list">
-        <div
-          v-for="conn in openaiConnections"
-          :key="conn.id"
-          class="ink-list-row"
-          :class="{ 'ink-list-row--editing': openaiDraft?.id === conn.id }"
-          :data-ink-openai-id="conn.id"
-        >
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ conn.name }}</span>
-              <span
-                v-if="defaultImageConnectionId('openai') === conn.id"
-                class="ink-badge ink-badge--accent"
-              >
-                默认
-              </span>
-              <span
-                class="ink-badge"
-                :class="
-                  hasLocalSecret(openaiSecretKey(conn.id))
-                    ? 'ink-badge--success'
-                    : 'ink-badge--warning'
-                "
-              >
-                {{ hasLocalSecret(openaiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-              </span>
+        <div v-else class="ink-list">
+          <div
+            v-for="conn in comfyConnections"
+            :key="conn.id"
+            class="ink-list-row"
+            :data-ink-comfy-id="conn.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ conn.name }}</span>
+                <span
+                  v-if="defaultImageConnectionId('comfyui') === conn.id"
+                  class="ink-badge ink-badge--accent"
+                >
+                  默认
+                </span>
+                <span class="ink-badge ink-badge--info">
+                  {{ conn.channel === 'st_proxy' ? '酒馆代理（免 CORS）' : '浏览器直连' }}
+                </span>
+                <span
+                  v-if="conn.channel === 'direct' && conn.authHeaderName"
+                  class="ink-badge"
+                  :class="
+                    hasLocalSecret(comfySecretKey(conn.id))
+                      ? 'ink-badge--success'
+                      : 'ink-badge--muted'
+                  "
+                >
+                  {{
+                    hasLocalSecret(comfySecretKey(conn.id))
+                      ? `鉴权头 ${conn.authHeaderName}`
+                      : '未填鉴权值'
+                  }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+              </div>
             </div>
-            <div class="ink-list-meta">
-              <span class="ink-list-mono">{{ conn.endpoint }}</span>
-              <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
-              <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="defaultImageConnectionId('comfyui') !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-default-comfy"
+                @click="setDefaultImageConnection(conn)"
+              >
+                设为默认
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-comfy"
+                @click="startEditComfy(conn)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-comfy"
+                @click="deleteImageConnection(conn)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
             </div>
           </div>
-
-          <div class="ink-list-actions">
-            <InkButton
-              v-if="defaultImageConnectionId('openai') !== conn.id"
-              variant="ghost"
-              size="sm"
-              data-ink-action="set-default-openai"
-              @click="setDefaultImageConnection(conn)"
-            >
-              设为默认
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-openai"
-              @click="startEditOpenAi(conn)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-openai"
-              @click="deleteImageConnection(conn)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
-          </div>
         </div>
-      </div>
+      </section>
 
-      <!-- OpenAI Image Editor -->
-      <div v-if="openaiDraft" class="ink-editor" data-ink-editor="openai">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ openaiDraft.isNew ? '新建 OpenAI 兼容生图连接' : '编辑 OpenAI 兼容生图连接' }}
-          </h4>
-          <InkButton variant="ghost" size="sm" icon-only aria-label="取消编辑" @click="cancelOpenAiEdit">
-            <SvgIcon name="close" :size="15" />
+      <!-- ================================================================== -->
+      <!-- Group 4: OpenAI-Compatible Image Connections                       -->
+      <!-- ================================================================== -->
+      <section class="ink-section" data-ink-section="openai">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="link" :size="15" />
+            <span>OpenAI 兼容生图</span>
+          </h3>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="add-openai"
+            @click="startCreateOpenAi"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建连接</span>
           </InkButton>
         </div>
 
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="openaiDraft.name"
-            label="连接名称"
-            placeholder="例如：Nano Banana 中转 / Grok / OpenAI 官方"
-            data-ink-input="openai-name"
-          />
-          <InkInput
-            v-model="openaiDraft.endpoint"
-            type="url"
-            label="Base URL"
-            placeholder="https://api.openai.com/v1 或 https://api.x.ai/v1 或中转站地址"
-            data-ink-input="openai-endpoint"
-          />
-        </div>
+        <InkEmptyState
+          v-if="openaiConnections.length === 0"
+          compact
+          icon="link"
+          title="暂无 OpenAI 兼容生图连接"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateOpenAi">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建连接</span>
+          </InkButton>
+        </InkEmptyState>
 
-        <InkSwitch
-          v-model="openaiDraft.autoAppendPath"
-          label="自动补全 /images/generations 或 /chat/completions"
-          data-ink-switch="openai-auto-append"
+        <div v-else class="ink-list">
+          <div
+            v-for="conn in openaiConnections"
+            :key="conn.id"
+            class="ink-list-row"
+            :data-ink-openai-id="conn.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ conn.name }}</span>
+                <span
+                  v-if="defaultImageConnectionId('openai') === conn.id"
+                  class="ink-badge ink-badge--accent"
+                >
+                  默认
+                </span>
+                <span
+                  class="ink-badge"
+                  :class="
+                    hasLocalSecret(openaiSecretKey(conn.id))
+                      ? 'ink-badge--success'
+                      : 'ink-badge--warning'
+                  "
+                >
+                  {{ hasLocalSecret(openaiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="defaultImageConnectionId('openai') !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-default-openai"
+                @click="setDefaultImageConnection(conn)"
+              >
+                设为默认
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-openai"
+                @click="startEditOpenAi(conn)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-openai"
+                @click="deleteImageConnection(conn)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+    </template>
+
+    <!-- ================================================================== -->
+    <!-- Sub-page 1: LLM Editor                                             -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-else-if="llmDraft"
+      subtitle="API 连接 · 提示词 LLM"
+      :title="llmDraft.isNew ? '新建提示词 LLM 渠道' : '编辑提示词 LLM 渠道'"
+      data-ink-editor="llm"
+      @back="cancelLlmEdit"
+    >
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="llmDraft.name"
+          label="渠道名称"
+          placeholder="例如：DeepSeek / Claude 反代"
         />
 
-        <div class="ink-endpoint-preview ink-endpoint-preview--stack" data-ink-openai-resolved>
-          <template v-if="openaiResolvedPreview.ok">
-            <div class="ink-endpoint-preview-row">
-              <span class="ink-endpoint-preview-label">Images API 预览</span>
-              <span class="ink-endpoint-preview-url" data-ink-openai-preview-images>
-                {{ openaiResolvedPreview.imagesUrl }}
-              </span>
-            </div>
-            <div class="ink-endpoint-preview-row">
-              <span class="ink-endpoint-preview-label">Chat 生图预览</span>
-              <span class="ink-endpoint-preview-url" data-ink-openai-preview-chat>
-                {{ openaiResolvedPreview.chatUrl }}
-              </span>
-            </div>
-          </template>
-          <span v-else class="ink-endpoint-preview-err">{{ openaiResolvedPreview.error }}</span>
+        <div class="ink-field">
+          <span class="ink-field-label">接入模式</span>
+          <div class="ink-segmented" role="radiogroup" aria-label="LLM 接入模式">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'custom' }"
+              data-ink-llm-mode="custom"
+              @click="handleLlmModeChange('custom')"
+            >
+              自定义 OpenAI 兼容反代
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': llmDraft.mode === 'st_main' }"
+              data-ink-llm-mode="st_main"
+              @click="handleLlmModeChange('st_main')"
+            >
+              跟随酒馆主 API
+            </button>
+          </div>
         </div>
+      </div>
 
+      <div v-if="llmDraft.mode === 'st_main'" class="ink-callout ink-callout--info">
+        <SvgIcon name="info" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>仅复用酒馆主 API 连接与鉴权，不携带主聊天记录。</span>
+        </div>
+      </div>
+
+      <template v-else>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkInput
-            v-model="openaiDraft.secret"
+            v-model="llmDraft.baseUrl"
+            type="url"
+            label="Base URL（OpenAI 兼容地址）"
+            placeholder="https://api.example.com/v1"
+            data-ink-input="llm-base-url"
+          />
+          <InkInput
+            v-model="llmDraft.secret"
             type="password"
             label="API Key（本机保存）"
             placeholder="sk-..."
             autocomplete="off"
             hint="仅存本机浏览器，不随设置导出"
-            data-ink-input="openai-secret"
+            data-ink-input="llm-secret"
           />
+        </div>
+      </template>
+
+      <div class="ink-inline-row">
+        <div class="ink-inline-grow">
           <InkInput
-            v-model="openaiDraft.timeoutSec"
-            type="number"
-            label="超时时间（秒）"
-            :min="1"
-            :max="3600"
-            step="10"
+            v-model="llmDraft.model"
+            label="模型名称"
+            placeholder="例如：gpt-4o-mini / claude-sonnet-4-5"
+            data-ink-input="llm-model"
           />
         </div>
-
-        <div class="ink-page-actions">
-          <InkButton
-            variant="secondary"
-            size="sm"
-            :loading="testingOpenAi"
-            data-ink-action="test-openai-models"
-            @click="handleTestOpenAiModels"
-          >
-            <SvgIcon name="refresh" :size="13" />
-            <span>测试并拉取模型</span>
-          </InkButton>
-        </div>
-
-        <div
-          v-if="openaiTestResult"
-          class="ink-callout"
-          :class="openaiTestResult.ok ? 'ink-callout--accent' : 'ink-callout--danger'"
-          data-ink-openai-test-result
+        <InkButton
+          variant="secondary"
+          size="md"
+          :loading="fetchingModels"
+          data-ink-action="fetch-llm-models"
+          @click="handleFetchLlmModels"
         >
-          <SvgIcon
-            :name="openaiTestResult.ok ? 'check' : 'alert'"
-            :size="15"
-            class="ink-callout-icon"
-          />
-          <div class="ink-callout-body">
-            <span class="ink-callout-title">{{ openaiTestResult.message }}</span>
-            <span
-              v-if="openaiTestResult.models && openaiTestResult.models.length > 0"
-              class="ink-list-mono"
-            >
-              {{ openaiTestResult.models.slice(0, 12).join(', ')
-              }}{{ openaiTestResult.models.length > 12 ? ` …（共 ${openaiTestResult.models.length} 个）` : '' }}
-            </span>
-          </div>
-        </div>
+          <SvgIcon name="refresh" :size="14" />
+          <span>拉取模型</span>
+        </InkButton>
+        <InkButton
+          variant="secondary"
+          size="md"
+          :loading="testingLlm"
+          data-ink-action="test-llm"
+          @click="handleTestLlmConnection"
+        >
+          <SvgIcon name="check" :size="14" />
+          <span>连通性测试</span>
+        </InkButton>
+      </div>
 
-        <div class="ink-callout ink-callout--warning">
-          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>由浏览器直连目标接口，需目标站点开启 CORS 跨域或通过同源反代访问。</span>
-          </div>
-        </div>
+      <InkSelect
+        v-if="fetchedModelOptions.length > 0"
+        :model-value="llmDraft.model"
+        :options="fetchedModelOptions"
+        label="从已拉取列表快速选择模型"
+        placeholder="选择一个模型..."
+        @update:model-value="(val) => { if (llmDraft) llmDraft.model = String(val); }"
+      />
 
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="cancelOpenAiEdit">取消</InkButton>
-          <InkButton variant="primary" size="sm" data-ink-action="save-openai" @click="saveOpenAiDraft">
-            保存连接
-          </InkButton>
+      <div
+        v-if="llmTestResult"
+        class="ink-callout"
+        :class="llmTestResult.ok ? 'ink-callout--accent' : 'ink-callout--danger'"
+        data-ink-llm-test-result
+      >
+        <SvgIcon :name="llmTestResult.ok ? 'check' : 'alert'" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>{{ llmTestResult.message }}</span>
         </div>
       </div>
-    </section>
+
+      <InkSwitch
+        v-model="llmDraft.stream"
+        label="流式接收响应"
+        description="推荐开启，减少网关超时"
+      />
+
+      <div class="ink-editor-grid ink-editor-grid--3">
+        <InkInput
+          v-model="llmDraft.temperature"
+          type="number"
+          label="温度 (Temperature)"
+          :min="0"
+          :max="2"
+          step="0.1"
+        />
+        <InkInput
+          v-model="llmDraft.maxTokens"
+          type="number"
+          label="最大输出 Token"
+          :min="1"
+          :max="1000000"
+          step="128"
+        />
+        <InkInput
+          v-model="llmDraft.timeoutSec"
+          type="number"
+          label="超时时间（秒）"
+          :min="1"
+          :max="3600"
+          step="10"
+        />
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelLlmEdit">取消</InkButton>
+        <InkButton variant="primary" size="sm" data-ink-action="save-llm" @click="saveLlmDraft">
+          保存渠道
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- ================================================================== -->
+    <!-- Sub-page 2: NovelAI Editor                                         -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-else-if="naiDraft"
+      subtitle="API 连接 · NovelAI"
+      :title="naiDraft.isNew ? '新建 NovelAI 站点' : '编辑 NovelAI 站点'"
+      data-ink-editor="nai"
+      @back="cancelNaiEdit"
+    >
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="naiDraft.name"
+          label="站点名称"
+          placeholder="例如：NovelAI 官方 / 第三方反代站"
+        />
+        <InkInput
+          v-model="naiDraft.endpoint"
+          type="url"
+          label="站点地址"
+          placeholder="https://image.novelai.net"
+          data-ink-input="nai-endpoint"
+        />
+      </div>
+
+      <InkSwitch
+        v-model="naiDraft.autoAppendPath"
+        label="自动补全 /ai/generate-image"
+      />
+
+      <div class="ink-endpoint-preview" data-ink-nai-resolved>
+        <span class="ink-endpoint-preview-label">实际请求地址预览</span>
+        <span
+          :class="
+            naiResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
+          "
+        >
+          {{ naiResolvedPreview.text }}
+        </span>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="naiDraft.secret"
+          type="password"
+          label="NovelAI API Key / Persistent Token"
+          placeholder="pst-..."
+          autocomplete="off"
+          hint="仅存本机浏览器，不随设置导出"
+          data-ink-input="nai-secret"
+        />
+        <InkInput
+          v-model="naiDraft.timeoutSec"
+          type="number"
+          label="超时时间（秒）"
+          :min="1"
+          :max="3600"
+          step="10"
+        />
+      </div>
+
+      <div class="ink-callout ink-callout--warning">
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>第三方兼容站由浏览器直连，需目标站点开启 CORS 跨域或同源反代。</span>
+        </div>
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelNaiEdit">取消</InkButton>
+        <InkButton variant="primary" size="sm" data-ink-action="save-nai" @click="saveNaiDraft">
+          保存站点
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- ================================================================== -->
+    <!-- Sub-page 3: ComfyUI Editor                                         -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-else-if="comfyDraft"
+      subtitle="API 连接 · ComfyUI"
+      :title="comfyDraft.isNew ? '新建 ComfyUI 服务器' : '编辑 ComfyUI 服务器'"
+      data-ink-editor="comfyui"
+      @back="cancelComfyEdit"
+    >
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="comfyDraft.name"
+          label="连接名称"
+          placeholder="例如：本机 ComfyUI / 远端租卡机"
+        />
+
+        <div class="ink-field">
+          <span class="ink-field-label">连接通道</span>
+          <div class="ink-segmented" role="radiogroup" aria-label="ComfyUI 连接通道">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'st_proxy' }"
+              data-ink-comfy-channel="st_proxy"
+              @click="comfyDraft.channel = 'st_proxy'"
+            >
+              酒馆代理（默认推荐）
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'direct' }"
+              data-ink-comfy-channel="direct"
+              @click="comfyDraft.channel = 'direct'"
+            >
+              浏览器直连
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="ink-callout"
+        :class="comfyDraft.channel === 'st_proxy' ? 'ink-callout--info' : 'ink-callout--warning'"
+      >
+        <SvgIcon
+          :name="comfyDraft.channel === 'st_proxy' ? 'info' : 'alert'"
+          :size="15"
+          class="ink-callout-icon"
+        />
+        <div class="ink-callout-body">
+          <span v-if="comfyDraft.channel === 'st_proxy'">
+            经酒馆服务端代理转发，无需在 ComfyUI 开启跨域。
+          </span>
+          <span v-else>
+            需 ComfyUI 开启 --enable-cors-header；取消时按 prompt_id 精准撤回，不误删他人任务。
+          </span>
+        </div>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="comfyDraft.endpoint"
+          type="url"
+          label="ComfyUI 服务器地址"
+          placeholder="http://127.0.0.1:8188"
+          data-ink-input="comfy-endpoint"
+        />
+        <InkInput
+          v-model="comfyDraft.timeoutSec"
+          type="number"
+          label="超时时间（秒）"
+          :min="1"
+          :max="3600"
+          step="10"
+        />
+      </div>
+
+      <div v-if="comfyDraft.channel === 'direct'" class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="comfyDraft.authHeaderName"
+          label="自定义鉴权请求头名称（可选）"
+          placeholder="例如：Authorization 或 X-API-Key"
+          data-ink-input="comfy-auth-header"
+        />
+        <InkInput
+          v-model="comfyDraft.secret"
+          type="password"
+          label="本机鉴权值（可选）"
+          placeholder="Bearer xxx 或密钥值"
+          autocomplete="off"
+          hint="仅存本机浏览器，不随设置导出"
+          data-ink-input="comfy-secret"
+        />
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelComfyEdit">取消</InkButton>
+        <InkButton variant="primary" size="sm" data-ink-action="save-comfy" @click="saveComfyDraft">
+          保存连接
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- ================================================================== -->
+    <!-- Sub-page 4: OpenAI-Compatible Image Editor                         -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-else-if="openaiDraft"
+      subtitle="API 连接 · OpenAI 兼容"
+      :title="openaiDraft.isNew ? '新建 OpenAI 兼容生图连接' : '编辑 OpenAI 兼容生图连接'"
+      data-ink-editor="openai"
+      @back="cancelOpenAiEdit"
+    >
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="openaiDraft.name"
+          label="连接名称"
+          placeholder="例如：Nano Banana 中转 / Grok / OpenAI 官方"
+          data-ink-input="openai-name"
+        />
+        <InkInput
+          v-model="openaiDraft.endpoint"
+          type="url"
+          label="Base URL"
+          placeholder="https://api.openai.com/v1 或 https://api.x.ai/v1 或中转站地址"
+          data-ink-input="openai-endpoint"
+        />
+      </div>
+
+      <InkSwitch
+        v-model="openaiDraft.autoAppendPath"
+        label="自动补全 /images/generations 或 /chat/completions"
+        data-ink-switch="openai-auto-append"
+      />
+
+      <div class="ink-endpoint-preview ink-endpoint-preview--stack" data-ink-openai-resolved>
+        <template v-if="openaiResolvedPreview.ok">
+          <div class="ink-endpoint-preview-row">
+            <span class="ink-endpoint-preview-label">Images API 预览</span>
+            <span class="ink-endpoint-preview-url" data-ink-openai-preview-images>
+              {{ openaiResolvedPreview.imagesUrl }}
+            </span>
+          </div>
+          <div class="ink-endpoint-preview-row">
+            <span class="ink-endpoint-preview-label">Chat 生图预览</span>
+            <span class="ink-endpoint-preview-url" data-ink-openai-preview-chat>
+              {{ openaiResolvedPreview.chatUrl }}
+            </span>
+          </div>
+        </template>
+        <span v-else class="ink-endpoint-preview-err">{{ openaiResolvedPreview.error }}</span>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="openaiDraft.secret"
+          type="password"
+          label="API Key（本机保存）"
+          placeholder="sk-..."
+          autocomplete="off"
+          hint="仅存本机浏览器，不随设置导出"
+          data-ink-input="openai-secret"
+        />
+        <InkInput
+          v-model="openaiDraft.timeoutSec"
+          type="number"
+          label="超时时间（秒）"
+          :min="1"
+          :max="3600"
+          step="10"
+        />
+      </div>
+
+      <div class="ink-page-actions">
+        <InkButton
+          variant="secondary"
+          size="sm"
+          :loading="testingOpenAi"
+          data-ink-action="test-openai-models"
+          @click="handleTestOpenAiModels"
+        >
+          <SvgIcon name="refresh" :size="13" />
+          <span>测试并拉取模型</span>
+        </InkButton>
+      </div>
+
+      <div
+        v-if="openaiTestResult"
+        class="ink-callout"
+        :class="openaiTestResult.ok ? 'ink-callout--accent' : 'ink-callout--danger'"
+        data-ink-openai-test-result
+      >
+        <SvgIcon
+          :name="openaiTestResult.ok ? 'check' : 'alert'"
+          :size="15"
+          class="ink-callout-icon"
+        />
+        <div class="ink-callout-body">
+          <span class="ink-callout-title">{{ openaiTestResult.message }}</span>
+          <span
+            v-if="openaiTestResult.models && openaiTestResult.models.length > 0"
+            class="ink-list-mono"
+          >
+            {{ openaiTestResult.models.slice(0, 12).join(', ')
+            }}{{ openaiTestResult.models.length > 12 ? ` …（共 ${openaiTestResult.models.length} 个）` : '' }}
+          </span>
+        </div>
+      </div>
+
+      <div class="ink-callout ink-callout--warning">
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>由浏览器直连目标接口，需目标站点开启 CORS 跨域或通过同源反代访问。</span>
+        </div>
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelOpenAiEdit">取消</InkButton>
+        <InkButton variant="primary" size="sm" data-ink-action="save-openai" @click="saveOpenAiDraft">
+          保存连接
+        </InkButton>
+      </template>
+    </InkSubPage>
   </div>
 </template>

@@ -47,7 +47,7 @@ const contextTemplate = [
 
 export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
   {
-    id: 'nai-columns', name: 'NAI V5 Full 分栏预设', builtin: true, targetHint: 'nai',
+    id: 'nai-columns', name: 'NAI V5 Full 单图预设', builtin: true, targetHint: 'nai',
     note: '适配 nai-diffusion-5-full：标签＋分层自然语言构图、四级 rating、多角色交互与完整 UC 分工',
     systemRules: [
       '为 NovelAI Diffusion V5 Full 编写「Danbooru 标签 × 精确英文自然语言」混合提示词（单格插画）。',

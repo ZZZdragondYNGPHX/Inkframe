@@ -25,6 +25,7 @@ import {
   InkEmptyState,
   InkInput,
   InkSelect,
+  InkSubPage,
   InkSwitch,
   InkTextarea,
   SvgIcon,
@@ -182,6 +183,7 @@ const fetchingOpenAiModels = ref(false);
 
 let fetchModelsToken = 0;
 let fetchModelsAbortController: AbortController | null = null;
+let workflowFileToken = 0;
 
 function invalidateFetchOpenAiModels(): void {
   fetchModelsToken += 1;
@@ -191,6 +193,7 @@ function invalidateFetchOpenAiModels(): void {
 }
 
 onBeforeUnmount(() => {
+  workflowFileToken += 1;
   invalidateFetchOpenAiModels();
 });
 
@@ -386,6 +389,7 @@ function handleConnectionChange(val: string | number): void {
 }
 
 function cancelProfileEdit(): void {
+  workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   fetchedOpenAiModels.value = [];
   profileDraft.value = null;
@@ -467,6 +471,7 @@ async function handleFetchOpenAiProfileModels(): Promise<void> {
 }
 
 function startCreateProfile(): void {
+  workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   fetchedOpenAiModels.value = [];
   const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
@@ -501,6 +506,7 @@ function startCreateProfile(): void {
 }
 
 function startEditProfile(profile: ModelProfile): void {
+  workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   fetchedOpenAiModels.value = [];
   const nai = profile.naiParams;
@@ -697,16 +703,24 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
-  if (!file || !profileDraft.value) return;
+  const expectedDraft = profileDraft.value;
+  if (!file || !expectedDraft) return;
+  const token = ++workflowFileToken;
   try {
     const content = await file.text();
-    profileDraft.value.workflowJson = content;
+    if (token !== workflowFileToken || !expectedDraft || profileDraft.value !== expectedDraft) {
+      return;
+    }
+    expectedDraft.workflowJson = content;
     if (containsSecretText(content)) {
       toast.warning('已导入工作流，但检测到疑似密钥字段，请清理后再保存');
     } else {
       toast.success(`已导入工作流文件「${file.name}」`);
     }
   } catch {
+    if (token !== workflowFileToken || !expectedDraft || profileDraft.value !== expectedDraft) {
+      return;
+    }
     toast.error('读取工作流文件失败');
   }
 }
@@ -714,123 +728,116 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
 
 <template>
   <div class="ink-page" data-ink-page="profiles">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <h2 class="ink-page-title">模型方案</h2>
-      </div>
-      <div class="ink-page-actions">
-        <InkButton
-          variant="primary"
-          size="sm"
-          data-ink-action="add-profile"
-          @click="startCreateProfile"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新建方案</span>
-        </InkButton>
-      </div>
-    </header>
+    <template v-if="!profileDraft">
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">模型方案</h2>
+        </div>
+        <div class="ink-page-actions">
+          <InkButton
+            variant="primary"
+            size="sm"
+            data-ink-action="add-profile"
+            @click="startCreateProfile"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建方案</span>
+          </InkButton>
+        </div>
+      </header>
 
-    <InkEmptyState
-      v-if="settings.profiles.length === 0 && !profileDraft"
-      icon="layers"
-      title="暂无模型方案"
-    >
-      <InkButton variant="primary" size="sm" @click="startCreateProfile">
-        <SvgIcon name="plus" :size="14" />
-        <span>新建第一个方案</span>
-      </InkButton>
-    </InkEmptyState>
-
-    <div v-else-if="settings.profiles.length > 0" class="ink-list">
-      <div
-        v-for="profile in settings.profiles"
-        :key="profile.id"
-        class="ink-list-row"
-        :class="{ 'ink-list-row--editing': profileDraft?.id === profile.id }"
-        :data-ink-profile-id="profile.id"
+      <InkEmptyState
+        v-if="settings.profiles.length === 0"
+        icon="layers"
+        title="暂无模型方案"
       >
-        <div class="ink-list-main">
-          <div class="ink-list-title-line">
-            <span class="ink-list-title">{{ profile.name }}</span>
-            <span
-              v-if="settings.activeProfileId === profile.id"
-              class="ink-badge ink-badge--accent"
-            >
-              当前默认
-            </span>
-            <span class="ink-badge ink-badge--info">
-              {{ backendLabel(profile.backendType) }}
-            </span>
-            <span
-              v-if="profile.backendType === 'nai' && profile.naiParams?.model === 'nai-diffusion-5-full-medium'"
-              class="ink-badge ink-badge--warning"
-            >
-              性能版锁定参数
-            </span>
-          </div>
-          <div class="ink-list-meta">
-            <span>连接：{{ connectionNameById(profile.connectionId) }}</span>
-            <span v-if="profile.backendType === 'nai' && profile.naiParams" class="ink-list-mono">
-              {{ profile.naiParams.model }}
-            </span>
-            <template v-else-if="profile.backendType === 'openai' && profile.openaiParams">
-              <span class="ink-list-mono">{{ profile.openaiParams.model }}</span>
-              <span>{{ profile.openaiParams.apiMode === 'chat' ? 'Chat 生图' : 'Images API' }}</span>
-            </template>
-            <span>格式：{{ profile.promptMode }}</span>
-            <span>画幅：{{ sizeSummary(profile) }}</span>
-          </div>
-        </div>
-
-        <div class="ink-list-actions">
-          <InkButton
-            v-if="settings.activeProfileId !== profile.id"
-            variant="ghost"
-            size="sm"
-            data-ink-action="set-default-profile"
-            @click="setDefaultProfile(profile)"
-          >
-            设为默认
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="edit-profile"
-            @click="startEditProfile(profile)"
-          >
-            <SvgIcon name="edit" :size="13" />
-            <span>编辑</span>
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="delete-profile"
-            @click="deleteProfile(profile)"
-          >
-            <SvgIcon name="trash" :size="13" />
-            <span>删除</span>
-          </InkButton>
-        </div>
-      </div>
-    </div>
-
-    <!-- Profile Editor -->
-    <div v-if="profileDraft" class="ink-editor" data-ink-editor="profile">
-      <div class="ink-editor-head">
-        <h4 class="ink-editor-title">
-          {{ profileDraft.isNew ? '新建模型方案' : '编辑模型方案' }}
-        </h4>
-        <InkButton
-          variant="ghost"
-          size="sm"
-          icon-only
-          aria-label="取消编辑"
-          @click="cancelProfileEdit"
-        >
-          <SvgIcon name="close" :size="15" />
+        <InkButton variant="primary" size="sm" @click="startCreateProfile">
+          <SvgIcon name="plus" :size="14" />
+          <span>新建第一个方案</span>
         </InkButton>
+      </InkEmptyState>
+
+      <div v-else class="ink-list">
+        <div
+          v-for="profile in settings.profiles"
+          :key="profile.id"
+          class="ink-list-row"
+          :data-ink-profile-id="profile.id"
+        >
+          <div class="ink-list-main">
+            <div class="ink-list-title-line">
+              <span class="ink-list-title">{{ profile.name }}</span>
+              <span
+                v-if="settings.activeProfileId === profile.id"
+                class="ink-badge ink-badge--accent"
+              >
+                当前默认
+              </span>
+              <span class="ink-badge ink-badge--info">
+                {{ backendLabel(profile.backendType) }}
+              </span>
+              <span
+                v-if="profile.backendType === 'nai' && profile.naiParams?.model === 'nai-diffusion-5-full-medium'"
+                class="ink-badge ink-badge--warning"
+              >
+                性能版锁定参数
+              </span>
+            </div>
+            <div class="ink-list-meta">
+              <span>连接：{{ connectionNameById(profile.connectionId) }}</span>
+              <span v-if="profile.backendType === 'nai' && profile.naiParams" class="ink-list-mono">
+                {{ profile.naiParams.model }}
+              </span>
+              <template v-else-if="profile.backendType === 'openai' && profile.openaiParams">
+                <span class="ink-list-mono">{{ profile.openaiParams.model }}</span>
+                <span>{{ profile.openaiParams.apiMode === 'chat' ? 'Chat 生图' : 'Images API' }}</span>
+              </template>
+              <span>格式：{{ profile.promptMode }}</span>
+              <span>画幅：{{ sizeSummary(profile) }}</span>
+            </div>
+          </div>
+
+          <div class="ink-list-actions">
+            <InkButton
+              v-if="settings.activeProfileId !== profile.id"
+              variant="ghost"
+              size="sm"
+              data-ink-action="set-default-profile"
+              @click="setDefaultProfile(profile)"
+            >
+              设为默认
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="edit-profile"
+              @click="startEditProfile(profile)"
+            >
+              <SvgIcon name="edit" :size="13" />
+              <span>编辑</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="delete-profile"
+              @click="deleteProfile(profile)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>删除</span>
+            </InkButton>
+          </div>
+        </div>
       </div>
+    </template>
+
+    <!-- Profile Editor Sub-page -->
+    <InkSubPage
+      v-else
+      subtitle="模型方案"
+      :title="profileDraft.isNew ? '新建模型方案' : '编辑模型方案'"
+      data-ink-editor="profile"
+      @back="cancelProfileEdit"
+    >
 
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkInput
@@ -1266,7 +1273,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         />
       </div>
 
-      <div class="ink-editor-foot">
+      <template #footer>
         <InkButton variant="ghost" size="sm" @click="cancelProfileEdit">取消</InkButton>
         <InkButton
           variant="primary"
@@ -1277,7 +1284,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         >
           保存方案
         </InkButton>
-      </div>
-    </div>
+      </template>
+    </InkSubPage>
   </div>
 </template>

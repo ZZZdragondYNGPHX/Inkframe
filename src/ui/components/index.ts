@@ -18,6 +18,7 @@ export { default as InkTabs } from './InkTabs.vue';
 export type { InkTabItem } from './InkTabs.vue';
 
 export { default as InkEmptyState } from './InkEmptyState.vue';
+export { default as InkSubPage } from './InkSubPage.vue';
 
 export { useConfirm, resolveActiveConfirm, resetConfirmState } from './confirmState';
 export type { ConfirmOptions, ActiveConfirmRequest } from './confirmState';

@@ -14,6 +14,7 @@ import {
   InkButton,
   InkEmptyState,
   InkInput,
+  InkSubPage,
   InkTextarea,
   SvgIcon,
   useConfirm,
@@ -289,8 +290,9 @@ function pickRefFromHistory(path: string): void {
 
 async function saveCharacterDraft(): Promise<void> {
   if (avatarUploading.value || refUploading.value) return;
-  const draft = charDraft.value;
-  if (!draft) return;
+  const expectedDraft = charDraft.value;
+  if (!expectedDraft) return;
+  const draft = expectedDraft;
 
   if (
     draft.scope === 'chat' &&
@@ -367,7 +369,9 @@ async function saveCharacterDraft(): Promise<void> {
     }
   }
 
-  closeEditor();
+  if (charDraft.value === expectedDraft) {
+    closeEditor();
+  }
 }
 
 async function deleteCharacter(card: CharacterCard): Promise<void> {
@@ -413,156 +417,148 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ink-page" data-ink-page="characters">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <h2 class="ink-page-title">角色卡</h2>
+    <template v-if="!charDraft">
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">角色卡</h2>
+        </div>
+        <div class="ink-page-actions">
+          <InkButton
+            variant="primary"
+            size="sm"
+            data-ink-action="add-character"
+            @click="startCreateCharacter"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建角色</span>
+          </InkButton>
+        </div>
+      </header>
+
+      <!-- Scope Switcher -->
+      <div class="ink-section-head">
+        <div class="ink-segmented" role="tablist" aria-label="角色作用域">
+          <button
+            type="button"
+            role="tab"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': activeScope === 'global' }"
+            :aria-selected="activeScope === 'global' ? 'true' : 'false'"
+            data-ink-char-scope="global"
+            @click="switchScope('global')"
+          >
+            <span>全局</span>
+            <span class="ink-filter-count">({{ settings.globalCharacters.length }})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': activeScope === 'chat' }"
+            :aria-selected="activeScope === 'chat' ? 'true' : 'false'"
+            data-ink-char-scope="chat"
+            @click="switchScope('chat')"
+          >
+            <span>当前聊天</span>
+            <span class="ink-filter-count">({{ chatSettings.characters.length }})</span>
+          </button>
+        </div>
       </div>
-      <div class="ink-page-actions">
-        <InkButton
-          variant="primary"
-          size="sm"
-          data-ink-action="add-character"
-          @click="startCreateCharacter"
-        >
+
+      <InkEmptyState
+        v-if="currentList.length === 0"
+        icon="user"
+        :title="activeScope === 'global' ? '暂无全局角色' : '当前聊天暂无角色覆盖'"
+        :description="activeScope === 'global' ? '添加常驻角色的外貌特征，生图时用 @角色名 自动展开。' : '为当前聊天覆写角色造型或添加专属角色。'"
+      >
+        <InkButton variant="primary" size="sm" @click="startCreateCharacter">
           <SvgIcon name="plus" :size="14" />
           <span>新建角色</span>
         </InkButton>
-      </div>
-    </header>
+      </InkEmptyState>
 
-    <!-- Scope Switcher -->
-    <div class="ink-section-head">
-      <div class="ink-segmented" role="tablist" aria-label="角色作用域">
-        <button
-          type="button"
-          role="tab"
-          class="ink-segmented-btn"
-          :class="{ 'ink-segmented-btn--active': activeScope === 'global' }"
-          :aria-selected="activeScope === 'global' ? 'true' : 'false'"
-          data-ink-char-scope="global"
-          @click="switchScope('global')"
+      <div v-else class="ink-list">
+        <div
+          v-for="card in currentList"
+          :key="card.id"
+          class="ink-list-row"
+          :data-ink-char-id="card.id"
         >
-          <span>全局</span>
-          <span class="ink-filter-count">({{ settings.globalCharacters.length }})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="ink-segmented-btn"
-          :class="{ 'ink-segmented-btn--active': activeScope === 'chat' }"
-          :aria-selected="activeScope === 'chat' ? 'true' : 'false'"
-          data-ink-char-scope="chat"
-          @click="switchScope('chat')"
-        >
-          <span>当前聊天</span>
-          <span class="ink-filter-count">({{ chatSettings.characters.length }})</span>
-        </button>
-      </div>
-    </div>
+          <div class="ink-char-avatar" data-ink-char-avatar>
+            <img
+              v-if="hasValidAvatar(card.avatarImage)"
+              :src="card.avatarImage"
+              :alt="card.name"
+              loading="lazy"
+              @error="markAvatarBroken(card.avatarImage)"
+            />
+            <SvgIcon v-else name="user" :size="18" />
+          </div>
 
-    <InkEmptyState
-      v-if="currentList.length === 0 && !charDraft"
-      icon="user"
-      :title="activeScope === 'global' ? '暂无全局角色' : '当前聊天暂无角色覆盖'"
-      :description="activeScope === 'global' ? '添加常驻角色的外貌特征，生图时用 @角色名 自动展开。' : '为当前聊天覆写角色造型或添加专属角色。'"
+          <div class="ink-list-main">
+            <div class="ink-list-title-line">
+              <span class="ink-list-title">@{{ card.name }}</span>
+              <span
+                v-for="alias in card.aliases"
+                :key="alias"
+                class="ink-badge ink-badge--muted"
+              >
+                {{ alias }}
+              </span>
+              <span
+                v-if="hasDefaultDynamic(card)"
+                class="ink-badge ink-badge--accent"
+              >
+                含默认常服
+              </span>
+              <span
+                v-if="card.referenceImage"
+                class="ink-badge ink-badge--info"
+                data-ink-char-ref-badge
+              >
+                含基准图
+              </span>
+            </div>
+            <div class="ink-list-meta">
+              <span v-if="card.briefNote">{{ card.briefNote }}</span>
+              <span class="ink-list-mono">
+                {{ card.staticTraits.tags || card.staticTraits.natural || '未填外貌词' }}
+              </span>
+            </div>
+          </div>
+
+          <div class="ink-list-actions">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="edit-character"
+              @click="startEditCharacter(card)"
+            >
+              <SvgIcon name="edit" :size="13" />
+              <span>编辑</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="delete-character"
+              @click="deleteCharacter(card)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>删除</span>
+            </InkButton>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- Character Card Editor Sub-page -->
+    <InkSubPage
+      v-else
+      :subtitle="charDraft.scope === 'global' ? '角色名录 · 全局' : '角色名录 · 当前聊天'"
+      :title="`${charDraft.isNew ? '新建' : '编辑'}${charDraft.scope === 'global' ? '角色' : '当前聊天角色'}`"
+      data-ink-editor="character"
+      @back="closeEditor"
     >
-      <InkButton variant="primary" size="sm" @click="startCreateCharacter">
-        <SvgIcon name="plus" :size="14" />
-        <span>新建角色</span>
-      </InkButton>
-    </InkEmptyState>
-
-    <div v-else-if="currentList.length > 0" class="ink-list">
-      <div
-        v-for="card in currentList"
-        :key="card.id"
-        class="ink-list-row"
-        :class="{ 'ink-list-row--editing': charDraft?.id === card.id }"
-        :data-ink-char-id="card.id"
-      >
-        <div class="ink-char-avatar" data-ink-char-avatar>
-          <img
-            v-if="hasValidAvatar(card.avatarImage)"
-            :src="card.avatarImage"
-            :alt="card.name"
-            loading="lazy"
-            @error="markAvatarBroken(card.avatarImage)"
-          />
-          <SvgIcon v-else name="user" :size="18" />
-        </div>
-
-        <div class="ink-list-main">
-          <div class="ink-list-title-line">
-            <span class="ink-list-title">@{{ card.name }}</span>
-            <span
-              v-for="alias in card.aliases"
-              :key="alias"
-              class="ink-badge ink-badge--muted"
-            >
-              {{ alias }}
-            </span>
-            <span
-              v-if="hasDefaultDynamic(card)"
-              class="ink-badge ink-badge--accent"
-            >
-              含默认常服
-            </span>
-            <span
-              v-if="card.referenceImage"
-              class="ink-badge ink-badge--info"
-              data-ink-char-ref-badge
-            >
-              含基准图
-            </span>
-          </div>
-          <div class="ink-list-meta">
-            <span v-if="card.briefNote">{{ card.briefNote }}</span>
-            <span class="ink-list-mono">
-              {{ card.staticTraits.tags || card.staticTraits.natural || '未填外貌词' }}
-            </span>
-          </div>
-        </div>
-
-        <div class="ink-list-actions">
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="edit-character"
-            @click="startEditCharacter(card)"
-          >
-            <SvgIcon name="edit" :size="13" />
-            <span>编辑</span>
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="delete-character"
-            @click="deleteCharacter(card)"
-          >
-            <SvgIcon name="trash" :size="13" />
-            <span>删除</span>
-          </InkButton>
-        </div>
-      </div>
-    </div>
-
-    <!-- Character Card Editor -->
-    <div v-if="charDraft" class="ink-editor" data-ink-editor="character">
-      <div class="ink-editor-head">
-        <h4 class="ink-editor-title">
-          {{ charDraft.isNew ? '新建' : '编辑'
-          }}{{ charDraft.scope === 'global' ? '角色' : '当前聊天角色' }}
-        </h4>
-        <InkButton
-          variant="ghost"
-          size="sm"
-          icon-only
-          aria-label="取消编辑"
-          @click="closeEditor"
-        >
-          <SvgIcon name="close" :size="15" />
-        </InkButton>
-      </div>
 
       <!-- Avatar Picker -->
       <div class="ink-media-field" data-ink-char-avatar-editor>
@@ -811,7 +807,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="ink-editor-foot">
+      <template #footer>
         <InkButton variant="ghost" size="sm" @click="closeEditor">取消</InkButton>
         <InkButton
           variant="primary"
@@ -822,7 +818,7 @@ onBeforeUnmount(() => {
         >
           保存
         </InkButton>
-      </div>
-    </div>
+      </template>
+    </InkSubPage>
   </div>
 </template>

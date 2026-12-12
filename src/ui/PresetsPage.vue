@@ -22,6 +22,7 @@ import {
   InkEmptyState,
   InkInput,
   InkSelect,
+  InkSubPage,
   InkTabs,
   InkTextarea,
   SvgIcon,
@@ -78,12 +79,33 @@ const protocolPreviewMode = ref<'manual' | 'auto'>('manual');
 const llmImportOpen = ref(false);
 const llmImportText = ref('');
 const llmImportFileInput = ref<HTMLInputElement | null>(null);
+let llmImportFileToken = 0;
 
 const protocolPreviewText = computed(() =>
   getPromptProtocolPreview(protocolPreviewMode.value),
 );
 
+function closeLlmImport(): void {
+  llmImportFileToken += 1;
+  llmImportOpen.value = false;
+}
+
+function openLlmImport(): void {
+  llmImportFileToken += 1;
+  llmPresetDraft.value = null;
+  protocolPreviewOpen.value = false;
+  llmImportOpen.value = true;
+}
+
+function openProtocolPreview(): void {
+  llmPresetDraft.value = null;
+  closeLlmImport();
+  protocolPreviewOpen.value = true;
+}
+
 function startCreateLlmPreset(): void {
+  closeLlmImport();
+  protocolPreviewOpen.value = false;
   llmPresetDraft.value = {
     id: createUid('llm-preset'),
     isNew: true,
@@ -99,28 +121,6 @@ function startCreateLlmPreset(): void {
 
 function hasBuiltinLlmPreset(id: string): boolean {
   return DEFAULT_LLM_PRESETS.some((b) => b.id === id);
-}
-
-function syncBuiltinLlmPresets(): void {
-  const existingIds = new Set(settings.llmPresets.map((p) => p.id));
-  const missing = DEFAULT_LLM_PRESETS.filter((preset) => !existingIds.has(preset.id));
-  if (missing.length === 0) {
-    toast.info('内置预设已全部存在');
-    return;
-  }
-
-  const clones = missing.map(
-    (preset) => JSON.parse(JSON.stringify(preset)) as LlmPromptPreset,
-  );
-  const startIdx = settings.llmPresets.length;
-  settings.llmPresets.push(...clones);
-
-  if (!persistSettings(toast)) {
-    settings.llmPresets.splice(startIdx, clones.length);
-    return;
-  }
-
-  toast.success(`已补全 ${clones.length} 套内置预设`);
 }
 
 async function resetLlmPresetToBuiltin(preset: LlmPromptPreset): Promise<void> {
@@ -164,7 +164,17 @@ async function resetLlmPresetToBuiltin(preset: LlmPromptPreset): Promise<void> {
   toast.success(`已将「${replacement.name}」重置为最新内置预设`);
 }
 
+async function resetDraftLlmPresetToBuiltin(): Promise<void> {
+  const draft = llmPresetDraft.value;
+  if (!draft || draft.isNew) return;
+  const existing = settings.llmPresets.find((p) => p.id === draft.id);
+  if (!existing) return;
+  await resetLlmPresetToBuiltin(existing);
+}
+
 function startEditLlmPreset(preset: LlmPromptPreset): void {
+  closeLlmImport();
+  protocolPreviewOpen.value = false;
   llmPresetDraft.value = {
     id: preset.id,
     isNew: false,
@@ -333,7 +343,7 @@ function submitLlmImport(rawText?: string): void {
     if (persistSettings(toast)) {
       toast.success(`已导入 ${imported.length} 套提示词预设`);
       llmImportText.value = '';
-      llmImportOpen.value = false;
+      closeLlmImport();
     }
   } catch (error) {
     toast.error(`导入失败：${error instanceof Error ? error.message : String(error)}`);
@@ -345,9 +355,13 @@ async function handleLlmImportFile(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  const token = ++llmImportFileToken;
   try {
-    submitLlmImport(await file.text());
+    const content = await file.text();
+    if (token !== llmImportFileToken || !llmImportOpen.value) return;
+    submitLlmImport(content);
   } catch {
+    if (token !== llmImportFileToken || !llmImportOpen.value) return;
     toast.error('读取文件失败');
   }
 }
@@ -371,6 +385,7 @@ const stylePresetDraft = ref<StylePresetDraft | null>(null);
 const styleImportOpen = ref(false);
 const styleImportText = ref('');
 const styleImportFileInput = ref<HTMLInputElement | null>(null);
+let styleImportFileToken = 0;
 const coverUploadInput = ref<HTMLInputElement | null>(null);
 const coverUploading = ref(false);
 const coverPickerOpen = ref(false);
@@ -421,7 +436,19 @@ function closeStyleEditor(): void {
   stylePresetDraft.value = null;
 }
 
+function closeStyleImport(): void {
+  styleImportFileToken += 1;
+  styleImportOpen.value = false;
+}
+
+function openStyleImport(): void {
+  styleImportFileToken += 1;
+  closeStyleEditor();
+  styleImportOpen.value = true;
+}
+
 function startCreateStylePreset(): void {
+  closeStyleImport();
   bumpCoverActionToken();
   activeCoverUploadToken = 0;
   coverUploading.value = false;
@@ -438,6 +465,7 @@ function startCreateStylePreset(): void {
 }
 
 function startEditStylePreset(preset: StylePreset): void {
+  closeStyleImport();
   bumpCoverActionToken();
   activeCoverUploadToken = 0;
   coverUploading.value = false;
@@ -694,7 +722,7 @@ function submitStyleImport(rawText?: string): void {
     if (persistSettings(toast)) {
       toast.success(`已导入 ${imported.length} 套画风预设`);
       styleImportText.value = '';
-      styleImportOpen.value = false;
+      closeStyleImport();
     }
   } catch (error) {
     toast.error(`导入失败：${error instanceof Error ? error.message : String(error)}`);
@@ -706,14 +734,34 @@ async function handleStyleImportFile(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  const token = ++styleImportFileToken;
   try {
-    submitStyleImport(await file.text());
+    const content = await file.text();
+    if (token !== styleImportFileToken || !styleImportOpen.value) return;
+    submitStyleImport(content);
   } catch {
+    if (token !== styleImportFileToken || !styleImportOpen.value) return;
     toast.error('读取文件失败');
   }
 }
 
+function switchSubTab(id: string | number): void {
+  const next = id as PresetSubTab;
+  if (activeSubTab.value === next) return;
+  llmImportFileToken += 1;
+  styleImportFileToken += 1;
+  activeSubTab.value = next;
+}
+
+const isInSubPage = computed(() =>
+  activeSubTab.value === 'llm'
+    ? Boolean(llmPresetDraft.value || llmImportOpen.value || protocolPreviewOpen.value)
+    : Boolean(stylePresetDraft.value || styleImportOpen.value),
+);
+
 onBeforeUnmount(() => {
+  llmImportFileToken += 1;
+  styleImportFileToken += 1;
   bumpCoverActionToken();
   activeCoverUploadToken = 0;
   coverUploading.value = false;
@@ -723,17 +771,18 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ink-page" data-ink-page="presets">
-    <header class="ink-page-header">
+    <header v-if="!isInSubPage" class="ink-page-header">
       <div class="ink-page-heading">
         <h2 class="ink-page-title">预设库</h2>
       </div>
     </header>
 
     <InkTabs
+      v-if="!isInSubPage"
       :model-value="activeSubTab"
       :tabs="subTabs"
       orientation="horizontal"
-      @update:model-value="(id) => { activeSubTab = id as PresetSubTab; }"
+      @update:model-value="switchSubTab"
     />
 
     <!-- ================================================================== -->
@@ -744,170 +793,28 @@ onBeforeUnmount(() => {
       class="ink-section ink-section--flush"
       data-ink-subtab="llm"
     >
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">提示词预设</h3>
-        <div class="ink-page-actions">
+      <!-- LLM Preset Editor Sub-page -->
+      <InkSubPage
+        v-if="llmPresetDraft"
+        subtitle="提示词预设"
+        :title="llmPresetDraft.isNew ? '新建提示词预设' : '编辑提示词预设'"
+        data-ink-editor="llm-preset"
+        @back="llmPresetDraft = null"
+      >
+        <template
+          v-if="!llmPresetDraft.isNew && hasBuiltinLlmPreset(llmPresetDraft.id)"
+          #actions
+        >
           <InkButton
             variant="ghost"
             size="sm"
-            data-ink-action="toggle-llm-import"
-            @click="llmImportOpen = !llmImportOpen"
-          >
-            <SvgIcon name="upload" :size="13" />
-            <span>导入</span>
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="export-all-llm-presets"
-            @click="exportLlmPresets()"
-          >
-            <SvgIcon name="download" :size="13" />
-            <span>导出全部</span>
-          </InkButton>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="sync-builtin-llm-presets"
-            @click="syncBuiltinLlmPresets"
+            data-ink-action="reset-llm-preset"
+            @click="resetDraftLlmPresetToBuiltin"
           >
             <SvgIcon name="refresh" :size="13" />
-            <span>补全内置</span>
+            <span>重置默认</span>
           </InkButton>
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="add-llm-preset"
-            @click="startCreateLlmPreset"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建预设</span>
-          </InkButton>
-        </div>
-      </div>
-
-      <!-- Import Panel -->
-      <div v-if="llmImportOpen" class="ink-editor" data-ink-import-panel="llm">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">导入提示词预设</h4>
-          <InkButton variant="secondary" size="sm" @click="llmImportFileInput?.click()">
-            <SvgIcon name="upload" :size="13" />
-            <span>选择 JSON</span>
-          </InkButton>
-          <input
-            ref="llmImportFileInput"
-            type="file"
-            accept=".json,application/json"
-            class="ink-sr-file-input"
-            @change="handleLlmImportFile"
-          />
-        </div>
-        <InkTextarea
-          v-model="llmImportText"
-          label="粘贴 JSON"
-          monospace
-          :rows="5"
-          placeholder='{"name": "我的预设", "targetHint": "nai", "systemRules": "...", "contextTemplate": "..."}'
-        />
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="llmImportOpen = false">取消</InkButton>
-          <InkButton variant="primary" size="sm" @click="submitLlmImport()">确认导入</InkButton>
-        </div>
-      </div>
-
-      <InkEmptyState
-        v-if="settings.llmPresets.length === 0 && !llmPresetDraft"
-        compact
-        icon="sparkles"
-        title="暂无提示词预设"
-      >
-        <InkButton variant="primary" size="sm" @click="startCreateLlmPreset">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建预设</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <div v-else-if="settings.llmPresets.length > 0" class="ink-list">
-        <div
-          v-for="preset in settings.llmPresets"
-          :key="preset.id"
-          class="ink-list-row"
-          :class="{ 'ink-list-row--editing': llmPresetDraft?.id === preset.id }"
-          :data-ink-llm-preset-id="preset.id"
-        >
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ preset.name }}</span>
-              <span class="ink-badge ink-badge--info">{{ preset.targetHint }}</span>
-              <span v-if="preset.builtin" class="ink-badge ink-badge--muted">内置</span>
-            </div>
-            <div v-if="preset.note" class="ink-list-meta">
-              <span>{{ preset.note }}</span>
-            </div>
-          </div>
-
-          <div class="ink-list-actions">
-            <InkButton
-              v-if="hasBuiltinLlmPreset(preset.id)"
-              variant="ghost"
-              size="sm"
-              data-ink-action="reset-llm-preset"
-              @click="resetLlmPresetToBuiltin(preset)"
-            >
-              <SvgIcon name="refresh" :size="13" />
-              <span>重置默认</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="copy-llm-preset"
-              @click="duplicateLlmPreset(preset)"
-            >
-              <SvgIcon name="copy" :size="13" />
-              <span>复制</span>
-            </InkButton>
-            <InkButton variant="ghost" size="sm" @click="exportLlmPresets(preset)">
-              <SvgIcon name="download" :size="13" />
-              <span>导出</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-llm-preset"
-              @click="startEditLlmPreset(preset)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-llm-preset"
-              @click="deleteLlmPreset(preset)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
-          </div>
-        </div>
-      </div>
-
-      <!-- LLM Preset Editor -->
-      <div v-if="llmPresetDraft" class="ink-editor" data-ink-editor="llm-preset">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ llmPresetDraft.isNew ? '新建提示词预设' : '编辑提示词预设' }}
-          </h4>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            icon-only
-            aria-label="取消编辑"
-            @click="llmPresetDraft = null"
-          >
-            <SvgIcon name="close" :size="15" />
-          </InkButton>
-        </div>
+        </template>
 
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkInput
@@ -951,7 +858,7 @@ onBeforeUnmount(() => {
           placeholder="说明如何结合正文、前文与 @角色名 引用..."
         />
 
-        <div class="ink-editor-foot">
+        <template #footer>
           <InkButton variant="ghost" size="sm" @click="llmPresetDraft = null">取消</InkButton>
           <InkButton
             variant="primary"
@@ -961,54 +868,204 @@ onBeforeUnmount(() => {
           >
             保存
           </InkButton>
-        </div>
-      </div>
+        </template>
+      </InkSubPage>
 
-      <!-- Collapsible Read-Only JSON Protocol Preview -->
-      <div class="ink-collapse" data-ink-protocol-section>
-        <button
-          type="button"
-          class="ink-collapse-trigger"
-          :aria-expanded="protocolPreviewOpen ? 'true' : 'false'"
-          data-ink-action="toggle-protocol-preview"
-          @click="protocolPreviewOpen = !protocolPreviewOpen"
-        >
-          <span>输出协议预览（自动附加，只读）</span>
-          <SvgIcon
-            name="chevron-down"
-            :size="15"
-            class="ink-collapse-chevron"
-            :class="{ 'ink-collapse-chevron--open': protocolPreviewOpen }"
+      <!-- LLM Import Sub-page -->
+      <InkSubPage
+        v-else-if="llmImportOpen"
+        subtitle="提示词预设"
+        title="导入提示词预设"
+        data-ink-import-panel="llm"
+        @back="closeLlmImport"
+      >
+        <template #actions>
+          <InkButton variant="secondary" size="sm" @click="llmImportFileInput?.click()">
+            <SvgIcon name="upload" :size="13" />
+            <span>选择 JSON</span>
+          </InkButton>
+          <input
+            ref="llmImportFileInput"
+            type="file"
+            accept=".json,application/json"
+            class="ink-sr-file-input"
+            @change="handleLlmImportFile"
           />
-        </button>
+        </template>
 
-        <div v-if="protocolPreviewOpen" class="ink-collapse-body">
-          <div class="ink-section-head">
-            <div class="ink-segmented" role="radiogroup" aria-label="协议模式">
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': protocolPreviewMode === 'manual' }"
-                data-ink-protocol-mode="manual"
-                @click="protocolPreviewMode = 'manual'"
+        <InkTextarea
+          v-model="llmImportText"
+          label="粘贴 JSON"
+          monospace
+          :rows="8"
+          placeholder='{"name": "我的预设", "targetHint": "nai", "systemRules": "...", "contextTemplate": "..."}'
+        />
+
+        <template #footer>
+          <InkButton variant="ghost" size="sm" @click="closeLlmImport">取消</InkButton>
+          <InkButton variant="primary" size="sm" @click="submitLlmImport()">确认导入</InkButton>
+        </template>
+      </InkSubPage>
+
+      <!-- Read-Only JSON Protocol Preview Sub-page -->
+      <InkSubPage
+        v-else-if="protocolPreviewOpen"
+        subtitle="提示词预设"
+        title="插件 JSON 输出协议（只读）"
+        data-ink-protocol-section
+        @back="protocolPreviewOpen = false"
+      >
+        <template #actions>
+          <div class="ink-segmented" role="radiogroup" aria-label="协议模式">
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': protocolPreviewMode === 'manual' }"
+              data-ink-protocol-mode="manual"
+              @click="protocolPreviewMode = 'manual'"
+            >
+              手动标注
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': protocolPreviewMode === 'auto' }"
+              data-ink-protocol-mode="auto"
+              @click="protocolPreviewMode = 'auto'"
+            >
+              自动选句
+            </button>
+          </div>
+        </template>
+
+        <pre class="ink-code-block ink-code-block--subpage" data-ink-protocol-preview>{{ protocolPreviewText }}</pre>
+      </InkSubPage>
+
+      <!-- LLM Presets Main List View -->
+      <template v-else>
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">提示词预设</h3>
+          <div class="ink-page-actions">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="toggle-llm-import"
+              @click="openLlmImport"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>导入</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="export-all-llm-presets"
+              @click="exportLlmPresets()"
+            >
+              <SvgIcon name="download" :size="13" />
+              <span>导出全部</span>
+            </InkButton>
+            <InkButton
+              variant="primary"
+              size="sm"
+              data-ink-action="add-llm-preset"
+              @click="startCreateLlmPreset"
+            >
+              <SvgIcon name="plus" :size="14" />
+              <span>新建预设</span>
+            </InkButton>
+          </div>
+        </div>
+
+        <InkEmptyState
+          v-if="settings.llmPresets.length === 0"
+          compact
+          icon="sparkles"
+          title="暂无提示词预设"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateLlmPreset">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建预设</span>
+          </InkButton>
+        </InkEmptyState>
+
+        <div v-else class="ink-list">
+          <div
+            v-for="preset in settings.llmPresets"
+            :key="preset.id"
+            class="ink-list-row"
+            :data-ink-llm-preset-id="preset.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ preset.name }}</span>
+                <span class="ink-badge ink-badge--info">{{ preset.targetHint }}</span>
+                <span v-if="preset.builtin" class="ink-badge ink-badge--muted">内置</span>
+              </div>
+              <div v-if="preset.note" class="ink-list-meta">
+                <span>{{ preset.note }}</span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="hasBuiltinLlmPreset(preset.id)"
+                variant="ghost"
+                size="sm"
+                data-ink-action="reset-llm-preset"
+                @click="resetLlmPresetToBuiltin(preset)"
               >
-                手动标注
-              </button>
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': protocolPreviewMode === 'auto' }"
-                data-ink-protocol-mode="auto"
-                @click="protocolPreviewMode = 'auto'"
+                <SvgIcon name="refresh" :size="13" />
+                <span>重置默认</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="copy-llm-preset"
+                @click="duplicateLlmPreset(preset)"
               >
-                自动选句
-              </button>
+                <SvgIcon name="copy" :size="13" />
+                <span>复制</span>
+              </InkButton>
+              <InkButton variant="ghost" size="sm" @click="exportLlmPresets(preset)">
+                <SvgIcon name="download" :size="13" />
+                <span>导出</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-llm-preset"
+                @click="startEditLlmPreset(preset)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-llm-preset"
+                @click="deleteLlmPreset(preset)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
             </div>
           </div>
-
-          <pre class="ink-code-block" data-ink-protocol-preview>{{ protocolPreviewText }}</pre>
         </div>
-      </div>
+
+        <!-- Protocol Preview Drill-down Entry -->
+        <div class="ink-collapse" data-ink-protocol-section>
+          <button
+            type="button"
+            class="ink-collapse-trigger"
+            aria-expanded="false"
+            data-ink-action="toggle-protocol-preview"
+            @click="openProtocolPreview"
+          >
+            <span>输出协议预览（自动附加，只读）</span>
+            <SvgIcon name="chevron-right" :size="15" class="ink-collapse-chevron" />
+          </button>
+        </div>
+      </template>
     </section>
 
     <!-- ================================================================== -->
@@ -1019,183 +1076,14 @@ onBeforeUnmount(() => {
       class="ink-section ink-section--flush"
       data-ink-subtab="style"
     >
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">画风预设</h3>
-        <div class="ink-page-actions">
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="toggle-style-import"
-            @click="styleImportOpen = !styleImportOpen"
-          >
-            <SvgIcon name="upload" :size="13" />
-            <span>导入</span>
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="export-all-style-presets"
-            @click="exportStylePresets()"
-          >
-            <SvgIcon name="download" :size="13" />
-            <span>导出全部</span>
-          </InkButton>
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="add-style-preset"
-            @click="startCreateStylePreset"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建画风</span>
-          </InkButton>
-        </div>
-      </div>
-
-      <!-- Style Import Panel -->
-      <div v-if="styleImportOpen" class="ink-editor" data-ink-import-panel="style">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">导入画风预设</h4>
-          <InkButton variant="secondary" size="sm" @click="styleImportFileInput?.click()">
-            <SvgIcon name="upload" :size="13" />
-            <span>选择 JSON</span>
-          </InkButton>
-          <input
-            ref="styleImportFileInput"
-            type="file"
-            accept=".json,application/json"
-            class="ink-sr-file-input"
-            @change="handleStyleImportFile"
-          />
-        </div>
-        <InkTextarea
-          v-model="styleImportText"
-          label="粘贴 JSON"
-          monospace
-          :rows="5"
-          placeholder='{"name": "水彩插画", "positivePrefix": "...", "positiveSuffix": "", "negativePrompt": "..."}'
-        />
-        <div class="ink-editor-foot">
-          <InkButton variant="ghost" size="sm" @click="styleImportOpen = false">取消</InkButton>
-          <InkButton variant="primary" size="sm" @click="submitStyleImport()">确认导入</InkButton>
-        </div>
-      </div>
-
-      <InkEmptyState
-        v-if="settings.stylePresets.length === 0 && !stylePresetDraft"
-        compact
-        icon="palette"
-        title="暂无画风预设"
+      <!-- Style Preset Editor Sub-page -->
+      <InkSubPage
+        v-if="stylePresetDraft"
+        subtitle="画风预设"
+        :title="stylePresetDraft.isNew ? '新建画风预设' : '编辑画风预设'"
+        data-ink-editor="style-preset"
+        @back="closeStyleEditor"
       >
-        <InkButton variant="primary" size="sm" @click="startCreateStylePreset">
-          <SvgIcon name="plus" :size="14" />
-          <span>新建画风</span>
-        </InkButton>
-      </InkEmptyState>
-
-      <!-- Visual Style Card Grid (Zero Raw Prompt Strings) -->
-      <div v-else-if="settings.stylePresets.length > 0" class="ink-style-grid" data-ink-style-grid>
-        <article
-          v-for="preset in settings.stylePresets"
-          :key="preset.id"
-          class="ink-style-card"
-          :class="{ 'ink-style-card--editing': stylePresetDraft?.id === preset.id }"
-          :data-ink-style-preset-id="preset.id"
-        >
-          <div
-            class="ink-style-cover"
-            role="button"
-            tabindex="0"
-            :aria-label="`编辑画风 ${preset.name}`"
-            @click="startEditStylePreset(preset)"
-            @keydown.enter.prevent="startEditStylePreset(preset)"
-            @keydown.space.prevent="startEditStylePreset(preset)"
-          >
-            <img
-              v-if="hasValidCover(preset.coverImage)"
-              class="ink-style-cover-img"
-              :src="preset.coverImage"
-              :alt="preset.name"
-              loading="lazy"
-              @error="markCoverBroken(preset.coverImage)"
-            />
-            <div v-else class="ink-style-cover-placeholder" data-ink-style-placeholder>
-              <SvgIcon name="palette" :size="24" />
-              <span>暂无预览</span>
-            </div>
-
-            <span v-if="preset.builtin" class="ink-style-builtin-badge">内置</span>
-          </div>
-
-          <div class="ink-style-card-foot">
-            <span class="ink-style-card-name" :title="preset.name">{{ preset.name }}</span>
-            <div class="ink-style-card-actions">
-              <InkButton
-                variant="ghost"
-                size="sm"
-                icon-only
-                title="编辑"
-                aria-label="编辑画风"
-                data-ink-action="edit-style-preset"
-                @click="startEditStylePreset(preset)"
-              >
-                <SvgIcon name="edit" :size="13" />
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                icon-only
-                title="复制"
-                aria-label="复制画风"
-                data-ink-action="copy-style-preset"
-                @click="duplicateStylePreset(preset)"
-              >
-                <SvgIcon name="copy" :size="13" />
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                icon-only
-                title="导出"
-                aria-label="导出画风"
-                data-ink-action="export-style-preset"
-                @click="exportStylePresets(preset)"
-              >
-                <SvgIcon name="download" :size="13" />
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                icon-only
-                title="删除"
-                aria-label="删除画风"
-                data-ink-action="delete-style-preset"
-                @click="deleteStylePreset(preset)"
-              >
-                <SvgIcon name="trash" :size="13" />
-              </InkButton>
-            </div>
-          </div>
-        </article>
-      </div>
-
-      <!-- Style Preset Editor -->
-      <div v-if="stylePresetDraft" class="ink-editor" data-ink-editor="style-preset">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">
-            {{ stylePresetDraft.isNew ? '新建画风预设' : '编辑画风预设' }}
-          </h4>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            icon-only
-            aria-label="取消编辑"
-            @click="closeStyleEditor"
-          >
-            <SvgIcon name="close" :size="15" />
-          </InkButton>
-        </div>
-
         <InkInput
           v-model="stylePresetDraft.name"
           label="画风名称"
@@ -1335,7 +1223,7 @@ onBeforeUnmount(() => {
           placeholder="需要排除的画面元素..."
         />
 
-        <div class="ink-editor-foot">
+        <template #footer>
           <InkButton variant="ghost" size="sm" @click="closeStyleEditor">取消</InkButton>
           <InkButton
             variant="primary"
@@ -1345,8 +1233,177 @@ onBeforeUnmount(() => {
           >
             保存
           </InkButton>
+        </template>
+      </InkSubPage>
+
+      <!-- Style Import Sub-page -->
+      <InkSubPage
+        v-else-if="styleImportOpen"
+        subtitle="画风预设"
+        title="导入画风预设"
+        data-ink-import-panel="style"
+        @back="closeStyleImport"
+      >
+        <template #actions>
+          <InkButton variant="secondary" size="sm" @click="styleImportFileInput?.click()">
+            <SvgIcon name="upload" :size="13" />
+            <span>选择 JSON</span>
+          </InkButton>
+          <input
+            ref="styleImportFileInput"
+            type="file"
+            accept=".json,application/json"
+            class="ink-sr-file-input"
+            @change="handleStyleImportFile"
+          />
+        </template>
+
+        <InkTextarea
+          v-model="styleImportText"
+          label="粘贴 JSON"
+          monospace
+          :rows="8"
+          placeholder='{"name": "水彩插画", "positivePrefix": "...", "positiveSuffix": "", "negativePrompt": "..."}'
+        />
+
+        <template #footer>
+          <InkButton variant="ghost" size="sm" @click="closeStyleImport">取消</InkButton>
+          <InkButton variant="primary" size="sm" @click="submitStyleImport()">确认导入</InkButton>
+        </template>
+      </InkSubPage>
+
+      <!-- Style Presets Main Gallery View -->
+      <template v-else>
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">画风预设</h3>
+          <div class="ink-page-actions">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="toggle-style-import"
+              @click="openStyleImport"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>导入</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="export-all-style-presets"
+              @click="exportStylePresets()"
+            >
+              <SvgIcon name="download" :size="13" />
+              <span>导出全部</span>
+            </InkButton>
+            <InkButton
+              variant="primary"
+              size="sm"
+              data-ink-action="add-style-preset"
+              @click="startCreateStylePreset"
+            >
+              <SvgIcon name="plus" :size="14" />
+              <span>新建画风</span>
+            </InkButton>
+          </div>
         </div>
-      </div>
+
+        <InkEmptyState
+          v-if="settings.stylePresets.length === 0"
+          compact
+          icon="palette"
+          title="暂无画风预设"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateStylePreset">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建画风</span>
+          </InkButton>
+        </InkEmptyState>
+
+        <!-- Visual Style Card Grid (Zero Raw Prompt Strings) -->
+        <div v-else class="ink-style-grid" data-ink-style-grid>
+          <article
+            v-for="preset in settings.stylePresets"
+            :key="preset.id"
+            class="ink-style-card"
+            :data-ink-style-preset-id="preset.id"
+          >
+            <div
+              class="ink-style-cover"
+              role="button"
+              tabindex="0"
+              :aria-label="`编辑画风 ${preset.name}`"
+              @click="startEditStylePreset(preset)"
+              @keydown.enter.prevent="startEditStylePreset(preset)"
+              @keydown.space.prevent="startEditStylePreset(preset)"
+            >
+              <img
+                v-if="hasValidCover(preset.coverImage)"
+                class="ink-style-cover-img"
+                :src="preset.coverImage"
+                :alt="preset.name"
+                loading="lazy"
+                @error="markCoverBroken(preset.coverImage)"
+              />
+              <div v-else class="ink-style-cover-placeholder" data-ink-style-placeholder>
+                <SvgIcon name="palette" :size="24" />
+                <span>暂无预览</span>
+              </div>
+
+              <span v-if="preset.builtin" class="ink-style-builtin-badge">内置</span>
+            </div>
+
+            <div class="ink-style-card-foot">
+              <span class="ink-style-card-name" :title="preset.name">{{ preset.name }}</span>
+              <div class="ink-style-card-actions">
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  icon-only
+                  title="编辑"
+                  aria-label="编辑画风"
+                  data-ink-action="edit-style-preset"
+                  @click="startEditStylePreset(preset)"
+                >
+                  <SvgIcon name="edit" :size="13" />
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  icon-only
+                  title="复制"
+                  aria-label="复制画风"
+                  data-ink-action="copy-style-preset"
+                  @click="duplicateStylePreset(preset)"
+                >
+                  <SvgIcon name="copy" :size="13" />
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  icon-only
+                  title="导出"
+                  aria-label="导出画风"
+                  data-ink-action="export-style-preset"
+                  @click="exportStylePresets(preset)"
+                >
+                  <SvgIcon name="download" :size="13" />
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  icon-only
+                  title="删除"
+                  aria-label="删除画风"
+                  data-ink-action="delete-style-preset"
+                  @click="deleteStylePreset(preset)"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                </InkButton>
+              </div>
+            </div>
+          </article>
+        </div>
+      </template>
     </section>
   </div>
 </template>

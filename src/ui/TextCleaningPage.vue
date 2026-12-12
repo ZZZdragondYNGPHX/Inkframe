@@ -25,6 +25,7 @@ import {
   InkEmptyState,
   InkInput,
   InkSelect,
+  InkSubPage,
   InkSwitch,
   InkTextarea,
   SvgIcon,
@@ -34,6 +35,23 @@ import {
 import { createUid, persistSettings } from './uiState';
 
 const toast = useToast();
+
+type CleaningSubPage = 'none' | 'add-rule' | 'sandbox';
+const activeSubPage = ref<CleaningSubPage>('none');
+
+function openAddRuleSubPage(): void {
+  ruleFormError.value = '';
+  activeSubPage.value = 'add-rule';
+}
+
+function openSandboxSubPage(): void {
+  activeSubPage.value = 'sandbox';
+}
+
+function closeSubPage(): void {
+  ruleFormError.value = '';
+  activeSubPage.value = 'none';
+}
 
 const DEFAULT_SANDBOX_SAMPLE = [
   '<think>先构思雨夜书店的镜头构图、暖黄灯光与角色站位。</think>',
@@ -300,6 +318,7 @@ function handleAddRule(): void {
     if (commitRules([...sortedRules.value, rule])) {
       newRuleName.value = '';
       newRuleTagName.value = '';
+      activeSubPage.value = 'none';
       toast.success(`已添加规则「${rule.name}」`);
     }
     return;
@@ -353,6 +372,7 @@ function handleAddRule(): void {
     newRulePattern.value = '';
     newRuleFlags.value = 'gis';
     newRuleReplaceWith.value = '';
+    activeSubPage.value = 'none';
     toast.success(`已添加规则「${rule.name}」`);
   }
 }
@@ -405,14 +425,15 @@ function formatSegmentExcerpt(raw: string): string {
 
 <template>
   <div class="ink-page" data-ink-page="cleaning">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <h2 class="ink-page-title">标签清洗</h2>
-        <p class="ink-page-desc">
-          发送给提示词 LLM 前在副本中剥离思维链、状态栏与 OOC 标签，绝不改动原聊天正文
-        </p>
-      </div>
-    </header>
+    <template v-if="activeSubPage === 'none'">
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">标签清洗</h2>
+          <p class="ink-page-desc">
+            发送给提示词 LLM 前在副本中剥离思维链、状态栏与 OOC 标签，绝不改动原聊天正文
+          </p>
+        </div>
+      </header>
 
     <!-- 1. Global Cleaning Toggles -->
     <section class="ink-section ink-section--flush" data-ink-section="cleaning-switches">
@@ -570,6 +591,26 @@ function formatSegmentExcerpt(raw: string): string {
           <span>清洗规则列表</span>
           <span class="ink-badge ink-badge--muted">{{ sortedRules.length }} 条</span>
         </h3>
+        <div class="ink-page-actions">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="open-clean-sandbox"
+            @click="openSandboxSubPage"
+          >
+            <SvgIcon name="terminal" :size="13" />
+            <span>测试清洗</span>
+          </InkButton>
+          <InkButton
+            variant="primary"
+            size="sm"
+            data-ink-action="open-add-clean-rule"
+            @click="openAddRuleSubPage"
+          >
+            <SvgIcon name="plus" :size="13" />
+            <span>添加规则</span>
+          </InkButton>
+        </div>
       </div>
 
       <InkEmptyState
@@ -577,7 +618,7 @@ function formatSegmentExcerpt(raw: string): string {
         compact
         icon="sliders"
         title="暂无清洗规则"
-        description="可以从上方快速布置一套内置预设，或在下方添加自定义规则。"
+        description="可以从上方快速布置一套内置预设，或点击右上角「添加规则」添加自定义规则。"
       />
 
       <div v-else class="ink-list" data-ink-clean-rule-list>
@@ -650,119 +691,126 @@ function formatSegmentExcerpt(raw: string): string {
         </div>
       </div>
     </section>
+    </template>
 
-    <!-- 5. Add Custom Rule -->
-    <section class="ink-section" data-ink-section="cleaning-add-rule">
-      <div class="ink-editor" data-ink-editor="clean-rule">
-        <div class="ink-editor-head">
-          <h4 class="ink-editor-title">添加自定义规则</h4>
-          <div class="ink-segmented" role="radiogroup" aria-label="规则匹配模式">
-            <button
-              type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': newRuleMode === 'tag_name' }"
-              data-ink-rule-mode="tag_name"
-              @click="newRuleMode = 'tag_name'; ruleFormError = ''"
-            >
-              按标签名
-            </button>
-            <button
-              type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': newRuleMode === 'custom_regex' }"
-              data-ink-rule-mode="custom_regex"
-              @click="newRuleMode = 'custom_regex'; ruleFormError = ''"
-            >
-              按自定义正则
-            </button>
-          </div>
+    <!-- 5. Add Custom Rule Sub-page -->
+    <InkSubPage
+      v-else-if="activeSubPage === 'add-rule'"
+      subtitle="正文清洗"
+      title="添加自定义规则"
+      data-ink-editor="clean-rule"
+      @back="closeSubPage"
+    >
+      <template #actions>
+        <div class="ink-segmented" role="radiogroup" aria-label="规则匹配模式">
+          <button
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': newRuleMode === 'tag_name' }"
+            data-ink-rule-mode="tag_name"
+            @click="newRuleMode = 'tag_name'; ruleFormError = ''"
+          >
+            按标签名
+          </button>
+          <button
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': newRuleMode === 'custom_regex' }"
+            data-ink-rule-mode="custom_regex"
+            @click="newRuleMode = 'custom_regex'; ruleFormError = ''"
+          >
+            按自定义正则
+          </button>
         </div>
+      </template>
 
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="newRuleName"
+          label="规则名称（可选）"
+          placeholder="留空时自动按标签或正则生成名称"
+          data-ink-input="clean-rule-name"
+        />
+        <InkSelect
+          :model-value="newRuleAction"
+          :options="ACTION_OPTIONS"
+          label="处理动作"
+          data-ink-select="clean-rule-action"
+          @update:model-value="(val) => { newRuleAction = val as TextCleanAction; }"
+        />
+      </div>
+
+      <template v-if="newRuleMode === 'tag_name'">
+        <InkInput
+          v-model="newRuleTagName"
+          label="标签名"
+          placeholder="例如：ooc 或 <statusbar>（自动去除尖括号与斜杠）"
+          hint="匹配同名成对或自闭合 HTML/XML 标签，自动忽略大小写"
+          data-ink-input="clean-rule-tag"
+          @enter="handleAddRule"
+        />
+      </template>
+
+      <template v-else>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkInput
-            v-model="newRuleName"
-            label="规则名称（可选）"
-            placeholder="留空时自动按标签或正则生成名称"
-            data-ink-input="clean-rule-name"
+            v-model="newRulePattern"
+            label="正则表达式"
+            placeholder="例如：\\[OOC:[^\\]]*\\]"
+            data-ink-input="clean-rule-pattern"
           />
-          <InkSelect
-            :model-value="newRuleAction"
-            :options="ACTION_OPTIONS"
-            label="处理动作"
-            data-ink-select="clean-rule-action"
-            @update:model-value="(val) => { newRuleAction = val as TextCleanAction; }"
+          <InkInput
+            v-model="newRuleFlags"
+            label="Flags"
+            placeholder="gis"
+            hint="默认 gis（全局、忽略大小写、点号匹配换行）"
+            data-ink-input="clean-rule-flags"
           />
         </div>
+        <InkInput
+          v-model="newRuleReplaceWith"
+          label="替换文本（可选）"
+          placeholder="留空则按处理动作自动剥离或保留捕获组 $1"
+          data-ink-input="clean-rule-replace"
+        />
+      </template>
 
-        <template v-if="newRuleMode === 'tag_name'">
-          <InkInput
-            v-model="newRuleTagName"
-            label="标签名"
-            placeholder="例如：ooc 或 <statusbar>（自动去除尖括号与斜杠）"
-            hint="匹配同名成对或自闭合 HTML/XML 标签，自动忽略大小写"
-            data-ink-input="clean-rule-tag"
-            @enter="handleAddRule"
-          />
-        </template>
-
-        <template v-else>
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="newRulePattern"
-              label="正则表达式"
-              placeholder="例如：\\[OOC:[^\\]]*\\]"
-              data-ink-input="clean-rule-pattern"
-            />
-            <InkInput
-              v-model="newRuleFlags"
-              label="Flags"
-              placeholder="gis"
-              hint="默认 gis（全局、忽略大小写、点号匹配换行）"
-              data-ink-input="clean-rule-flags"
-            />
-          </div>
-          <InkInput
-            v-model="newRuleReplaceWith"
-            label="替换文本（可选）"
-            placeholder="留空则按处理动作自动剥离或保留捕获组 $1"
-            data-ink-input="clean-rule-replace"
-          />
-        </template>
-
-        <div
-          v-if="ruleFormError"
-          class="ink-callout ink-callout--danger"
-          role="alert"
-          data-ink-rule-error
-        >
-          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>{{ ruleFormError }}</span>
-          </div>
-        </div>
-
-        <div class="ink-editor-foot">
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="add-clean-rule"
-            @click="handleAddRule"
-          >
-            <SvgIcon name="plus" :size="13" />
-            <span>添加规则</span>
-          </InkButton>
+      <div
+        v-if="ruleFormError"
+        class="ink-callout ink-callout--danger"
+        role="alert"
+        data-ink-rule-error
+      >
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>{{ ruleFormError }}</span>
         </div>
       </div>
-    </section>
 
-    <!-- 6. Real-Time Cleaning Sandbox -->
-    <section class="ink-section" data-ink-section="cleaning-sandbox">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="terminal" :size="15" />
-          <span>实时清洗预览沙盒</span>
-        </h3>
-        <div v-if="chatFloorOptions.length > 0" class="ink-cleaning-floor-picker">
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="closeSubPage">取消</InkButton>
+        <InkButton
+          variant="primary"
+          size="sm"
+          data-ink-action="add-clean-rule"
+          @click="handleAddRule"
+        >
+          <SvgIcon name="plus" :size="13" />
+          <span>添加规则</span>
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- 6. Real-Time Cleaning Sandbox Sub-page -->
+    <InkSubPage
+      v-else-if="activeSubPage === 'sandbox'"
+      subtitle="正文清洗"
+      title="实时清洗测试台"
+      data-ink-clean-sandbox
+      @back="closeSubPage"
+    >
+      <template v-if="chatFloorOptions.length > 0" #actions>
+        <div class="ink-cleaning-floor-picker">
           <InkSelect
             :model-value="selectedChatFloor"
             :options="chatFloorOptions"
@@ -772,7 +820,7 @@ function formatSegmentExcerpt(raw: string): string {
             @update:model-value="handleLoadChatFloor"
           />
         </div>
-      </div>
+      </template>
 
       <InkTextarea
         v-model="sandboxRaw"
@@ -843,6 +891,6 @@ function formatSegmentExcerpt(raw: string): string {
           </div>
         </div>
       </div>
-    </section>
+    </InkSubPage>
   </div>
 </template>

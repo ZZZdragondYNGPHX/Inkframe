@@ -34,6 +34,7 @@ import {
   InkEmptyState,
   InkInput,
   InkSelect,
+  InkSubPage,
   SvgIcon,
   useConfirm,
   useToast,
@@ -122,6 +123,7 @@ const form = reactive<{
 });
 
 let detachRefresh: (() => void) | null = null;
+let editorSessionToken = 0;
 
 onMounted(() => {
   if (tryGetStContext()?.chat) {
@@ -134,6 +136,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  editorSessionToken += 1;
   detachRefresh?.();
   detachRefresh = null;
 });
@@ -173,6 +176,8 @@ function isSameActiveChat(expectedChatId: string): boolean {
 }
 
 function resetFormState(): void {
+  editorSessionToken += 1;
+  submitting.value = false;
   editorOpen.value = false;
   editorTarget.value = null;
   form.messageId = lastFloorId.value >= 0 ? lastFloorId.value : 0;
@@ -520,6 +525,8 @@ function handleRefresh(): void {
 }
 
 function closeEditor(): void {
+  editorSessionToken += 1;
+  submitting.value = false;
   editorOpen.value = false;
   editorTarget.value = null;
 }
@@ -529,6 +536,8 @@ function openEditor(): void {
     closeEditor();
     return;
   }
+  editorSessionToken += 1;
+  submitting.value = false;
   if (lastFloorId.value >= 0) {
     form.messageId = lastFloorId.value;
     editorTarget.value = captureFloorTarget(lastFloorId.value);
@@ -715,6 +724,7 @@ async function handleSubmitEvent(): Promise<void> {
     return;
   }
 
+  const session = editorSessionToken;
   submitting.value = true;
   try {
     await addManualContinuityEvent(
@@ -735,75 +745,32 @@ async function handleSubmitEvent(): Promise<void> {
       },
     );
     revision.value += 1;
-    form.value = '';
-    form.evidenceQuote = '';
-    closeEditor();
+    if (session === editorSessionToken && editorOpen.value) {
+      form.value = '';
+      form.evidenceQuote = '';
+      closeEditor();
+    }
     toast.success('已写入因果视觉账本并刷新跨楼联动');
   } catch (error) {
     toast.error(`写入失败：${error instanceof Error ? error.message : String(error)}`);
   } finally {
-    submitting.value = false;
+    if (session === editorSessionToken) {
+      submitting.value = false;
+    }
   }
 }
 </script>
 
 <template>
   <div class="ink-page" data-ink-page="continuity">
-    <header class="ink-page-header">
-      <div class="ink-page-heading">
-        <div class="ink-list-title-line">
-          <h2 class="ink-page-title">因果视觉账本</h2>
-          <span
-            class="ink-badge"
-            :class="continuityActive ? 'ink-badge--success' : 'ink-badge--muted'"
-            data-ink-continuity-status
-          >
-            {{ continuityStatusLabel }}
-          </span>
-        </div>
-        <p class="ink-page-desc">
-          沿当前聊天有效分支确定性重放场景、服装与道具事实，前文修改或切换 swipe 时自动定位受影响插画。
-        </p>
-      </div>
-
-      <div class="ink-page-actions">
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="continuity-refresh"
-          @click="handleRefresh"
-        >
-          <SvgIcon name="refresh" :size="13" />
-          <span>刷新分析</span>
-        </InkButton>
-        <InkButton
-          variant="primary"
-          size="sm"
-          :disabled="lastFloorId < 0"
-          data-ink-action="continuity-toggle-editor"
-          @click="openEditor"
-        >
-          <SvgIcon name="plus" :size="14" />
-          <span>新增视觉事实</span>
-        </InkButton>
-      </div>
-    </header>
-
-    <!-- Collapsible Manual Event Editor -->
-    <div v-if="editorOpen" class="ink-editor" data-ink-editor="continuity-event">
-      <div class="ink-editor-head">
-        <h4 class="ink-editor-title">手动新增 / 覆盖 / 清除视觉事实</h4>
-        <InkButton
-          variant="ghost"
-          size="sm"
-          icon-only
-          aria-label="收起编辑器"
-          @click="closeEditor"
-        >
-          <SvgIcon name="close" :size="15" />
-        </InkButton>
-      </div>
-
+    <!-- Manual Event Editor Sub-page -->
+    <InkSubPage
+      v-if="editorOpen"
+      subtitle="视觉连续性"
+      title="手动记录视觉事实"
+      data-ink-editor="continuity-event"
+      @back="closeEditor"
+    >
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkSelect
           :model-value="form.messageId"
@@ -943,7 +910,7 @@ async function handleSubmitEvent(): Promise<void> {
         data-ink-input="continuity-evidence"
       />
 
-      <div class="ink-editor-foot">
+      <template #footer>
         <InkButton variant="ghost" size="sm" @click="closeEditor">取消</InkButton>
         <InkButton
           variant="primary"
@@ -955,8 +922,49 @@ async function handleSubmitEvent(): Promise<void> {
           <SvgIcon name="pin" :size="13" />
           <span>写入并刷新涟漪</span>
         </InkButton>
-      </div>
-    </div>
+      </template>
+    </InkSubPage>
+
+    <template v-else>
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <div class="ink-list-title-line">
+            <h2 class="ink-page-title">因果视觉账本</h2>
+            <span
+              class="ink-badge"
+              :class="continuityActive ? 'ink-badge--success' : 'ink-badge--muted'"
+              data-ink-continuity-status
+            >
+              {{ continuityStatusLabel }}
+            </span>
+          </div>
+          <p class="ink-page-desc">
+            沿当前聊天有效分支确定性重放场景、服装与道具事实，前文修改或切换 swipe 时自动定位受影响插画。
+          </p>
+        </div>
+
+        <div class="ink-page-actions">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="continuity-refresh"
+            @click="handleRefresh"
+          >
+            <SvgIcon name="refresh" :size="13" />
+            <span>刷新分析</span>
+          </InkButton>
+          <InkButton
+            variant="primary"
+            size="sm"
+            :disabled="lastFloorId < 0"
+            data-ink-action="continuity-toggle-editor"
+            @click="openEditor"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新增视觉事实</span>
+          </InkButton>
+        </div>
+      </header>
 
     <!-- Ripple Impact Console -->
     <section class="ink-section ink-section--flush">
@@ -1391,6 +1399,7 @@ async function handleSubmitEvent(): Promise<void> {
           </div>
         </div>
       </section>
+    </template>
     </template>
   </div>
 </template>
