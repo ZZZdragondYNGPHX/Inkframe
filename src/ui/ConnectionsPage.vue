@@ -235,13 +235,6 @@ function saveLlmDraft(): void {
   cancelLlmEdit();
 }
 
-function setDefaultLlm(conn: LlmConnection): void {
-  settings.activeLlmConnectionId = conn.id;
-  if (persistSettings(toast)) {
-    toast.success(`已将「${conn.name}」设为默认提示词 LLM`);
-  }
-}
-
 async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
   const accepted = await confirm({
     title: '删除提示词 LLM 渠道',
@@ -696,34 +689,8 @@ async function handleTestOpenAiModels(): Promise<void> {
 }
 
 // ============================================================================
-// Shared Image Connection Actions (Set Default / Delete)
+// Shared Image Connection Actions (Delete)
 // ============================================================================
-
-function setDefaultImageConnection(conn: ImageConnection): void {
-  const activeProfile = settings.profiles.find((p) => p.id === settings.activeProfileId);
-  const targetProfile =
-    activeProfile && activeProfile.backendType === conn.type
-      ? activeProfile
-      : settings.profiles.find((p) => p.backendType === conn.type);
-
-  if (targetProfile) {
-    targetProfile.connectionId = conn.id;
-  } else {
-    const idx = settings.imageConnections.findIndex((c) => c.id === conn.id);
-    if (idx > 0) {
-      const [moved] = settings.imageConnections.splice(idx, 1);
-      if (moved) settings.imageConnections.unshift(moved);
-    }
-  }
-
-  if (persistSettings(toast)) {
-    toast.success(
-      targetProfile
-        ? `已将「${conn.name}」设为默认，并绑定至方案「${targetProfile.name}」`
-        : `已将「${conn.name}」设为默认连接`,
-    );
-  }
-}
 
 async function deleteImageConnection(conn: ImageConnection): Promise<void> {
   const label =
@@ -859,15 +826,6 @@ const isInSubPage = computed(() =>
 
             <div class="ink-list-actions">
               <InkButton
-                v-if="settings.activeLlmConnectionId !== conn.id"
-                variant="ghost"
-                size="sm"
-                data-ink-action="set-default-llm"
-                @click="setDefaultLlm(conn)"
-              >
-                设为默认
-              </InkButton>
-              <InkButton
                 variant="ghost"
                 size="sm"
                 data-ink-action="edit-llm"
@@ -957,15 +915,6 @@ const isInSubPage = computed(() =>
             </div>
 
             <div class="ink-list-actions">
-              <InkButton
-                v-if="defaultImageConnectionId('nai') !== conn.id"
-                variant="ghost"
-                size="sm"
-                data-ink-action="set-default-nai"
-                @click="setDefaultImageConnection(conn)"
-              >
-                设为默认
-              </InkButton>
               <InkButton
                 variant="ghost"
                 size="sm"
@@ -1064,15 +1013,6 @@ const isInSubPage = computed(() =>
 
             <div class="ink-list-actions">
               <InkButton
-                v-if="defaultImageConnectionId('comfyui') !== conn.id"
-                variant="ghost"
-                size="sm"
-                data-ink-action="set-default-comfy"
-                @click="setDefaultImageConnection(conn)"
-              >
-                设为默认
-              </InkButton>
-              <InkButton
                 variant="ghost"
                 size="sm"
                 data-ink-action="edit-comfy"
@@ -1162,15 +1102,6 @@ const isInSubPage = computed(() =>
             </div>
 
             <div class="ink-list-actions">
-              <InkButton
-                v-if="defaultImageConnectionId('openai') !== conn.id"
-                variant="ghost"
-                size="sm"
-                data-ink-action="set-default-openai"
-                @click="setDefaultImageConnection(conn)"
-              >
-                设为默认
-              </InkButton>
               <InkButton
                 variant="ghost"
                 size="sm"

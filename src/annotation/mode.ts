@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText, type DomTextSegment } from '../core/domText';
+import { resolveComicTarget, resolveIllustrationTarget } from '../core/presets';
 import { getChatId, getStContext } from '../st/context';
 import { getMessageBucket, getSwipeId } from '../st/storage';
 import { chatSettings, settings } from '../state/settings';
@@ -17,9 +18,12 @@ import {
 } from './selectionOverlay';
 import { attachDesktopSelector, type AnnotationSelectorContext } from './selectorDesktop';
 import { attachMobileSelector } from './selectorMobile';
-import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationSessionState, PendingSelection } from './types';
+import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationModeKind, AnnotationSessionState, PendingSelection } from './types';
+
+const initialConfig = { mode: 'illustration', profileId: '', stylePresetId: '' } as const;
 
 export const annotationSession: AnnotationSessionState = reactive({
+  ...initialConfig,
   active: false,
   chatId: '',
   messageId: null,
@@ -426,7 +430,16 @@ export function clearPendingSelections(): void {
   syncOverlay();
 }
 
+function sessionConfig(mode: AnnotationModeKind, options: EnterAnnotationOptions) {
+  const target = mode === 'comic' ? resolveComicTarget(settings, options)
+    : resolveIllustrationTarget(settings, options);
+  return { mode, profileId: target.profile.id, stylePresetId: target.stylePresetId ?? '' };
+}
+
 export interface EnterAnnotationOptions {
+  profileId?: string;
+  stylePresetId?: string;
+  mode?: AnnotationModeKind;
   chatId?: string;
   swipeId?: string;
   initialSelections?: readonly PendingSelection[];
@@ -478,6 +491,7 @@ export function enterAnnotationMode(
     return;
   }
 
+  const config = sessionConfig(options.mode ?? 'illustration', options);
   // Zero-DOM-mutation extraction: original Text nodes & rich markup remain 100% untouched.
   const { text: fullText, segments } = extractBlockAwareDomText(root);
   const expectedMessageText = message.mes;
@@ -538,6 +552,7 @@ export function enterAnnotationMode(
   };
 
   Object.assign(annotationSession, {
+    ...config,
     active: true,
     chatId,
     messageId,
@@ -627,6 +642,8 @@ export function refreshAnnotationMode(): void {
     return;
   }
   enterAnnotationMode(id, root, session.callbacks, {
+    mode: annotationSession.mode,
+    profileId: annotationSession.profileId, stylePresetId: annotationSession.stylePresetId,
     initialSelections: annotationSession.selections,
     preserveSelections: true,
   });
@@ -644,6 +661,7 @@ export function exitAnnotationMode(): void {
   }
   session = undefined;
   Object.assign(annotationSession, {
+    ...initialConfig,
     active: false,
     chatId: '',
     messageId: null,
@@ -655,11 +673,13 @@ export function exitAnnotationMode(): void {
   });
 }
 
-export async function confirmAnnotationMode(action: 'prompt' | 'comic' = 'prompt'): Promise<void> {
+export async function confirmAnnotationMode(action?: 'prompt' | 'comic'): Promise<void> {
   if (!session || annotationSession.messageId === null) return;
-  const callback = action === 'comic' ? session.callbacks.onConfirmComic : session.callbacks.onConfirm;
+  const mode = action === undefined ? annotationSession.mode : action === 'comic' ? 'comic' : 'illustration';
+  const callback = mode === 'comic' ? session.callbacks.onConfirmComic : session.callbacks.onConfirm;
   if (!callback) throw new Error('当前标注模式不支持漫画拆镜');
   const payload = {
+    ...sessionConfig(mode, mode === annotationSession.mode ? annotationSession : {}),
     chatId: annotationSession.chatId,
     messageId: annotationSession.messageId,
     swipeId: annotationSession.swipeId,

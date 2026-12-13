@@ -67,6 +67,7 @@
 .ink-ann-bar-status {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -83,6 +84,44 @@
   font-size: var(--ink-text-xs);
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+
+.ink-ann-config-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: var(--ink-radius-pill);
+  background: var(--ink-bg-subtle);
+  border: 1px solid var(--ink-border);
+  color: var(--ink-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ink-ann-config-mode {
+  font-weight: 600;
+  color: var(--ink-text-primary);
+  flex-shrink: 0;
+}
+
+.ink-ann-config-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.ink-ann-config-val,
+.ink-ann-config-style {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-ann-config-style {
+  color: var(--ink-text-muted);
 }
 
 .ink-ann-bar-hint {
@@ -3108,10 +3147,301 @@
   }
 }
 
+/* --------------------------------------------------------------------------
+ * ComicPageCard — Floor Aggregated Comic Page & Planning Skeleton Card
+ * -------------------------------------------------------------------------- */
+@keyframes ink-comic-orb-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(212, 163, 89, 0.34);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 0 6px rgba(212, 163, 89, 0);
+  }
+}
+
+.ink-comic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--ink-bg-elevated);
+  border: 1px solid var(--ink-border-strong);
+  box-shadow: var(--ink-shadow-sm);
+}
+
+.ink-comic-card--planning {
+  border-color: var(--ink-accent-border);
+  background: linear-gradient(180deg, var(--ink-accent-soft) 0%, var(--ink-bg-elevated) 100%);
+}
+
+.ink-comic-planning-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ink-comic-planning-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ink-comic-planning-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--ink-accent-soft);
+  border: 1px solid var(--ink-accent-border);
+  color: var(--ink-accent);
+  flex-shrink: 0;
+  animation: ink-comic-orb-pulse 1.8s var(--ink-ease) infinite;
+}
+
+.ink-comic-planning-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ink-comic-planning-title {
+  font-family: var(--ink-font-serif);
+  font-size: var(--ink-text-sm);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+}
+
+.ink-comic-planning-excerpt {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--ink-accent-border);
+  border-radius: 0 var(--ink-radius-sm) var(--ink-radius-sm) 0;
+  background: var(--ink-bg-subtle);
+  font-family: var(--ink-font-serif);
+  font-size: var(--ink-text-xs);
+  line-height: 1.55;
+  color: var(--ink-text-secondary);
+  word-break: break-word;
+}
+
+.ink-comic-head {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ink-comic-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ink-comic-title-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-accent);
+  flex-shrink: 0;
+}
+
+.ink-comic-title {
+  margin: 0;
+  font-family: var(--ink-font-serif);
+  font-size: var(--ink-text-md);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-comic-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ink-comic-progress--busy {
+  background: var(--ink-accent-soft);
+  border-color: var(--ink-accent-border);
+  color: var(--ink-accent);
+}
+
+.ink-comic-progress--done {
+  background: var(--ink-success-soft, rgba(72, 168, 118, 0.14));
+  border-color: var(--ink-success-border, rgba(72, 168, 118, 0.35));
+  color: var(--ink-success, #54b883);
+}
+
+.ink-comic-preview {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--ink-bg-subtle);
+  border: 1px solid var(--ink-border);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color var(--ink-duration-fast) var(--ink-ease),
+    box-shadow var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-comic-preview:hover,
+.ink-comic-preview:focus-visible {
+  border-color: var(--ink-accent-border);
+  box-shadow: var(--ink-shadow-sm);
+  outline: none;
+}
+
+.ink-comic-preview-svg {
+  width: 100%;
+  max-width: 340px;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: var(--ink-shadow-sm);
+}
+
+.ink-comic-preview-svg svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ink-comic-preview-cue {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--ink-radius-pill);
+  background: rgba(18, 19, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f3ede2;
+  font-size: 11px;
+  font-weight: 500;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.ink-comic-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ink-comic-actions-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ink-comic-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ink-border);
+}
+
+.ink-comic-panel-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  background: var(--ink-bg-base);
+  border: 1px solid var(--ink-border);
+}
+
+.ink-comic-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ink-comic-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ink-comic-panel-quote {
+  font-family: var(--ink-font-serif);
+  font-size: var(--ink-text-xs);
+  color: var(--ink-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ink-comic-panel-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-danger);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.ink-comic-panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .ink-comic-card {
+    padding: 11px 12px;
+    gap: 9px;
+  }
+
+  .ink-comic-preview-svg {
+    max-width: 100%;
+  }
+
+  .ink-comic-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ink-comic-actions-main {
+    width: 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ink-card-skeleton,
   .ink-card--flash,
-  .ink-ann-bar-cta--ready {
+  .ink-ann-bar-cta--ready,
+  .ink-comic-planning-orb {
     animation: none !important;
   }
 }

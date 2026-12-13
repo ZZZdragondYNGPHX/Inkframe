@@ -90,6 +90,11 @@ const activeProfileName = computed(
   () => settings.profiles.find((p) => p.id === settings.activeProfileId)?.name ?? '未选择',
 );
 
+const activeComicProfileName = computed(() => {
+  const comicId = settings.comicProfileId || settings.activeProfileId;
+  return settings.profiles.find((p) => p.id === comicId)?.name ?? activeProfileName.value;
+});
+
 const activeLlmName = computed(
   () => settings.llmConnections.find((c) => c.id === settings.activeLlmConnectionId)?.name ?? '未配置',
 );
@@ -180,9 +185,15 @@ function handleAnnotationClearRangeAnchor(): void {
 
             <div class="ink-settings-nav-summary">
               <div class="ink-settings-nav-meta">
-                <span class="ink-settings-nav-meta-label">当前方案</span>
+                <span class="ink-settings-nav-meta-label">图片默认</span>
                 <span class="ink-settings-nav-meta-value" :title="activeProfileName">
                   {{ activeProfileName }}
+                </span>
+              </div>
+              <div class="ink-settings-nav-meta">
+                <span class="ink-settings-nav-meta-label">漫画默认</span>
+                <span class="ink-settings-nav-meta-value" :title="activeComicProfileName">
+                  {{ activeComicProfileName }}
                 </span>
               </div>
               <div class="ink-settings-nav-meta">

@@ -55,7 +55,8 @@ function mergeSceneNegative(styleNegative: string, sceneNegative?: string): stri
   return added ? joinPromptParts(styleNegative, added) : styleNegative;
 }
 
-export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters'>): boolean {
+export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters' | 'llmPresetId'>, profilePresetId?: string): boolean {
+  if ((draft.llmPresetId ?? profilePresetId) === 'nai-v5-manga') return true;
   const { body } = splitTrailingTextBlock(draft.basePrompt);
   return /\b(?:manga page|irregular panels|[234]koma|panel layout)\b/i.test(body) ||
     draft.characters.some(slot => /^In the [^:\r\n]+panel/i.test(slot.dynamicOverride?.trim() ?? ''));
@@ -123,7 +124,7 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const scene = sceneDirectives && newSceneDirectives(sceneDirectives, profile.promptMode,
     joinPromptParts(style.positivePrefix, main, suffix));
   const prefixBody = joinPromptParts(style.positivePrefix, main, scene, suffix);
-  const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft)
+  const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft, profile.llmPresetId)
     ? splitPromptTerms(style.negativePrompt).filter(term => term.toLowerCase() !== 'multiple views').join(', ')
     : style.negativePrompt;
   const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, cards, 'natural', uniqueSlots, undefined, ledger);

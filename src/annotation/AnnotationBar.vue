@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { AnnotationSessionState } from './types';
+import { settings } from '../state/settings';
 import { InkButton, SvgIcon } from '../ui/components';
 
 const props = defineProps<{
@@ -17,15 +18,42 @@ const emit = defineEmits<{
   clearRangeAnchor: [];
 }>();
 
+const isComicMode = computed(() => props.session.mode === 'comic');
+const modeLabel = computed(() => (isComicMode.value ? '漫画' : '图片'));
+
+const resolvedProfile = computed(() => {
+  const explicit = props.session.profileId
+    ? settings.profiles.find((p) => p.id === props.session.profileId)
+    : undefined;
+  if (explicit) return explicit;
+  const fallbackId = isComicMode.value
+    ? settings.comicProfileId || settings.activeProfileId
+    : settings.activeProfileId;
+  return settings.profiles.find((p) => p.id === fallbackId) ?? settings.profiles[0];
+});
+
+const profileName = computed(() => resolvedProfile.value?.name ?? props.session.profileId ?? '未选方案');
+
+const styleName = computed(() => {
+  const styleId = props.session.stylePresetId || resolvedProfile.value?.defaultStylePresetId || '';
+  if (!styleId) return '';
+  return settings.stylePresets.find((s) => s.id === styleId)?.name ?? '';
+});
+
 const count = computed(() => props.session.selections.length);
 const hasSelections = computed(() => count.value > 0);
 const hasRangeAnchor = computed(() => props.session.rangeAnchorToken != null);
 
-const idleHint = computed(() =>
-  props.session.inputMode === 'mobile'
-    ? '轻点选句、长按划词，拖动水滴手柄可微调范围'
-    : '按住左键拖选片段，拖动手柄可微调范围',
-);
+const idleHint = computed(() => {
+  if (isComicMode.value) {
+    return props.session.inputMode === 'mobile'
+      ? '点选或长按圈选漫画段落'
+      : '拖选要拆成漫画的段落';
+  }
+  return props.session.inputMode === 'mobile'
+    ? '点选句子或长按划词'
+    : '拖选片段，手柄可调范围';
+});
 </script>
 
 <template>
@@ -33,13 +61,27 @@ const idleHint = computed(() =>
     v-if="session.active"
     class="ink-ann-bar"
     role="region"
-    aria-label="句子标注待确认栏"
+    :aria-label="isComicMode ? '漫画段落划选待确认栏' : '句子标注待确认栏'"
+    :data-ink-ann-mode="session.mode"
   >
     <div class="ink-ann-bar-top">
       <div class="ink-ann-bar-status">
         <span class="ink-ann-bar-badge">
-          <SvgIcon name="highlighter" :size="13" />
+          <SvgIcon :name="isComicMode ? 'layout' : 'highlighter'" :size="13" />
           <span>已选 {{ count }} 处</span>
+        </span>
+        <span
+          class="ink-ann-config-pill"
+          data-ink-ann-config
+          :title="styleName ? `${modeLabel} · ${profileName} · ${styleName}` : `${modeLabel} · ${profileName}`"
+        >
+          <span class="ink-ann-config-mode" data-ink-ann-mode-label>{{ modeLabel }}</span>
+          <span class="ink-ann-config-sep" aria-hidden="true">·</span>
+          <span class="ink-ann-config-val">{{ profileName }}</span>
+          <template v-if="styleName">
+            <span class="ink-ann-config-sep" aria-hidden="true">·</span>
+            <span class="ink-ann-config-style">{{ styleName }}</span>
+          </template>
         </span>
         <span v-if="!hasSelections && !hasRangeAnchor" class="ink-ann-bar-hint">
           {{ idleHint }}
@@ -114,8 +156,11 @@ const idleHint = computed(() =>
 
       <div class="ink-ann-bar-primary">
         <InkButton
-          variant="secondary"
+          v-if="isComicMode"
+          variant="primary"
           size="sm"
+          class="ink-ann-bar-cta"
+          :class="{ 'ink-ann-bar-cta--ready': hasSelections }"
           :disabled="!hasSelections"
           data-ink-action="confirm-comic"
           @click="emit('confirmComic')"
@@ -125,6 +170,7 @@ const idleHint = computed(() =>
         </InkButton>
 
         <InkButton
+          v-else
           variant="primary"
           size="sm"
           class="ink-ann-bar-cta"

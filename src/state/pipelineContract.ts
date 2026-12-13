@@ -1,3 +1,5 @@
+import type { EnterAnnotationOptions } from '../annotation/mode';
+import type { PendingSelection } from '../annotation/types';
 import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, VisualCritique } from '../core/types';
 
 export const SECRET_KEY_PREFIX = {
@@ -43,8 +45,12 @@ export interface RetrySaveOptions {
   retrySave?: boolean;
 }
 
+export type FloorAnnotationOptions = Pick<EnterAnnotationOptions, 'mode' | 'profileId' | 'stylePresetId' | 'initialSelections'>;
+
 export interface FloorActionHandlers {
-  onEnterAnnotation: (messageId: number, mesElement: HTMLElement) => void;
+  onEnterAnnotation: (messageId: number, mesElement: HTMLElement,
+    optionsOrSelections?: FloorAnnotationOptions | readonly PendingSelection[]) => void;
+  onRunComicPageForMessage: (messageId: number) => void | Promise<void>;
   onAutoSelectMessage: (messageId: number) => void | Promise<void>;
   onGenerateImage: (
     messageId: number,

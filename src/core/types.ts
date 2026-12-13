@@ -250,6 +250,7 @@ export interface InkframeSettings {
   showFloatingBall: boolean;
   activeLlmConnectionId: string;
   activeProfileId: string;
+  comicProfileId?: string;
   textCleaning: TextCleaningConfig;
   contextPreviousMessages: number; // 0..5, default 1
   autoSelectOnAssistantMessage: boolean;
@@ -418,6 +419,7 @@ export interface ImageHistoryEntry {
 }
 
 export interface SentenceAnnotation {
+  comicPageId?: string;
   id: string;
   source: 'manual' | 'auto';
   createdAt: number;
@@ -722,6 +724,11 @@ export interface StoryboardPanel {
 }
 
 export interface StoryboardPage {
+  profileId?: string;
+  stylePresetId?: string;
+  sourceExcerpt?: string;
+  sourceSelections?: string[];
+  sourceAnchors?: TextAnchor[];
   id: string;
   title: string;
   template: StoryboardTemplateId;
@@ -765,13 +772,14 @@ export type AnnotationPhase =
   | 'draft'
   | 'queued'
   | 'generating'
+  | 'saving'
   | 'ready'
   | 'error';
 
 export interface AnnotationRuntimeEntry {
   key: string;
   target: AnnotationTargetKey;
-  phase: 'prompting' | 'queued' | 'generating' | 'error';
+  phase: 'prompting' | 'queued' | 'generating' | 'saving' | 'error';
   failedPhase?: 'prompting' | 'generating' | 'saving';
   /** True only when a prompt/anchor save failed and a cached pending payload is awaiting retrySave without re-calling LLM. */
   retryPromptSave?: boolean;

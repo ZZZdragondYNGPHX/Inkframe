@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue';
+import { resolveComicTarget } from '../core/presets';
 import {
   createStoryboardFromAnnotations,
   createStoryboardFromSingleImage,
@@ -28,11 +29,12 @@ import {
   onFloorRefresh,
   runComicPageForMessage,
   saveStoryboardPageForMessage,
+  updateStoryboardPageConfig,
   uploadStoryboardPngForMessage,
   type MessageTargetGuard,
 } from '../state/pipeline';
 import { runtimeEntries, runtimeKey } from '../state/runtime';
-import { activeChatIdRef } from '../state/settings';
+import { activeChatIdRef, settings } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -119,6 +121,7 @@ let saveOpSeq = 0;
 let uploadOpSeq = 0;
 let comicPageOpSeq = 0;
 let missingOpSeq = 0;
+let pageConfigOpSeq = 0;
 let detachFloorRefresh: (() => void) | null = null;
 const syncedBindings = new Map<string, PanelBindingBaseline>();
 
@@ -126,6 +129,7 @@ const bucketRevision = ref(0);
 const activeSession = ref<StoryboardSession | null>(null);
 const targetInvalidated = ref(false);
 const draftRevision = ref(0);
+const hasUnsavedDraft = ref(false);
 const draftPage = ref<StoryboardPage | null>(null);
 const stashedPanels = ref<StoryboardPanel[]>([]);
 const activePanelIndex = ref(0);
@@ -138,6 +142,7 @@ const uploadingPng = ref(false);
 const generatingComicPage = ref(false);
 const settledComicRunToken = ref<string | null>(null);
 const generatingMissing = ref(false);
+const updatingPageConfig = ref(false);
 const generatingPanelKeys = reactive(new Set<string>());
 
 function extractPanelBinding(panel: StoryboardPanel): PanelBindingBaseline {
@@ -177,16 +182,19 @@ function resetTransientOps(): void {
   ++uploadOpSeq;
   ++comicPageOpSeq;
   ++missingOpSeq;
+  ++pageConfigOpSeq;
   saving.value = false;
   uploadingPng.value = false;
   generatingComicPage.value = false;
   settledComicRunToken.value = null;
   generatingMissing.value = false;
+  updatingPageConfig.value = false;
   generatingPanelKeys.clear();
 }
 
 function markDraftDirty(): void {
   draftRevision.value += 1;
+  hasUnsavedDraft.value = true;
 }
 
 function buildGuard(session: StoryboardSession, expectedUpdatedAt?: number): MessageTargetGuard {
@@ -272,6 +280,11 @@ function clonePage(page: StoryboardPage): StoryboardPage {
     readingOrder: page.readingOrder,
     createdAt: page.createdAt,
     updatedAt: page.updatedAt,
+    ...(page.profileId ? { profileId: page.profileId } : {}),
+    ...(page.stylePresetId ? { stylePresetId: page.stylePresetId } : {}),
+    ...(page.sourceExcerpt !== undefined ? { sourceExcerpt: page.sourceExcerpt } : {}),
+    ...(page.sourceSelections ? { sourceSelections: [...page.sourceSelections] } : {}),
+    ...(page.sourceAnchors ? { sourceAnchors: page.sourceAnchors.map((a) => ({ ...a })) } : {}),
     ...(page.exportedPath ? { exportedPath: page.exportedPath } : {}),
     panels: page.panels.map((panel) => ({
       id: panel.id,
@@ -385,6 +398,58 @@ const isDraftPageSaved = computed<boolean>(() => {
   return savedPages.value.some((item) => item.id === pageId);
 });
 
+const pageProfileOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.profiles.map((profile) => ({
+    value: profile.id,
+    label: profile.name,
+    subtitle:
+      profile.backendType === 'nai'
+        ? profile.naiParams?.model ?? 'NovelAI'
+        : profile.backendType === 'openai'
+          ? profile.openaiParams?.model || 'OpenAI 兼容'
+          : `ComfyUI · ${profile.promptMode}`,
+  })),
+);
+
+const pageStyleOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.stylePresets.map((preset) => ({
+    value: preset.id,
+    label: preset.name,
+    thumbnail: preset.coverImage,
+  })),
+);
+
+const effectivePageTarget = computed(() => {
+  const page = draftPage.value;
+  const linkedAnn = page?.panels
+    .map((panel) => floorAnnotations.value.find((ann) => ann.id === panel.annotationId))
+    .find(Boolean);
+  try {
+    return resolveComicTarget(settings, {
+      profileId: page?.profileId ?? linkedAnn?.draft.profileId,
+      stylePresetId: page?.stylePresetId ?? linkedAnn?.draft.stylePresetId,
+    });
+  } catch {
+    return null;
+  }
+});
+
+const currentPageProfileId = computed<string>(
+  () => draftPage.value?.profileId ?? effectivePageTarget.value?.profile.id ?? '',
+);
+
+const currentPageStylePresetId = computed<string>(
+  () => draftPage.value?.stylePresetId ?? effectivePageTarget.value?.stylePresetId ?? '',
+);
+
+const hasPageSourceExcerpt = computed<boolean>(() =>
+  Boolean(
+    draftPage.value?.sourceAnchors?.length ||
+    draftPage.value?.sourceSelections?.some((item) => item.trim()) ||
+    draftPage.value?.sourceExcerpt?.trim(),
+  ),
+);
+
 const missingPanelCount = computed<number>(() => {
   const page = draftPage.value;
   if (!page) return 0;
@@ -467,6 +532,15 @@ const isActivePanelBusy = computed<boolean>(() => {
   return generatingPanelKeys.has(panelGenKey(session.sessionToken, annotationId));
 });
 
+const activePanelNeedsRetrySave = computed<boolean>(() => {
+  const entry = activePanelRuntime.value;
+  return Boolean(
+    entry &&
+      entry.phase === 'error' &&
+      (entry.failedPhase === 'saving' || entry.pendingImage || entry.pendingCandidate),
+  );
+});
+
 const activePanelGenerateLabel = computed<string>(() => {
   const phase = activePanelBusyPhase.value;
   if (phase === 'prompting') return '写词中…';
@@ -477,6 +551,7 @@ const activePanelGenerateLabel = computed<string>(() => {
   if (phase === 'generating') return '生图中…';
   if (phase === 'saving') return '保存中…';
   if (isActivePanelBusy.value) return '生图中…';
+  if (activePanelNeedsRetrySave.value) return '重试保存';
   return activePanel.value?.imagePath ? '重抽本格' : '生成本格';
 });
 
@@ -585,6 +660,7 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
   bucketRevision.value += 1;
   targetInvalidated.value = false;
   draftRevision.value = 0;
+  hasUnsavedDraft.value = false;
   resetTransientOps();
   exportingPng.value = false;
   syncedBindings.clear();
@@ -760,7 +836,7 @@ function handleSwitchToSingleImage(): void {
   stashedPanels.value = [];
   activePanelIndex.value = 0;
   guidedIndex.value = 0;
-  toast.success('已切换为「一图多格（0 新增生图费）」分镜');
+  toast.success('已切换为一图多格');
 }
 
 function handleSwitchToMultiAnnotation(): void {
@@ -785,21 +861,102 @@ function handleSwitchToMultiAnnotation(): void {
 
 function handleLoadSavedPage(page: StoryboardPage): void {
   draftPage.value = clonePage(page);
-  markDraftDirty();
+  draftRevision.value += 1;
+  hasUnsavedDraft.value = false;
   rebuildSyncedBindings(page);
   stashedPanels.value = [];
   activePanelIndex.value = 0;
   guidedIndex.value = 0;
 }
 
-async function handleGenerateComicPage(): Promise<void> {
-  if (isComicPlanning.value || saving.value || uploadingPng.value || generatingMissing.value) return;
+async function handlePageConfigChange(patch: {
+  profileId?: string;
+  stylePresetId?: string;
+}): Promise<void> {
+  if (
+    updatingPageConfig.value ||
+    saving.value ||
+    uploadingPng.value ||
+    isComicPlanning.value ||
+    anyPanelGenerating.value
+  ) {
+    return;
+  }
+  const session = activeSession.value;
+  const page = draftPage.value;
+  if (!session || !page || !isDraftPageSaved.value) return;
+  if (!ensureSessionLive()) return;
+
+  const startToken = session.sessionToken;
+  const targetPageId = page.id;
+  const opId = ++pageConfigOpSeq;
+  updatingPageConfig.value = true;
+  try {
+    const updated = await updateStoryboardPageConfig(
+      session.messageId,
+      session.swipeId,
+      targetPageId,
+      patch,
+      buildGuard(session, page.updatedAt),
+    );
+    if (activeSession.value?.sessionToken !== startToken) return;
+    bucketRevision.value += 1;
+    if (draftPage.value?.id === targetPageId) {
+      draftPage.value.profileId = updated.profileId;
+      draftPage.value.stylePresetId = updated.stylePresetId;
+      draftPage.value.updatedAt = updated.updatedAt;
+    }
+    toast.success('已更新本页配置');
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(`更新本页配置失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (pageConfigOpSeq === opId) {
+      updatingPageConfig.value = false;
+    }
+  }
+}
+
+async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {}): Promise<void> {
+  if (
+    isComicPlanning.value ||
+    saving.value ||
+    uploadingPng.value ||
+    generatingMissing.value ||
+    updatingPageConfig.value
+  ) {
+    return;
+  }
   const session = activeSession.value;
   if (!session || !ensureSessionLive()) return;
 
   const originToken = session.sessionToken;
   const originPageId = draftPage.value?.id ?? null;
   const originRevision = draftRevision.value;
+  const hadUnsavedDraft = hasUnsavedDraft.value;
+  const explicitAnchors =
+    options.usePageExcerpt && draftPage.value?.sourceAnchors?.length
+      ? draftPage.value.sourceAnchors.map((anchor) => ({ ...anchor }))
+      : undefined;
+  const rawSourceSelections =
+    !explicitAnchors && options.usePageExcerpt && draftPage.value?.sourceSelections?.length
+      ? draftPage.value.sourceSelections.filter((item) => item.trim())
+      : [];
+  const explicitSelections = rawSourceSelections.length > 0 ? rawSourceSelections : undefined;
+  const explicitExcerpt =
+    !explicitAnchors &&
+    !explicitSelections &&
+    options.usePageExcerpt &&
+    draftPage.value?.sourceExcerpt?.trim()
+      ? draftPage.value.sourceExcerpt
+      : undefined;
+  const explicitProfileId =
+    draftPage.value?.profileId ||
+    (options.usePageExcerpt ? currentPageProfileId.value || undefined : undefined);
+  const explicitStylePresetId =
+    draftPage.value?.stylePresetId ||
+    (options.usePageExcerpt ? currentPageStylePresetId.value || undefined : undefined);
   const opId = ++comicPageOpSeq;
   let pageCreatedHandled = false;
   settledComicRunToken.value = null;
@@ -807,6 +964,11 @@ async function handleGenerateComicPage(): Promise<void> {
   try {
     await runComicPageForMessage(session.messageId, {
       swipeId: session.swipeId,
+      ...(explicitAnchors ? { sourceAnchors: explicitAnchors } : {}),
+      ...(explicitSelections ? { selections: explicitSelections } : {}),
+      ...(explicitExcerpt !== undefined ? { text: explicitExcerpt } : {}),
+      ...(explicitProfileId ? { profileId: explicitProfileId } : {}),
+      ...(explicitStylePresetId ? { stylePresetId: explicitStylePresetId } : {}),
       onPageCreated: (createdPage) => {
         pageCreatedHandled = true;
         if (comicPageOpSeq === opId) {
@@ -832,25 +994,27 @@ async function handleGenerateComicPage(): Promise<void> {
         }
         bucketRevision.value += 1;
         const stillOnOriginUnmodified =
+          !hadUnsavedDraft &&
           (draftPage.value?.id ?? null) === originPageId &&
           draftRevision.value === originRevision;
         if (stillOnOriginUnmodified) {
           draftPage.value = clonePage(createdPage);
           draftRevision.value = 0;
+          hasUnsavedDraft.value = false;
           stashedPanels.value = [];
           activePanelIndex.value = 0;
           guidedIndex.value = 0;
           clampIndices();
           rebuildSyncedBindings(createdPage);
-          toast.success(`已生成 AI 漫画分镜页「${createdPage.title}」`);
+          toast.success(`已生成「${createdPage.title}」`);
         } else {
-          toast.success(`新漫画页「${createdPage.title}」已生成，可在上方页签切换查看`);
+          toast.success('新漫画页已生成，可在页签切换');
         }
       },
     });
   } catch (error) {
     if (activeSession.value?.sessionToken === originToken) {
-      toast.error(`AI 拆镜生成失败：${error instanceof Error ? error.message : String(error)}`);
+      toast.error(`拆镜失败：${error instanceof Error ? error.message : String(error)}`);
     }
   } finally {
     if (!pageCreatedHandled && comicPageOpSeq === opId) {
@@ -927,11 +1091,13 @@ async function handleGenerateActivePanel(): Promise<void> {
   }
   if (!ensureSessionLive()) return;
 
+  const retrySave = activePanelNeedsRetrySave.value;
   generatingPanelKeys.add(genKey);
   try {
     await generateImageForAnnotation(session.messageId, session.swipeId, annotationId, {
       trigger: 'manual',
       selectCandidate: true,
+      ...(retrySave ? { retrySave: true } : {}),
       targetPanel: {
         pageId: page.id,
         panelId: panel.id,
@@ -1013,10 +1179,11 @@ async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
           built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${session.messageId} 楼分镜`);
         syncedBindings.clear();
       }
-      markDraftDirty();
+      draftRevision.value += 1;
+      hasUnsavedDraft.value = false;
       clampIndices();
     }
-    toast.success(`已删除分镜页「${page.title}」`);
+    toast.success(`已删除「${page.title}」`);
   } catch (error) {
     toast.error(`删除失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -1325,6 +1492,7 @@ async function handleSavePage(): Promise<StoryboardPage | null> {
     rebuildSyncedBindings(persisted);
     if (draftRevision.value === startRevision) {
       draftPage.value = clonePage(persisted);
+      hasUnsavedDraft.value = false;
     } else if (draftPage.value?.id === persisted.id) {
       draftPage.value.updatedAt = persisted.updatedAt;
     }
@@ -1430,6 +1598,7 @@ async function handleUploadPngToHost(): Promise<void> {
     rebuildSyncedBindings(nextPage);
     if (draftRevision.value === startRevision) {
       draftPage.value = clonePage(nextPage);
+      hasUnsavedDraft.value = false;
     } else if (draftPage.value?.id === nextPage.id) {
       draftPage.value.updatedAt = nextPage.updatedAt;
     }
@@ -1450,7 +1619,7 @@ async function handleUploadPngToHost(): Promise<void> {
   <div class="ink-storyboard-modal-host" data-ink-storyboard-modal>
     <InkModal
       :open="storyboardModalState.open"
-      title="分镜与漫画工坊"
+      title="漫画工坊"
       width="xl"
       @update:open="handleModalOpenChange"
     >
@@ -1461,9 +1630,9 @@ async function handleUploadPngToHost(): Promise<void> {
               <SvgIcon name="layout" :size="17" />
             </span>
             <div class="ink-settings-brand-text">
-              <h2 class="ink-settings-brand-title">分镜漫画工坊</h2>
+              <h2 class="ink-settings-brand-title">漫画工坊</h2>
               <p v-if="storyboardModalState.payload" class="ink-settings-brand-sub">
-                第 {{ storyboardModalState.payload.messageId }} 楼 · 纯前端矢量排版与无损导出
+                第 {{ storyboardModalState.payload.messageId }} 楼
               </p>
             </div>
           </div>
@@ -1473,12 +1642,12 @@ async function handleUploadPngToHost(): Promise<void> {
               variant="secondary"
               size="sm"
               :loading="isComicPlanning"
-              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || generatingMissing"
+              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || generatingMissing || updatingPageConfig"
               data-ink-action="ai-comic-page"
-              @click="handleGenerateComicPage"
+              @click="handleGenerateComicPage()"
             >
               <SvgIcon name="sparkles" :size="13" />
-              <span>AI 拆镜生成</span>
+              <span>AI 拆镜</span>
             </InkButton>
             <InkButton
               v-if="isDraftPageSaved && missingPanelCount > 0"
@@ -1490,7 +1659,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleGenerateMissingPanels"
             >
               <SvgIcon name="image" :size="13" />
-              <span>补生缺图 ({{ missingPanelCount }})</span>
+              <span>补图 ({{ missingPanelCount }})</span>
             </InkButton>
             <InkButton
               variant="secondary"
@@ -1500,7 +1669,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleSwitchToSingleImage"
             >
               <SvgIcon name="wand" :size="13" />
-              <span>一图多格（0 新增生图费）</span>
+              <span>一图多格</span>
             </InkButton>
             <InkButton
               variant="secondary"
@@ -1510,7 +1679,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleSwitchToMultiAnnotation"
             >
               <SvgIcon name="columns" :size="13" />
-              <span>本楼多镜成页</span>
+              <span>多镜成页</span>
             </InkButton>
           </div>
         </div>
@@ -1689,6 +1858,77 @@ async function handleUploadPngToHost(): Promise<void> {
             </div>
           </div>
 
+          <!-- Per-Page Model Profile & Style Preset (Current Page Only) -->
+          <div class="ink-sb-block" data-ink-sb-page-config>
+            <div class="ink-sb-block-head">
+              <span class="ink-field-label">本页配置</span>
+              <InkButton
+                v-if="hasPageSourceExcerpt"
+                variant="secondary"
+                size="sm"
+                :loading="isComicPlanning"
+                :disabled="
+                  !activeSession ||
+                  targetInvalidated ||
+                  saving ||
+                  uploadingPng ||
+                  generatingMissing ||
+                  updatingPageConfig
+                "
+                data-ink-action="resplit-comic-page"
+                @click="handleGenerateComicPage({ usePageExcerpt: true })"
+              >
+                <SvgIcon name="refresh" :size="12" />
+                <span>重拆</span>
+              </InkButton>
+            </div>
+
+            <div class="ink-sb-page-config-grid">
+              <InkSelect
+                :model-value="currentPageProfileId"
+                :options="pageProfileOptions"
+                label="本页方案"
+                size="sm"
+                placeholder="选择方案..."
+                :disabled="
+                  !isDraftPageSaved ||
+                  !activeSession ||
+                  targetInvalidated ||
+                  saving ||
+                  uploadingPng ||
+                  isComicPlanning ||
+                  anyPanelGenerating ||
+                  updatingPageConfig
+                "
+                data-ink-select="sb-page-profile"
+                @update:model-value="(val) => handlePageConfigChange({ profileId: String(val) })"
+              />
+              <InkSelect
+                :model-value="currentPageStylePresetId"
+                :options="pageStyleOptions"
+                label="本页画风"
+                size="sm"
+                placeholder="选择画风..."
+                :disabled="
+                  !isDraftPageSaved ||
+                  !activeSession ||
+                  targetInvalidated ||
+                  saving ||
+                  uploadingPng ||
+                  isComicPlanning ||
+                  anyPanelGenerating ||
+                  updatingPageConfig
+                "
+                data-ink-select="sb-page-style"
+                @update:model-value="(val) => handlePageConfigChange({ stylePresetId: String(val) })"
+              />
+            </div>
+
+            <span v-if="!isDraftPageSaved" class="ink-field-hint">
+              保存后可切换本页配置
+            </span>
+          </div>
+
           <!-- Panel Tabs & Crop Focus Editor -->
           <div class="ink-sb-block">
             <div class="ink-sb-block-head">
@@ -1751,7 +1991,7 @@ async function handleUploadPngToHost(): Promise<void> {
                   size="sm"
                   :loading="isActivePanelBusy"
                   :disabled="!activeSession || targetInvalidated || isComicPlanning || !isDraftPageSaved"
-                  :title="!isDraftPageSaved ? '请先保存当前分镜页后再生成或重抽画格' : undefined"
+                  :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
                   data-ink-action="generate-active-panel"
                   @click="handleGenerateActivePanel"
                 >
@@ -1936,7 +2176,7 @@ async function handleUploadPngToHost(): Promise<void> {
         v-else
         icon="layout"
         title="未找到目标楼层"
-        description="请返回聊天楼层重新打开分镜漫画工坊。"
+        description="请返回楼层重新打开漫画工坊。"
       />
 
       <template #footer>
@@ -1944,7 +2184,7 @@ async function handleUploadPngToHost(): Promise<void> {
           <div class="ink-sb-footer-meta">
             <span v-if="draftPage?.exportedPath" class="ink-badge ink-badge--success">
               <SvgIcon name="check" :size="11" />
-              <span>已落盘合成图</span>
+              <span>已上传</span>
             </span>
           </div>
 
@@ -1959,7 +2199,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleSavePage"
             >
               <SvgIcon name="bookmark" :size="13" />
-              <span>保存分镜页</span>
+              <span>保存</span>
             </InkButton>
             <InkButton
               variant="secondary"
@@ -1970,7 +2210,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleExportPng"
             >
               <SvgIcon name="download" :size="13" />
-              <span>导出高清 PNG</span>
+              <span>导出</span>
             </InkButton>
             <InkButton
               variant="primary"
@@ -1982,7 +2222,7 @@ async function handleUploadPngToHost(): Promise<void> {
               @click="handleUploadPngToHost"
             >
               <SvgIcon name="upload" :size="13" />
-              <span>保存合成图到酒馆</span>
+              <span>上传</span>
             </InkButton>
           </div>
         </div>

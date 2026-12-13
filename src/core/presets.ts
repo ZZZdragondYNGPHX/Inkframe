@@ -132,23 +132,55 @@ export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
 
 export const DEFAULT_STYLE_PRESETS: StylePreset[] = [
   { id: 'default-style', name: '默认画风', builtin: true, positivePrefix: 'very aesthetic, masterpiece', positiveSuffix: 'no text', negativePrompt: NAI_V5_HEAVY_UC },
+  {
+    id: 'manga-native-clean', name: '原生格漫轻量底线', builtin: true,
+    positivePrefix: 'best quality, very aesthetic, masterpiece, absurdres, clean lineart, delicate linework',
+    positiveSuffix: '',
+    negativePrompt: 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, logo, too many watermarks, negative space, blank page',
+  },
 ];
-export const DEFAULT_LLM_CONNECTIONS: LlmConnection[] = [
-  { id: 'llm-default', name: '独立提示词 API', mode: 'custom', baseUrl: '', model: '', stream: true, temperature: 0.7, maxTokens: 4096, timeoutMs: 120_000 },
-];
+export const DEFAULT_LLM_CONNECTIONS: LlmConnection[] = [];
 export const DEFAULT_IMAGE_CONNECTIONS: ImageConnection[] = [
   { id: 'nai-official', type: 'nai', name: 'NovelAI 官方', endpoint: 'https://image.novelai.net', autoAppendPath: true, timeoutMs: 120_000 },
-  { id: 'comfy-default', type: 'comfyui', name: 'ComfyUI', channel: 'st_proxy', endpoint: 'http://127.0.0.1:8188', timeoutMs: 120_000 },
-  { id: 'openai-default', type: 'openai', name: 'OpenAI 兼容生图', endpoint: 'https://api.openai.com/v1', autoAppendPath: true, timeoutMs: 120_000 },
 ];
 export const DEFAULT_PROFILES: ModelProfile[] = [
   { id: 'nai-5', name: 'NAI V5', backendType: 'nai', connectionId: 'nai-official', promptMode: 'tags', llmPresetId: 'nai-columns', defaultStylePresetId: 'default-style', defaultSize: 'portrait', naiParams: { model: 'nai-diffusion-5-full', steps: 23, scale: 5, cfgRescale: 0, sampler: 'k_euler_ancestral', noiseSchedule: 'karras', useCharCaptions: true } },
-  { id: 'comfy-anima', name: 'ComfyUI Anima', backendType: 'comfyui', connectionId: 'comfy-default', promptMode: 'hybrid', llmPresetId: 'anima-hybrid', defaultStylePresetId: 'default-style', defaultSize: 'portrait', comfyParams: { workflowJson: '' } },
-  { id: 'comfy-moss', name: 'ComfyUI Moss', backendType: 'comfyui', connectionId: 'comfy-default', promptMode: 'natural', llmPresetId: 'moss-natural', defaultStylePresetId: 'default-style', defaultSize: 'portrait', comfyParams: { workflowJson: '' } },
 ];
 
-DEFAULT_PROFILES.push({ id: 'openai-image', name: 'OpenAI 兼容生图', backendType: 'openai', connectionId: 'openai-default', promptMode: 'natural', llmPresetId: 'openai-natural', defaultStylePresetId: 'default-style', defaultSize: 'square', openaiParams: { model: 'gpt-image-1.5', apiMode: 'images', sizeParam: 'size', responseFormat: 'auto' } });
-
 export function createDefaultSettings(): InkframeSettings {
-  return JSON.parse(JSON.stringify({ version: 1, textCleaning: createDefaultTextCleaningConfig(), theme: 'auto', showFloatingBall: false, activeLlmConnectionId: 'llm-default', activeProfileId: 'nai-5', contextPreviousMessages: 1, autoSelectOnAssistantMessage: false, autoSelectMaxSentences: 2, autoGenerateAfterPrompt: false, imageHistoryLimit: 500, llmConnections: DEFAULT_LLM_CONNECTIONS, imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: DEFAULT_LLM_PRESETS, stylePresets: DEFAULT_STYLE_PRESETS, globalCharacters: [] })) as InkframeSettings;
+  const defaults: InkframeSettings = {
+    version: 1, textCleaning: createDefaultTextCleaningConfig(), theme: 'auto', showFloatingBall: false,
+    activeLlmConnectionId: '', activeProfileId: 'nai-5', comicProfileId: 'nai-5',
+    contextPreviousMessages: 1, autoSelectOnAssistantMessage: false, autoSelectMaxSentences: 2,
+    autoGenerateAfterPrompt: false, imageHistoryLimit: 500, llmConnections: DEFAULT_LLM_CONNECTIONS,
+    imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: DEFAULT_LLM_PRESETS,
+    stylePresets: DEFAULT_STYLE_PRESETS, globalCharacters: [],
+  };
+  return JSON.parse(JSON.stringify(defaults));
+}
+
+type IllustrationConfig = Pick<InkframeSettings, 'profiles' | 'stylePresets' | 'activeProfileId'>;
+type ComicConfig = IllustrationConfig & Pick<InkframeSettings, 'comicProfileId'>;
+type TargetOverrides = { profileId?: string; stylePresetId?: string };
+
+export function resolveIllustrationTarget(config: IllustrationConfig, overrides: TargetOverrides = {}):
+  { profile: ModelProfile; stylePresetId?: string } {
+  const profile = config.profiles.find(item => item.id === overrides.profileId)
+    ?? config.profiles.find(item => item.id === config.activeProfileId) ?? config.profiles[0];
+  if (!profile) throw new Error('请先选择有效的模型方案');
+  const stylePresetId = config.stylePresets.find(item => item.id === overrides.stylePresetId)?.id
+    ?? profile.defaultStylePresetId;
+  return { profile, stylePresetId };
+}
+
+export function singlePanelPresetId(id: string): string {
+  return id === 'nai-v5-manga' ? 'nai-columns' : id;
+}
+
+export function resolveComicTarget(config: ComicConfig, overrides: TargetOverrides = {}) {
+  const target = resolveIllustrationTarget(config, {
+    profileId: overrides.profileId ?? config.comicProfileId,
+    stylePresetId: overrides.stylePresetId,
+  });
+  return { ...target, llmPresetId: singlePanelPresetId(target.profile.llmPresetId) };
 }

@@ -1,10 +1,12 @@
 import { computed, createApp, defineComponent, h, reactive, type App } from 'vue';
 import type {
+  AnnotationRuntimeEntry,
   AnnotationTargetKey,
   CritiqueFinding,
   PromptDraft,
   SentenceAnnotation,
   ShotSpec,
+  StoryboardPage,
   VisualState,
 } from '../core/types';
 import { resolveAnchor } from '../core/anchor';
@@ -16,15 +18,18 @@ import { getMessageBucket, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
 import {
   branchImpacts,
+  deleteStoryboardPageForMessage,
+  generateMissingPanelsForStoryboard,
   getVisualStateForMessage,
   isContinuityEnabled,
 } from '../state/pipeline';
 import type { FloorActionHandlers } from '../state/pipelineContract';
-import { runtimeEntries, runtimeKey } from '../state/runtime';
+import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/runtime';
 import { chatSettings, settings } from '../state/settings';
 import { useToast } from '../ui/components';
 import { createShadowHost, ensureHostStyles, type ShadowHostHandle } from '../ui/shadow';
-import { ensureMessageActionButtons } from './actionButton';
+import { closeFloorMenuForMessage, ensureMessageActionButtons } from './actionButton';
+import ComicPageCard from './ComicPageCard.vue';
 import IllustrationCard, { type SemanticDriftInfo } from './IllustrationCard.vue';
 import {
   closeLightboxIfMatches,
@@ -61,12 +66,31 @@ interface MountedCardRecord {
   flashTimer: ReturnType<typeof setTimeout> | null;
 }
 
+interface ReactiveComicCardState {
+  planningMeta: PendingComicPlanMeta | null;
+  planningPhase: 'prompting' | 'saving' | null;
+  page: StoryboardPage | null;
+  panelAnnotations: SentenceAnnotation[];
+  chatId: string;
+  messageId: number;
+  swipeId: string;
+}
+
+interface MountedComicCardRecord {
+  cardKey: string;
+  hostHandle: ShadowHostHandle;
+  app: App<Element>;
+  state: ReactiveComicCardState;
+  flashTimer: ReturnType<typeof setTimeout> | null;
+}
+
 interface MessageMountEntry {
   chatId: string;
   messageId: number;
   swipeId: string;
   mesEl: HTMLElement;
   cards: Map<string, MountedCardRecord>;
+  comicCards: Map<string, MountedComicCardRecord>;
 }
 
 const PARAGRAPH_BLOCK_TAGS = new Set([
@@ -163,6 +187,37 @@ function cloneAnnotation(ann: SentenceAnnotation): SentenceAnnotation {
   };
 }
 
+function cloneStoryboardPage(page: StoryboardPage): StoryboardPage {
+  return {
+    id: page.id,
+    title: page.title,
+    template: page.template,
+    readingOrder: page.readingOrder,
+    createdAt: page.createdAt,
+    updatedAt: page.updatedAt,
+    ...(page.profileId ? { profileId: page.profileId } : {}),
+    ...(page.stylePresetId ? { stylePresetId: page.stylePresetId } : {}),
+    ...(page.sourceExcerpt !== undefined ? { sourceExcerpt: page.sourceExcerpt } : {}),
+    ...(page.sourceSelections ? { sourceSelections: [...page.sourceSelections] } : {}),
+    ...(page.sourceAnchors ? { sourceAnchors: page.sourceAnchors.map((a) => ({ ...a })) } : {}),
+    ...(page.exportedPath ? { exportedPath: page.exportedPath } : {}),
+    panels: page.panels.map((panel) => ({
+      id: panel.id,
+      ...(panel.annotationId ? { annotationId: panel.annotationId } : {}),
+      ...(panel.candidateId ? { candidateId: panel.candidateId } : {}),
+      ...(panel.imagePath ? { imagePath: panel.imagePath } : {}),
+      ...(panel.imageSize ? { imageSize: { ...panel.imageSize } } : {}),
+      ...(panel.quote ? { quote: panel.quote } : {}),
+      crop: {
+        cx: panel.crop.cx,
+        cy: panel.crop.cy,
+        zoom: panel.crop.zoom,
+      },
+      overlays: panel.overlays.map((overlay) => ({ ...overlay })),
+    })),
+  };
+}
+
 function getParagraphBlocks(mesText: HTMLElement): HTMLElement[] {
   const blocks: HTMLElement[] = [];
   for (const child of Array.from(mesText.children)) {
@@ -207,10 +262,20 @@ function removeOrphanedZone(container: HTMLElement | null | undefined): void {
   findDirectOrphanedZone(container)?.remove();
 }
 
-function removeStrayCardHosts(container: HTMLElement, ownedHosts: Set<HTMLElement>): void {
+function removeStrayCardHosts(
+  container: HTMLElement,
+  ownedHosts: Set<HTMLElement>,
+  ownedComicHosts: Set<HTMLElement>,
+): void {
   const existingHosts = container.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
   for (const host of existingHosts) {
     if (!ownedHosts.has(host)) {
+      host.remove();
+    }
+  }
+  const existingComicHosts = container.querySelectorAll<HTMLElement>('[data-inkframe-comic-card-id]');
+  for (const host of existingComicHosts) {
+    if (!ownedComicHosts.has(host)) {
       host.remove();
     }
   }
@@ -218,13 +283,14 @@ function removeStrayCardHosts(container: HTMLElement, ownedHosts: Set<HTMLElemen
 
 export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrator {
   const messageEntries = new Map<number, MessageMountEntry>();
+  const messageElements = new Map<number, HTMLElement>();
   const toast = useToast();
   let activeChatId: string | null = null;
   const reportAsyncError = (error: unknown): void => {
     toast.error(error instanceof Error ? error.message : String(error));
   };
 
-  function unmountCard(record: MountedCardRecord): void {
+  function unmountCard(record: MountedCardRecord | MountedComicCardRecord): void {
     if (record.flashTimer !== null) {
       clearTimeout(record.flashTimer);
       record.flashTimer = null;
@@ -239,6 +305,10 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       unmountCard(record);
     }
     entry.cards.clear();
+    for (const record of entry.comicCards.values()) {
+      unmountCard(record);
+    }
+    entry.comicCards.clear();
     const mesText = entry.mesEl.querySelector<HTMLElement>('.mes_text') ?? entry.mesEl;
     removeOrphanedZone(mesText);
     messageEntries.delete(entry.messageId);
@@ -246,6 +316,11 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
 
   function disposeMessage(messageId: number): void {
     const entry = messageEntries.get(messageId);
+    const trackedMesEl = entry?.mesEl ?? messageElements.get(messageId);
+    messageElements.delete(messageId);
+    if (trackedMesEl) {
+      closeFloorMenuForMessage(trackedMesEl);
+    }
     if (!entry) {
       if (activeChatId !== null) {
         closeLightboxIfMatches({ chatId: activeChatId, messageId });
@@ -261,9 +336,11 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
   }
 
   function disposeAll(): void {
+    closeFloorMenuForMessage();
     for (const messageId of [...messageEntries.keys()]) {
       disposeMessage(messageId);
     }
+    messageElements.clear();
     closeLightboxIfMatches({});
     activeChatId = null;
   }
@@ -646,6 +723,145 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     };
   }
 
+  function mountComicCard(
+    doc: Document,
+    cardKey: string,
+    chatId: string,
+    messageId: number,
+    swipeId: string,
+    planningMeta: PendingComicPlanMeta | null,
+    planningPhase: 'prompting' | 'saving' | null,
+    page: StoryboardPage | null,
+    panelAnnotations: SentenceAnnotation[],
+  ): MountedComicCardRecord {
+    const hostHandle = createShadowHost({
+      className: 'ink-card-host ink-comic-card-host',
+      env: { doc, win: doc.defaultView ?? undefined },
+    });
+    hostHandle.host.setAttribute('data-inkframe-ignore', 'true');
+    hostHandle.host.setAttribute('data-inkframe-comic-card-id', cardKey);
+
+    const cardState = reactive<ReactiveComicCardState>({
+      planningMeta: planningMeta ? { ...planningMeta } : null,
+      planningPhase,
+      page: page ? cloneStoryboardPage(page) : null,
+      panelAnnotations: panelAnnotations.map(cloneAnnotation),
+      chatId,
+      messageId,
+      swipeId,
+    });
+
+    const ComicCardWrapper = defineComponent({
+      name: 'InkframeFloorComicCardWrapper',
+      setup() {
+        return () => {
+          const panelRuntimes: Record<string, AnnotationRuntimeEntry | undefined> = {};
+          for (const ann of cardState.panelAnnotations) {
+            panelRuntimes[ann.id] = runtimeEntries.get(
+              runtimeKey({
+                chatId: cardState.chatId,
+                messageId: cardState.messageId,
+                swipeId: cardState.swipeId,
+                annotationId: ann.id,
+              }),
+            );
+          }
+
+          const liveComicEntry = cardState.planningMeta
+            ? runtimeEntries.get(
+                runtimeKey({
+                  chatId: cardState.chatId,
+                  messageId: cardState.messageId,
+                  swipeId: cardState.swipeId,
+                  annotationId: '$comic-page',
+                }),
+              )
+            : undefined;
+          const livePlanningPhase: 'prompting' | 'saving' | null = cardState.planningMeta
+            ? liveComicEntry?.phase === 'saving'
+              ? 'saving'
+              : liveComicEntry && liveComicEntry.phase !== 'error'
+                ? 'prompting'
+                : cardState.planningPhase
+            : null;
+
+          return h(ComicPageCard, {
+            planningMeta: cardState.planningMeta,
+            planningPhase: livePlanningPhase,
+            page: cardState.page,
+            panelAnnotations: cardState.panelAnnotations,
+            panelRuntimes,
+            profiles: settings.profiles,
+            stylePresets: settings.stylePresets,
+            onSavePanelDraft: (annotationId: string, patch: Partial<PromptDraft>) =>
+              handlers.onUpdateDraft(cardState.messageId, cardState.swipeId, annotationId, patch),
+            onCancelPlanning: () => {
+              handlers.onCancelTask(cardState.messageId, cardState.swipeId, '$comic-page');
+            },
+            onOpenStudio: () => {
+              if (!cardState.page) return;
+              handlers.onOpenStoryboard?.({
+                messageId: cardState.messageId,
+                swipeId: cardState.swipeId,
+                pageId: cardState.page.id,
+              });
+            },
+            onGenerateMissing: () => {
+              if (!cardState.page) return;
+              void Promise.resolve(
+                generateMissingPanelsForStoryboard(
+                  cardState.messageId,
+                  cardState.swipeId,
+                  cardState.page.id,
+                ),
+              ).catch(reportAsyncError);
+            },
+            onGeneratePanel: (annotationId: string, options?: { retrySave?: boolean }) => {
+              void Promise.resolve(
+                handlers.onGenerateImage(
+                  cardState.messageId,
+                  cardState.swipeId,
+                  annotationId,
+                  options,
+                ),
+              ).catch(reportAsyncError);
+            },
+            onRerunPanelPrompt: (annotationId: string) => {
+              void Promise.resolve(
+                handlers.onRerunPrompt(cardState.messageId, cardState.swipeId, annotationId),
+              ).catch(reportAsyncError);
+            },
+            onCancelPanel: (annotationId: string) => {
+              handlers.onCancelTask(cardState.messageId, cardState.swipeId, annotationId);
+            },
+            onDeletePage: () => {
+              if (!cardState.page) return;
+              void Promise.resolve(
+                deleteStoryboardPageForMessage(
+                  cardState.messageId,
+                  cardState.swipeId,
+                  cardState.page.id,
+                  { chatId: cardState.chatId, deletePanels: true },
+                ),
+              ).catch(reportAsyncError);
+            },
+          });
+        };
+      },
+    });
+
+    const app = createApp(ComicCardWrapper);
+    app.mount(hostHandle.mountTarget);
+
+    return {
+      cardKey,
+      hostHandle,
+      app,
+      state: cardState,
+      flashTimer: null,
+    };
+  }
+
   function hydrateMessage(
     mesEl: HTMLElement,
     chatId: string,
@@ -655,36 +871,125 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const doc = mesEl.ownerDocument ?? document;
     ensureHostStyles(doc);
 
-    ensureMessageActionButtons(mesEl, messageId, {
-      onAnnotate: (id, el) => handlers.onEnterAnnotation(id, el),
-      onAutoSelect: (id) => {
-        void Promise.resolve(handlers.onAutoSelectMessage(id)).catch(reportAsyncError);
-      },
-    });
-
     if (activeChatId !== null && activeChatId !== chatId) {
       disposeAll();
     }
     activeChatId = chatId;
 
+    const prevMesEl = messageElements.get(messageId);
+    if (prevMesEl && prevMesEl !== mesEl) {
+      closeFloorMenuForMessage(prevMesEl);
+    }
+    messageElements.set(messageId, mesEl);
+
     const swipeId = getSwipeId(message);
     const bucket = getMessageBucket(message, swipeId);
+    const savedPages = bucket?.storyboards ?? [];
+    const activePanelIdsByPage = new Map<string, Set<string>>();
+    for (const page of savedPages) {
+      const panelIds = new Set<string>();
+      for (const panel of page.panels) {
+        if (panel.annotationId) {
+          panelIds.add(panel.annotationId);
+        }
+      }
+      activePanelIdsByPage.set(page.id, panelIds);
+    }
+
+    ensureMessageActionButtons(
+      mesEl,
+      messageId,
+      {
+        onAnnotateImage: (id, el) => {
+          try {
+            void Promise.resolve(
+              handlers.onEnterAnnotation(id, el, { mode: 'illustration' }),
+            ).catch(reportAsyncError);
+          } catch (error) {
+            reportAsyncError(error);
+          }
+        },
+        onAutoSelectPrompts: (id) => {
+          void Promise.resolve(handlers.onAutoSelectMessage(id)).catch(reportAsyncError);
+        },
+        onAnnotateComic: (id, el) => {
+          try {
+            void Promise.resolve(
+              handlers.onEnterAnnotation(id, el, { mode: 'comic' }),
+            ).catch(reportAsyncError);
+          } catch (error) {
+            reportAsyncError(error);
+          }
+        },
+        onAutoComicPage: (id) => {
+          void Promise.resolve(handlers.onRunComicPageForMessage(id)).catch(reportAsyncError);
+        },
+        onOpenComicStudio: (id) => {
+          const currentSwipeId = getSwipeId(message);
+          const currentBucket = getMessageBucket(message, currentSwipeId);
+          const firstPage = currentBucket?.storyboards?.[0];
+          handlers.onOpenStoryboard?.({
+            messageId: id,
+            swipeId: currentSwipeId,
+            ...(firstPage ? { pageId: firstPage.id } : {}),
+          });
+        },
+      },
+      { comicPageCount: savedPages.length },
+    );
+
     const mesText = mesEl.querySelector<HTMLElement>('.mes_text') ?? mesEl;
 
     const existingEntry = messageEntries.get(messageId);
     if (existingEntry) {
       if (existingEntry.chatId !== chatId || existingEntry.swipeId !== swipeId) {
         disposeMessage(messageId);
+        messageElements.set(messageId, mesEl);
       } else if (existingEntry.mesEl !== mesEl) {
         teardownMessageCards(existingEntry);
       }
     }
 
-    if (!bucket || bucket.annotations.length === 0) {
-      disposeMessage(messageId);
+    const comicPlanEntry = runtimeEntries.get(
+      runtimeKey({
+        chatId,
+        messageId,
+        swipeId,
+        annotationId: '$comic-page',
+      }),
+    );
+    const activePlanningPhase: 'prompting' | 'saving' | null =
+      comicPlanEntry && comicPlanEntry.phase !== 'error'
+        ? comicPlanEntry.phase === 'saving'
+          ? 'saving'
+          : 'prompting'
+        : null;
+    const activePlanningMeta: PendingComicPlanMeta | null =
+      comicPlanEntry && comicPlanEntry.phase !== 'error'
+        ? comicPlanEntry.pendingComicPlan ?? {
+            excerpt: '',
+            profileName:
+              settings.profiles.find(
+                (p) => p.id === (settings.comicProfileId || settings.activeProfileId),
+              )?.name ??
+              settings.profiles[0]?.name ??
+              '',
+          }
+        : null;
+
+    const allAnnotations = bucket?.annotations ?? [];
+    const standaloneAnnotations = allAnnotations.filter(
+      (ann) => !(ann.comicPageId && activePanelIdsByPage.get(ann.comicPageId)?.has(ann.id)),
+    );
+
+    if (standaloneAnnotations.length === 0 && savedPages.length === 0 && !activePlanningMeta) {
+      const staleEntry = messageEntries.get(messageId);
+      if (staleEntry) {
+        teardownMessageCards(staleEntry);
+      }
       closeLightboxIfMatches({ chatId, messageId, swipeId });
       removeOrphanedZone(mesText);
-      removeStrayCardHosts(mesText, new Set());
+      removeStrayCardHosts(mesText, new Set(), new Set());
       return;
     }
 
@@ -696,13 +1001,14 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         swipeId,
         mesEl,
         cards: new Map(),
+        comicCards: new Map(),
       };
       messageEntries.set(messageId, entry);
     }
 
-    const desiredIds = new Set(bucket.annotations.map((ann) => ann.id));
+    const desiredStandaloneIds = new Set(standaloneAnnotations.map((ann) => ann.id));
     for (const [id, record] of [...entry.cards.entries()]) {
-      if (!desiredIds.has(id)) {
+      if (!desiredStandaloneIds.has(id)) {
         unmountCard(record);
         entry.cards.delete(id);
         closeLightboxIfMatches({
@@ -713,15 +1019,27 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         });
       }
     }
+    const allAnnotationIds = new Set(allAnnotations.map((ann) => ann.id));
     if (
       lightboxState.open &&
       lightboxState.target &&
       lightboxState.target.chatId === chatId &&
       lightboxState.target.messageId === messageId &&
       lightboxState.target.swipeId === swipeId &&
-      !desiredIds.has(lightboxState.target.annotationId)
+      !allAnnotationIds.has(lightboxState.target.annotationId)
     ) {
       closeLightboxIfMatches(lightboxState.target);
+    }
+
+    const desiredComicKeys = new Set<string>(savedPages.map((page) => page.id));
+    if (activePlanningMeta) {
+      desiredComicKeys.add('$comic-page');
+    }
+    for (const [key, record] of [...entry.comicCards.entries()]) {
+      if (!desiredComicKeys.has(key)) {
+        unmountCard(record);
+        entry.comicCards.delete(key);
+      }
     }
 
     const blocks = getParagraphBlocks(mesText);
@@ -739,7 +1057,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     }> = [];
     const orphanedItems: SentenceAnnotation[] = [];
 
-    for (const annotation of bucket.annotations) {
+    for (const annotation of standaloneAnnotations) {
       let resolution = resolveAnchor(domText, annotation.anchor, { characters });
       if (resolution.status === 'orphaned' && rawText !== domText) {
         resolution = resolveAnchor(rawText, annotation.anchor, { characters });
@@ -850,15 +1168,114 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       return created;
     };
 
-    // Place anchored cards directly beneath their resolved paragraph blocks
+    const ensureComicRecord = (
+      cardKey: string,
+      planningMeta: PendingComicPlanMeta | null,
+      planningPhase: 'prompting' | 'saving' | null,
+      page: StoryboardPage | null,
+      panelAnnotations: SentenceAnnotation[],
+    ): MountedComicCardRecord => {
+      const existing = entry!.comicCards.get(cardKey);
+      if (existing) {
+        existing.state.planningMeta = planningMeta ? { ...planningMeta } : null;
+        existing.state.planningPhase = planningPhase;
+        existing.state.page = page ? cloneStoryboardPage(page) : null;
+        existing.state.panelAnnotations = panelAnnotations.map(cloneAnnotation);
+        return existing;
+      }
+      const created = mountComicCard(
+        doc,
+        cardKey,
+        chatId,
+        messageId,
+        swipeId,
+        planningMeta,
+        planningPhase,
+        page,
+        panelAnnotations,
+      );
+      entry!.comicCards.set(cardKey, created);
+      return created;
+    };
+
+    const annotationById = new Map<string, SentenceAnnotation>(
+      allAnnotations.map((ann) => [ann.id, ann]),
+    );
+    const comicByBlock = new Map<number, MountedComicCardRecord[]>();
+    const fallbackComicCards: MountedComicCardRecord[] = [];
+
+    const pushComicPlacement = (blockIdx: number | null, record: MountedComicCardRecord): void => {
+      if (blockIdx !== null && blocks.length > 0) {
+        const clamped = Math.max(0, Math.min(blockIdx, blocks.length - 1));
+        let list = comicByBlock.get(clamped);
+        if (!list) {
+          list = [];
+          comicByBlock.set(clamped, list);
+        }
+        list.push(record);
+      } else {
+        fallbackComicCards.push(record);
+      }
+    };
+
+    for (const page of savedPages) {
+      const linked: SentenceAnnotation[] = [];
+      const seenLinked = new Set<string>();
+      for (const panel of page.panels) {
+        if (!panel.annotationId || seenLinked.has(panel.annotationId)) continue;
+        const found = annotationById.get(panel.annotationId);
+        if (found) {
+          linked.push(found);
+          seenLinked.add(found.id);
+        }
+      }
+
+      const record = ensureComicRecord(page.id, null, null, page, linked);
+      let resolvedBlock: number | null = null;
+      const anchorAnn = linked[0];
+      if (anchorAnn && blocks.length > 0) {
+        let res = resolveAnchor(domText, anchorAnn.anchor, { characters });
+        if (res.status === 'orphaned' && rawText !== domText) {
+          res = resolveAnchor(rawText, anchorAnn.anchor, { characters });
+        }
+        if (res.status !== 'orphaned') {
+          resolvedBlock = res.paragraphIndex;
+        }
+      }
+      pushComicPlacement(resolvedBlock, record);
+    }
+
+    if (activePlanningMeta) {
+      const record = ensureComicRecord('$comic-page', activePlanningMeta, activePlanningPhase, null, []);
+      let resolvedBlock: number | null = null;
+      const needle = activePlanningMeta.paragraphAnchorText?.trim();
+      if (needle && blocks.length > 0) {
+        const matchIdx = blocks.findIndex((block) => (block.textContent ?? '').includes(needle));
+        if (matchIdx >= 0) {
+          resolvedBlock = matchIdx;
+        }
+      }
+      pushComicPlacement(resolvedBlock, record);
+    }
+
+    // Place anchored standalone cards & comic cards directly beneath their resolved paragraph blocks
     for (let blockIdx = 0; blockIdx < blocks.length; blockIdx += 1) {
       const items = byBlock.get(blockIdx);
-      if (!items || items.length === 0) continue;
+      const comics = comicByBlock.get(blockIdx);
+      if ((!items || items.length === 0) && (!comics || comics.length === 0)) continue;
       let cursor: ChildNode = blocks[blockIdx]!;
-      for (const item of items) {
-        const record = ensureRecord(item.annotation, false, item.driftInfo);
-        placeAfter(mesText, cursor, record.hostHandle.host);
-        cursor = record.hostHandle.host;
+      if (items) {
+        for (const item of items) {
+          const record = ensureRecord(item.annotation, false, item.driftInfo);
+          placeAfter(mesText, cursor, record.hostHandle.host);
+          cursor = record.hostHandle.host;
+        }
+      }
+      if (comics) {
+        for (const record of comics) {
+          placeAfter(mesText, cursor, record.hostHandle.host);
+          cursor = record.hostHandle.host;
+        }
       }
     }
 
@@ -879,10 +1296,15 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       orphanedZone = null;
     }
 
-    // Place fallback anchored cards (when .mes_text has no block-level children)
+    // Place fallback anchored standalone cards and fallback comic cards before .ink-orphaned-zone
     // Iterate in reverse so idempotent re-hydrates perform zero DOM moves.
+    let nextRef: ChildNode | null = orphanedZone;
+    for (let i = fallbackComicCards.length - 1; i >= 0; i -= 1) {
+      const record = fallbackComicCards[i]!;
+      placeBefore(mesText, nextRef, record.hostHandle.host);
+      nextRef = record.hostHandle.host;
+    }
     if (fallbackAnchored.length > 0) {
-      let nextRef: ChildNode | null = orphanedZone;
       for (let i = fallbackAnchored.length - 1; i >= 0; i -= 1) {
         const item = fallbackAnchored[i]!;
         const record = ensureRecord(item.annotation, false, item.driftInfo);
@@ -913,32 +1335,45 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const ownedHosts = new Set<HTMLElement>(
       Array.from(entry.cards.values(), (record) => record.hostHandle.host),
     );
-    removeStrayCardHosts(mesText, ownedHosts);
+    const ownedComicHosts = new Set<HTMLElement>(
+      Array.from(entry.comicCards.values(), (record) => record.hostHandle.host),
+    );
+    removeStrayCardHosts(mesText, ownedHosts, ownedComicHosts);
+  }
+
+  function flashRecord(record: MountedCardRecord | MountedComicCardRecord): void {
+    const host = record.hostHandle.host;
+    if (typeof host.scrollIntoView === 'function') {
+      host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    const cardEl = record.hostHandle.shadowRoot.querySelector<HTMLElement>('.ink-card');
+    if (cardEl) {
+      cardEl.classList.remove('ink-card--flash');
+      cardEl.classList.add('ink-card--flash');
+      if (record.flashTimer !== null) {
+        clearTimeout(record.flashTimer);
+      }
+      record.flashTimer = setTimeout(() => {
+        cardEl.classList.remove('ink-card--flash');
+        record.flashTimer = null;
+      }, 1200);
+    }
   }
 
   function scrollToAnnotation(annotationId: string): boolean {
     for (const entry of messageEntries.values()) {
       const record = entry.cards.get(annotationId);
-      if (!record) continue;
-
-      const host = record.hostHandle.host;
-      if (typeof host.scrollIntoView === 'function') {
-        host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (record) {
+        flashRecord(record);
+        return true;
       }
-
-      const cardEl = record.hostHandle.shadowRoot.querySelector<HTMLElement>('.ink-card');
-      if (cardEl) {
-        cardEl.classList.remove('ink-card--flash');
-        cardEl.classList.add('ink-card--flash');
-        if (record.flashTimer !== null) {
-          clearTimeout(record.flashTimer);
+      for (const comicRecord of entry.comicCards.values()) {
+        if (comicRecord.state.panelAnnotations.some((ann) => ann.id === annotationId)) {
+          flashRecord(comicRecord);
+          return true;
         }
-        record.flashTimer = setTimeout(() => {
-          cardEl.classList.remove('ink-card--flash');
-          record.flashTimer = null;
-        }, 1200);
       }
-      return true;
     }
     return false;
   }

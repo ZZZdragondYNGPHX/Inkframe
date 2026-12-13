@@ -411,7 +411,7 @@
 
 .ink-subpage-bar {
   position: sticky;
-  top: 0;
+  top: -24px;
   z-index: 6;
   display: flex;
   align-items: center;
@@ -1790,6 +1790,7 @@
   }
 
   .ink-subpage-bar {
+    top: -16px;
     margin: -16px -16px 0;
     padding: 10px 16px;
     gap: 8px;
@@ -2302,6 +2303,12 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.ink-sb-page-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .ink-sb-crop-grid {
@@ -3229,5 +3236,58 @@
   .ink-reader-char-grid {
     grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
     gap: 10px;
+  }
+}
+
+@media (max-width: 768px) {
+  .ink-storyboard-modal-host .ink-modal-header {
+    padding: 12px 14px;
+    align-items: flex-start;
+  }
+
+  .ink-sb-header-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .ink-sb-mode-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .ink-sb-mode-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ink-sb-mode-actions > * {
+    flex-shrink: 0;
+  }
+
+  .ink-sb-stage-bar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .ink-sb-editor-col {
+    padding: 14px 14px 20px;
+  }
+
+  .ink-sb-page-config-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ink-sb-footer-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .ink-sb-footer-bar .ink-page-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }

@@ -1,4 +1,4 @@
-import { DEFAULT_LLM_PRESETS } from './presets';
+import { DEFAULT_LLM_PRESETS, singlePanelPresetId } from './presets';
 import { preparePromptSourceText, promptSourceSections, type PromptContextOptions } from './promptContext';
 import { checkKeys, continuityEventsSchema, isRecord, optionalString, parseContinuityEvents, parsePromptFields,
   parseProtocolJson, promptFields, type ContinuityProtocolEvent, type PromptProtocolItem } from './promptProtocol';
@@ -47,8 +47,9 @@ export const COMIC_PLAN_SYSTEM_INTRO = [
 ].join('\n');
 
 export function resolveSinglePanelPreset(preset: LlmPromptPreset, allPresets: readonly LlmPromptPreset[]): LlmPromptPreset {
-  if (preset.id !== 'nai-v5-manga') return preset;
-  return allPresets.find(item => item.id === 'nai-columns') ?? DEFAULT_LLM_PRESETS.find(item => item.id === 'nai-columns')!;
+  const id = singlePanelPresetId(preset.id);
+  if (id === preset.id) return preset;
+  return allPresets.find(item => item.id === id) ?? DEFAULT_LLM_PRESETS.find(item => item.id === id)!;
 }
 
 const readingOrders: StoryboardReadingOrder[] = ['ltr', 'rtl', 'vertical'];

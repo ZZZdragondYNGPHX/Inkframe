@@ -10,10 +10,14 @@ export interface PendingSelection {
   preview: string;
 }
 
+export type AnnotationModeKind = 'illustration' | 'comic';
 export type AnnotationInputMode = 'desktop' | 'mobile';
 
 export interface AnnotationSessionState {
   active: boolean;
+  mode: AnnotationModeKind;
+  profileId: string;
+  stylePresetId: string;
   chatId: string;
   messageId: number | null;
   swipeId: string;
@@ -27,6 +31,9 @@ export interface AnnotationSessionState {
 
 export interface AnnotationModeCallbacks {
   onConfirm: (payload: {
+    mode: AnnotationModeKind;
+    profileId?: string;
+    stylePresetId?: string;
     chatId: string;
     messageId: number;
     swipeId: string;

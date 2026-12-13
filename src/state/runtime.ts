@@ -13,12 +13,21 @@ export interface PendingTargetPanel {
   expectedImagePath?: string;
 }
 
+export interface PendingComicPlanMeta {
+  excerpt: string;
+  profileName: string;
+  styleName?: string;
+  paragraphAnchorText?: string;
+}
+
 interface RuntimeEntry extends AnnotationRuntimeEntry {
+  pendingComicPlan?: PendingComicPlanMeta;
   pendingImage?: PendingImage;
   pendingCandidate?: ImageCandidate;
   pendingSelectCandidate?: boolean;
   pendingTargetPanel?: PendingTargetPanel;
   pendingDraft?: PromptProtocolItem;
+  pendingAutoGenerate?: boolean;
   pendingAnchorSync?: { domText?: string };
 }
 export const runtimeEntries = reactive(new Map<string, RuntimeEntry>());
@@ -31,7 +40,7 @@ export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRunti
   const entry: RuntimeEntry = { key, target: { ...target }, phase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
     ...(options.reusePending ? { pendingImage: old?.pendingImage, pendingCandidate: old?.pendingCandidate,
       pendingSelectCandidate: old?.pendingSelectCandidate, pendingTargetPanel: old?.pendingTargetPanel,
-      pendingDraft: old?.pendingDraft, pendingAnchorSync: old?.pendingAnchorSync, retryPromptSave: old?.retryPromptSave } : {}) };
+      pendingDraft: old?.pendingDraft, pendingAutoGenerate: old?.pendingAutoGenerate, pendingAnchorSync: old?.pendingAnchorSync, retryPromptSave: old?.retryPromptSave } : {}) };
   runtimeEntries.set(key, entry);
   return entry;
 }
@@ -44,7 +53,7 @@ export function transitionRuntime(target: AnnotationTargetKey, fromToken: string
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingComicPlan' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAutoGenerate' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
   const changes = { ...patch };
@@ -58,11 +67,13 @@ export function clearPendingRuntime(target: AnnotationTargetKey): void {
   const key = runtimeKey(target);
   const entry = runtimeEntries.get(key);
   if (!entry) return;
+  entry.pendingComicPlan = undefined;
   entry.pendingImage = undefined;
   entry.pendingCandidate = undefined;
   entry.pendingSelectCandidate = undefined;
   entry.pendingTargetPanel = undefined;
   entry.pendingDraft = undefined;
+  entry.pendingAutoGenerate = undefined;
   entry.pendingAnchorSync = undefined;
   entry.retryPromptSave = undefined;
   if (entry.phase === 'error' && (entry.failedPhase === 'saving' || entry.failedPhase === 'prompting')) runtimeEntries.delete(key);

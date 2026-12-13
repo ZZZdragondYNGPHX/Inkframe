@@ -1,8 +1,9 @@
 import { reactive, toRaw, watch } from 'vue';
 import type { AnnotationImpact, AnnotationTargetKey, CandidateLineage, CharacterCard, CritiqueFinding, DebugLogImageDetail,
   DebugLogLlmDetail, DraftCharacterSlot, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, LlmMessage, ModelProfile, PromptDraft,
-  SentenceAnnotation, ShotSpec, ShotSubjectLayout, StoryboardPage, StylePreset, SwipeInkframeBucket, VisualCritique, VisualEvent, VisualReference, VisualState } from '../core/types';
+  SentenceAnnotation, ShotSpec, ShotSubjectLayout, StoryboardPage, StylePreset, SwipeInkframeBucket, TextAnchor, VisualCritique, VisualEvent, VisualReference, VisualState } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
+import { extractBlockAwareDomText } from '../core/domText';
 import { cleanMessageText, resolveCleanedQuoteRange } from '../core/textCleaner';
 import { expandCharacterSlot, findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, createManualFactEvent, isVisibleMessage, normalizeCharacterEntityId,
@@ -10,10 +11,10 @@ import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, create
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
   parseVisionCritiqueResponse } from '../core/critique';
 import { clampStageCoord, createDefaultShotSpec, matchSubjects, resolveEffectiveNaiModel } from '../core/director';
-import { DEFAULT_LLM_PRESETS } from '../core/presets';
+import { DEFAULT_LLM_PRESETS, resolveComicTarget, resolveIllustrationTarget } from '../core/presets';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type ContinuityProtocolEvent, type PromptProtocolItem } from '../core/promptProtocol';
-import { buildComicPlanContext, parseComicPlanResponse, resolveSinglePanelPreset, type ComicPlanTemplateId } from '../core/comicPlan';
+import { buildComicPlanContext, parseComicPlanResponse, type ComicPlanTemplateId } from '../core/comicPlan';
 import { createStoryboardFromComicPlan, recommendedPanelSizePreset, storyboardImageSize } from '../core/storyboard';
 import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import { assemblePrompt, isMultiPanelDraft, resolveDimensions } from '../core/promptAssemble';
@@ -32,13 +33,13 @@ import { isServerImagePath, uploadImage } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
-import type { PendingSelection } from '../annotation/types';
+import type { AnnotationModeKind, PendingSelection } from '../annotation/types';
 import { chatSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage, type PendingTargetPanel } from './runtime';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
 import { getSecret } from './secrets';
-import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type FloorActionHandlers } from './pipelineContract';
+import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type FloorActionHandlers, type FloorAnnotationOptions } from './pipelineContract';
 
 const imageGenerators = { nai: generateNaiImage, comfyui: generateComfyImage, openai: generateOpenAiImage };
 function imageRequestHeaders(): Record<string, string> {
@@ -91,6 +92,8 @@ interface Location {
   swipeUid?: string;
 }
 export interface BatchPromptFailure {
+  mode?: AnnotationModeKind;
+  sessionConfig?: FloorAnnotationOptions;
   error: unknown;
   errorMessage: string;
   chatId: string;
@@ -100,14 +103,20 @@ export interface BatchPromptFailure {
   domText?: string;
   selections: PendingSelection[];
 }
-export interface PromptBatchOptions {
+interface PromptTargetOptions {
+  profileId?: string;
+  stylePresetId?: string;
+  autoGenerate?: boolean;
   chatId?: string;
   swipeId?: string;
   expectedMessageText?: string;
   domText?: string;
   onBatchPromptFailed?: (failure: BatchPromptFailure) => void;
 }
-function locate(messageId: number, options: PromptBatchOptions = {}): Location | undefined {
+export interface PromptBatchOptions extends PromptTargetOptions {
+  llmPresetId?: string;
+}
+function locate(messageId: number, options: PromptTargetOptions = {}): Location | undefined {
   const context = getStContext();
   const message = context.chat?.[messageId];
   if (!isVisibleMessage(message)) return;
@@ -327,7 +336,8 @@ export async function removeManualContinuityEvent(messageId: number, eventId: st
   return true;
 }
 
-function activeProfile(profileId = settings.activeProfileId): ModelProfile {
+function activeProfile(profileId?: string): ModelProfile {
+  if (profileId === undefined) return resolveIllustrationTarget(settings).profile;
   const profile = settings.profiles.find(item => item.id === profileId);
   if (!profile) throw new Error('请先选择有效的模型方案');
   return profile;
@@ -352,10 +362,11 @@ function generationParams(profile: ModelProfile, style: StylePreset, draft: Prom
   }
   return snapshot;
 }
-function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], source: SentenceAnnotation['source'], profile: ModelProfile): SentenceAnnotation {
+function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], source: SentenceAnnotation['source'],
+  { profile, stylePresetId, llmPresetId }: { profile: ModelProfile; stylePresetId?: string; llmPresetId?: string }): SentenceAnnotation {
   return { id, source, createdAt: Date.now(), anchor: { ...anchor },
-    draft: { profileId: profile.id, stylePresetId: profile.defaultStylePresetId,
-      sizePreset: profile.llmPresetId === 'nai-v5-manga' && profile.defaultSize === 'square' ? 'portrait' : profile.defaultSize,
+    draft: { profileId: profile.id, stylePresetId, ...(llmPresetId && { llmPresetId }),
+      sizePreset: (llmPresetId ?? profile.llmPresetId) === 'nai-v5-manga' && profile.defaultSize === 'square' ? 'portrait' : profile.defaultSize,
       customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight, basePrompt: '', characters: [] },
     candidates: [], selectedCandidateId: null };
 }
@@ -379,8 +390,11 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
   if (sceneNegative) annotation.draft.sceneNegative = sceneNegative;
   else delete annotation.draft.sceneNegative;
   if (item.characters.some(slot => slot.center)) syncShotSubjects(annotation.draft, true, true);
-  else if (isMultiPanelDraft(annotation.draft)) syncShotSubjects(annotation.draft, false);
-  else if (annotation.draft.shot && item.characters.length) syncShotSubjects(annotation.draft);
+  else {
+    const profile = settings.profiles.find(item => item.id === annotation.draft.profileId);
+    if (isMultiPanelDraft(annotation.draft, profile?.llmPresetId)) syncShotSubjects(annotation.draft, false);
+    else if (annotation.draft.shot && item.characters.length) syncShotSubjects(annotation.draft);
+  }
   if (item.semanticUnits?.length) {
     annotation.anchor.semanticUnits = item.semanticUnits.map(unit => ({ ...unit, ...(unit.aliases ? { aliases: [...unit.aliases] } : {}) }));
     delete annotation.anchor.semanticDismissedQuote;
@@ -488,8 +502,10 @@ async function rollbackEmptyAnnotations(location: Location, runs: PromptRun[]): 
 }
 
 async function promptAnnotations(location: Location, annotations: SentenceAnnotation[], initialSave?: () => Promise<void>,
-  options: { retrySave?: boolean; batch?: PromptBatchOptions & { selections: PendingSelection[] } } = {}): Promise<SentenceAnnotation[]> {
+  options: { retrySave?: boolean; retryAutoGenerate?: boolean; batch?: PromptBatchOptions & { selections: PendingSelection[] } } = {}): Promise<SentenceAnnotation[]> {
   const controller = new AbortController();
+  const requested = options.batch?.autoGenerate ?? options.retryAutoGenerate
+    ?? (annotations.some(item => item.comicPageId) ? false : undefined);
   const runs: PromptRun[] = [];
   const cancel = () => {
     if (runs.every(run => !isCurrentRun(run.target, run.runToken))) controller.abort();
@@ -556,7 +572,8 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
           previous.writtenCharacters = annotation.draft.characters;
           if (items[index]!.semanticUnits?.length) previous.writtenUnits = annotation.anchor.semanticUnits;
           snapshots.set(annotation.id, { ...previous, writtenShot: annotation.draft.shot });
-          updateRuntime(run.target, run.runToken, { pendingDraft: items[index]! });
+          updateRuntime(run.target, run.runToken, { pendingDraft: items[index]!,
+            pendingAutoGenerate: requested });
           entries.push({ annotation, item: items[index]! });
         }
       }
@@ -594,15 +611,15 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
       }
     }, () => sameParent(location, items[0]?.parentDigest) && validRuns.some(run => liveAnnotation(location, run.target, run.runToken)));
     if (rollbackEvents) refreshBranchImpacts();
-    const generate = autoGenerate() && sameParent(location, items[0]?.parentDigest);
+    const generate = (requested ?? autoGenerate()) && sameParent(location, items[0]?.parentDigest);
     const imageTasks: Promise<void>[] = [];
     for (const run of validRuns) {
-      updateRuntime(run.target, run.runToken, { pendingDraft: undefined, retryPromptSave: undefined });
+      updateRuntime(run.target, run.runToken, { pendingDraft: undefined, pendingAutoGenerate: undefined, retryPromptSave: undefined });
       const annotation = liveAnnotation(location, run.target, run.runToken);
       if (!annotation) continue;
       landed.push(annotation);
       if (generate) imageTasks.push(generateImageForAnnotation(location.messageId, location.swipeId, annotation.id,
-        { trigger: 'auto', expectedRunToken: run.runToken }));
+        { trigger: requested ? 'manual' : 'auto', expectedRunToken: run.runToken }));
       else finishRuntime(run.target, run.runToken);
     }
     await Promise.all(imageTasks);
@@ -647,10 +664,11 @@ export async function runPromptBatchForSelections(messageId: number, selections:
   if (!location) return [];
   if (options.expectedMessageText !== undefined && location.message.mes !== options.expectedMessageText) throw new Error('消息正文已修改，请重新选择标注片段');
   if (!selections.length) return [];
-  const profile = activeProfile();
+  const target = resolveIllustrationTarget(settings, options);
   const occupied = annotationOccupancy(location, options.domText);
   const accepted = selections.filter(selection => occupied.reserve(selection));
-  const annotations = accepted.map(selection => emptyAnnotation(selection.id, selection.anchor, 'manual', profile));
+  const annotations = accepted.map(selection =>
+    emptyAnnotation(selection.id, selection.anchor, 'manual', { ...target, llmPresetId: options.llmPresetId }));
   if (!annotations.length) return [];
   return promptAnnotations(location, annotations, async () => {
     const added: SentenceAnnotation[] = [];
@@ -668,34 +686,67 @@ export async function runPromptBatchForSelections(messageId: number, selections:
   }, { batch: { ...options, selections: accepted } });
 }
 
-interface ComicPageOptions {
-  autoGenerate?: boolean;
+interface ComicPageOptions extends PromptTargetOptions {
   openStoryboard?: boolean;
   onPageCreated?: (page: StoryboardPage, annotations: SentenceAnnotation[]) => void;
   template?: ComicPlanTemplateId;
 }
 interface ComicPageResult { page: StoryboardPage; annotations: SentenceAnnotation[] }
 
-export async function runComicPageForMessage(messageId: number, options: ComicPageOptions & {
-  swipeId?: string; text?: string;
-} = {}): Promise<ComicPageResult | undefined> {
+function liveFloorDomText(messageId: number): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const mesText = document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"] .mes_text`);
+  if (!mesText) return undefined;
+  const domText = extractBlockAwareDomText(mesText).text;
+  return domText.trim() ? domText : undefined;
+}
+
+export async function runComicPageForMessage(messageId: number,
+  options: ComicPageOptions & { text?: string; selections?: readonly string[]; sourceAnchors?: readonly TextAnchor[] } = {}): Promise<ComicPageResult | undefined> {
   const location = locate(messageId, options);
   if (!location) return;
   const text = preparePromptSourceText(location.text, settings.textCleaning);
-  const excerpt = options.text === undefined ? text : preparePromptSourceText(options.text, settings.textCleaning);
-  if (!excerpt.trim()) return;
-  const offset = text.indexOf(excerpt);
-  if (offset < 0) throw new Error('消息正文已修改，请重新选择拆镜片段');
-  const selections = Array.from(excerpt.matchAll(/[^\r\n]+/g), match => {
-    const start = offset + match.index!, end = start + match[0].length;
-    return { id: crypto.randomUUID(), start, end, preview: match[0], anchor: createAnchor(text, start, end) };
-  }).filter(item => item.preview.trim());
+  const domText = options.domText ?? liveFloorDomText(messageId);
+  let selections: PendingSelection[];
+  if (options.sourceAnchors?.length) {
+    selections = options.sourceAnchors.map(anchor => {
+      const { range } = resolveAnnotationInMessage(location, anchor, domText);
+      if (range.status === 'orphaned') throw new Error('正文已变动，请重新划选');
+      return { id: crypto.randomUUID(), start: range.start, end: range.end, preview: anchor.exact, anchor: { ...anchor } };
+    });
+  } else {
+    let quotes: string[];
+    if (options.selections?.length) {
+      quotes = options.selections.map(quote => preparePromptSourceText(quote, settings.textCleaning));
+    } else {
+      const excerpt = options.text === undefined ? text : preparePromptSourceText(options.text, settings.textCleaning);
+      if (!excerpt.trim()) return;
+      quotes = excerpt.split(/[\r\n]+/).filter(line => line.trim());
+    }
+    const matchIn = (haystack: string): PendingSelection[] | undefined => {
+      let cursor = options.selections?.length || options.text === undefined ? 0
+        : Math.max(0, haystack.indexOf(preparePromptSourceText(options.text, settings.textCleaning)));
+      const built: PendingSelection[] = [];
+      for (const quote of quotes) {
+        let start = haystack.indexOf(quote, cursor);
+        if (start < 0) start = haystack.indexOf(quote);
+        if (!quote.trim() || start < 0) return undefined;
+        const end = start + quote.length;
+        cursor = end;
+        built.push({ id: crypto.randomUUID(), start, end, preview: quote, anchor: createAnchor(haystack, start, end) });
+      }
+      return built;
+    };
+    const matched = matchIn(text) ?? (domText ? matchIn(domText) : undefined);
+    if (!matched) throw new Error('正文已变动，请重新划选');
+    selections = matched;
+  }
   return runComicPageForSelections(messageId, selections, { ...options, chatId: location.chatId,
-    swipeId: location.swipeId, expectedMessageText: location.text, domText: text });
+    swipeId: location.swipeId, expectedMessageText: location.text, domText: domText ?? text });
 }
 
 export async function runComicPageForSelections(messageId: number, selections: PendingSelection[],
-  options: PromptBatchOptions & ComicPageOptions = {}): Promise<ComicPageResult | undefined> {
+  options: ComicPageOptions = {}): Promise<ComicPageResult | undefined> {
   const location = locate(messageId, options);
   if (!location || !selections.length) return;
   if (options.expectedMessageText !== undefined && location.text !== options.expectedMessageText) {
@@ -703,27 +754,42 @@ export async function runComicPageForSelections(messageId: number, selections: P
   }
   const { message, swipeId, chatId } = location;
   const selected = [...selections].sort((a, b) => a.start - b.start);
-  const profile = { ...activeProfile() };
-  const preset = promptPreset(profile);
-  const singlePreset = resolveSinglePanelPreset(preset, settings.llmPresets);
+  const comic = resolveComicTarget(settings, options);
+  const profile = { ...comic.profile };
+  const singlePreset = promptPreset(profile, comic.llmPresetId);
+  const quotes = selected.map(item => item.anchor.exact);
+  const sourceExcerpt = quotes.join('\n');
   const continuityEnabled = isContinuityEnabled();
   const parent = getVisualStateForMessage(messageId - 1);
   const bucketBefore = getMessageBucket(message, swipeId);
   const controller = new AbortController();
   const target = targetFor(location, '$comic-page');
   const run = beginRuntime(target, 'prompting', () => controller.abort());
-  if (!run) return;
+  if (!run) {
+    options.onBatchPromptFailed?.({
+      error: new Error('本楼已有拆镜任务进行中'), errorMessage: '本楼已有拆镜任务进行中',
+      chatId, messageId, swipeId, expectedMessageText: location.text, domText: options.domText,
+      selections: selected, mode: 'comic',
+      sessionConfig: { mode: 'comic', profileId: options.profileId, stylePresetId: options.stylePresetId },
+    });
+    return;
+  }
   const valid = () => current(location) && isCurrentRun(target, run.runToken) && sameParent(location, parent.historyDigest) &&
     (!bucketBefore || getMessageBucket(message, swipeId) === bucketBefore);
   const annotations: SentenceAnnotation[] = [];
   let page: StoryboardPage | undefined;
   let committed = false;
   try {
+    updateRuntime(target, run.runToken, { pendingComicPlan: {
+      excerpt: sourceExcerpt, profileName: profile.name,
+      styleName: settings.stylePresets.find(item => item.id === comic.stylePresetId)?.name,
+      paragraphAnchorText: quotes[0],
+    } });
     notifyFloorRefresh(messageId);
     if (saveTail) await saveTail;
     if (!valid()) return;
     const messages = buildComicPlanContext({ preset: singlePreset, text: location.text, ...branchOptions(),
-      selections: selected.map(item => item.anchor.exact), template: options.template, continuityEnabled, continuityState: parent,
+      selections: quotes, template: options.template, continuityEnabled, continuityState: parent,
       previousMessages: location.context.chat?.slice(0, messageId), contextPreviousMessages: settings.contextPreviousMessages });
     const plan = await requestLoggedLlm(location, [], messages, controller.signal, parseComicPlanResponse, valid);
     if (!valid()) return;
@@ -740,15 +806,22 @@ export async function runComicPageForSelections(messageId: number, selections: P
           if (start >= 0 && start + quote.length <= range.end) anchor = createAnchor(sourceText, start, start + quote.length);
         }
       }
-      const annotation = emptyAnnotation(crypto.randomUUID(), anchor, 'manual', profile);
-      if (singlePreset.id !== preset.id) annotation.draft.llmPresetId = singlePreset.id;
+      const annotation = emptyAnnotation(crypto.randomUUID(), anchor, 'manual', { ...comic, profile });
       annotation.draft.sizePreset = recommendedPanelSizePreset(plan.template, i, plan.readingOrder);
       applyPrompt(annotation, panel);
       return annotation;
     });
     const draftPage = createStoryboardFromComicPlan(plan, drafts.map(a => ({ annotationId: a.id, quote: a.anchor.exact })));
+    draftPage.profileId = profile.id;
+    draftPage.stylePresetId = comic.stylePresetId;
+    draftPage.sourceExcerpt = sourceExcerpt;
+    draftPage.sourceSelections = quotes;
+    draftPage.sourceAnchors = selected.map(item => ({ ...item.anchor }));
+    for (const draft of drafts) draft.comicPageId = draftPage.id;
     let hadPages = false;
     let rollbackEvents: (() => void) | undefined;
+    updateRuntime(target, run.runToken, { phase: 'saving', cancel: undefined });
+    notifyFloorRefresh(messageId);
     await writeMessage(location, () => {
       hadPages = !!getMessageBucket(message, swipeId)?.storyboards;
       for (const draft of drafts) annotations.push(addAnnotation(message, draft, swipeId));
@@ -784,9 +857,7 @@ export async function runComicPageForSelections(messageId: number, selections: P
     finishRuntime(target, run.runToken);
     notifyFloorRefresh(messageId);
     const liveAfterCommit = () => current(location) && (!bucketBefore || getMessageBucket(message, swipeId) === bucketBefore);
-    if (options.autoGenerate ?? autoGenerate()) {
-      await generateMissingPanels(location, page, options.autoGenerate === undefined ? 'auto' : 'manual');
-    }
+    if (options.autoGenerate === true) await generateMissingPanels(location, page, 'manual');
     if (!liveAfterCommit()) return;
     const saved = storyboardAt(location, page.id);
     if (!saved) return;
@@ -794,7 +865,7 @@ export async function runComicPageForSelections(messageId: number, selections: P
   } catch (error) {
     if (!valid() || controller.signal.aborted) return;
     if (committed || !options.onBatchPromptFailed) throw error;
-    options.onBatchPromptFailed({ error, errorMessage: errorInfo(error).errorSummary, chatId, messageId, swipeId,
+    options.onBatchPromptFailed({ mode: 'comic', error, errorMessage: errorInfo(error).errorSummary, chatId, messageId, swipeId,
       expectedMessageText: location.text, domText: options.domText, selections: selected });
   } finally {
     finishRuntime(target, run.runToken);
@@ -809,7 +880,11 @@ async function generateMissingPanels(location: Location, page: StoryboardPage, t
   for (const panel of page.panels) {
     if (panel.annotationId && !panel.imagePath && (!allowed || allowed.has(panel.annotationId))) ids.add(panel.annotationId);
   }
-  await Promise.all([...ids].map(id => generateImageForAnnotation(location.messageId, location.swipeId, id, { trigger })));
+  await Promise.all([...ids].map(id => {
+    const entry = runtimeEntries.get(runtimeKey(targetFor(location, id)));
+    const retrySave = entry?.phase === 'error' && !!(entry.pendingImage || entry.pendingCandidate);
+    return generateImageForAnnotation(location.messageId, location.swipeId, id, { trigger, retrySave });
+  }));
 }
 
 export async function generateMissingPanelsForStoryboard(messageId: number, swipeId: string, pageId: string,
@@ -834,7 +909,9 @@ export async function rerunPromptForAnnotation(messageId: number, swipeId: strin
   }
   if (!location || !annotation) return;
   if (pending?.pendingAnchorSync && !pending.pendingDraft) await syncAnnotationAnchorAndRerunPrompt(messageId, swipeId, annotationId, pending.pendingAnchorSync);
-  else await promptAnnotations(location, [annotation], undefined, options);
+  else await promptAnnotations(location, [annotation], undefined, {
+    retrySave: options.retrySave, retryAutoGenerate: options.retrySave ? pending?.pendingAutoGenerate : undefined,
+  });
 }
 
 export async function syncAnnotationAnchorAndRerunPrompt(messageId: number, swipeId: string, annotationId: string, options: { domText?: string } = {}): Promise<void> {
@@ -885,7 +962,7 @@ export function hashMessageText(text: string): string {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
-export interface AutoSelectOptions extends PromptBatchOptions { source?: 'manual' | 'auto'; maxSelections?: number }
+export interface AutoSelectOptions extends PromptTargetOptions { source?: 'manual' | 'auto'; maxSelections?: number }
 export async function runAutoSelectForMessage(messageId: number, options: AutoSelectOptions = {}): Promise<SentenceAnnotation[]> {
   const location = locate(messageId, options), source = options.source ?? 'manual';
   if (!location || (source === 'auto' && !autoSelect())) return [];
@@ -904,8 +981,8 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
   const committedAnnotations: Array<PromptEntry & { target: AnnotationTargetKey; runToken: string }> = [];
   notifyFloorRefresh(messageId);
   try {
-    const profile = activeProfile();
-    const items = await requestPrompt(location, profile, controller,
+    const illustration = resolveIllustrationTarget(settings, options);
+    const items = await requestPrompt(location, illustration.profile, controller,
       { mode: 'auto', maxSelections: Math.max(1, Math.min(5, options.maxSelections ?? settings.autoSelectMaxSentences)) }, []);
     if (!valid()) return [];
     let previousHash: string | undefined;
@@ -920,7 +997,7 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
         const id = crypto.randomUUID();
         if (ids.has(id)) continue;
         const anchor = createAnchor(location.text, range.start, range.end);
-        const annotation = emptyAnnotation(id, anchor, source, profile);
+        const annotation = emptyAnnotation(id, anchor, source, illustration);
         applyPrompt(annotation, item);
         const target = targetFor(location, id), entry = beginRuntime(target, 'prompting');
         if (!entry) continue;
@@ -944,12 +1021,12 @@ export async function runAutoSelectForMessage(messageId: number, options: AutoSe
     refreshBranchImpacts();
     if (!valid()) return [];
     finishRuntime(target, run.runToken);
-    const generate = autoGenerate() && sameParent(location, items[0]?.parentDigest);
+    const generate = (options.autoGenerate ?? autoGenerate()) && sameParent(location, items[0]?.parentDigest);
     const imageTasks: Promise<void>[] = [];
     for (const entry of committedAnnotations) {
       if (liveAnnotation(location, entry.target, entry.runToken) !== entry.annotation) continue;
       if (generate) imageTasks.push(generateImageForAnnotation(messageId, location.swipeId, entry.target.annotationId,
-        { trigger: 'auto', expectedRunToken: entry.runToken }));
+        { trigger: options.autoGenerate ? 'manual' : 'auto', expectedRunToken: entry.runToken }));
       else finishRuntime(entry.target, entry.runToken);
     }
     await Promise.all(imageTasks);
@@ -1478,20 +1555,100 @@ export async function saveStoryboardPageForMessage(messageId: number, swipeId: s
   }, () => page.id === id && (expected === undefined || storyboardAt(location, id, expected) === initial));
 }
 
+function otherPageAnnotationIds(pages: StoryboardPage[], pageId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const other of pages) {
+    if (other.id === pageId) continue;
+    for (const panel of other.panels) if (panel.annotationId) ids.add(panel.annotationId);
+  }
+  return ids;
+}
+
+export async function updateStoryboardPageConfig(messageId: number, swipeId: string, pageId: string,
+  patch: { profileId?: string; stylePresetId?: string }, guard?: MessageTargetGuard): Promise<StoryboardPage> {
+  const location = requireLocation(messageId, swipeId, guard);
+  const { profileId, stylePresetId } = patch;
+  const expected = guard?.expectedUpdatedAt;
+  const undo: Array<() => void> = [];
+  const pendingEdits: { target: AnnotationTargetKey; runToken: string }[] = [];
+  let updated!: StoryboardPage;
+  await writeMessage(location, () => {
+    const page = storyboardAt(location, pageId, expected);
+    if (!page) throw new Error('分镜页不存在');
+    const bucket = getMessageBucket(location.message, swipeId)!;
+    const pages = bucket.storyboards!;
+    const referencedByOthers = otherPageAnnotationIds(pages, pageId);
+    const ids = new Set(page.panels.map(panel => panel.annotationId));
+    const linked = bucket.annotations.filter(item =>
+      ids.has(item.id) && item.comicPageId === pageId && !referencedByOthers.has(item.id));
+    const target = resolveComicTarget(settings, {
+      profileId: profileId ?? page.profileId ?? linked[0]?.draft.profileId,
+      stylePresetId: stylePresetId ?? page.stylePresetId ?? linked[0]?.draft.stylePresetId,
+    });
+    if (profileId !== undefined && profileId !== target.profile.id) throw new Error('模型方案不存在');
+    if ((stylePresetId !== undefined && stylePresetId !== target.stylePresetId) ||
+        !settings.stylePresets.some(item => item.id === target.stylePresetId)) throw new Error('画风预设不存在');
+
+    const changes = { profileId: target.profile.id, stylePresetId: target.stylePresetId };
+    const draftChanges = profileId === undefined ? changes : { ...changes, llmPresetId: target.llmPresetId };
+    updated = { ...page, ...changes, updatedAt: Math.max(Date.now(), page.updatedAt + 1) };
+    pages[pages.indexOf(page)] = updated;
+    undo.push(() => {
+      const index = pages.indexOf(updated);
+      if (index !== -1) pages[index] = page;
+    });
+    for (const annotation of linked) {
+      const pending = runtimeEntries.get(runtimeKey(targetFor(location, annotation.id)));
+      if (pending?.phase === 'prompting' || pending?.phase === 'error') pendingEdits.push(pending);
+      undo.push(applyDraftPatch(annotation.draft, draftChanges));
+    }
+  }, () => undo.forEach(restore => restore()), undefined, () => {
+    // Only invalidate superseded requests once every draft has committed.
+    for (const { target, runToken } of pendingEdits) {
+      if (isCurrentRun(target, runToken)) beginDraftEdit(target)();
+    }
+  });
+  return updated;
+}
+
 export async function deleteStoryboardPageForMessage(messageId: number, swipeId: string, pageId: string,
-  guard?: MessageTargetGuard): Promise<void> {
+  guard?: MessageTargetGuard & { deletePanels?: boolean }, options?: { deletePanels?: boolean }): Promise<void> {
   const location = requireLocation(messageId, swipeId, guard);
   const expected = guard?.expectedUpdatedAt;
   const previous = storyboardAt(location, pageId, expected);
   if (!previous) return;
+  const deletePanels = (options?.deletePanels ?? guard?.deletePanels) === true;
+  const removed: { annotation: SentenceAnnotation; index: number }[] = [];
+  const detached: SentenceAnnotation[] = [];
   let pages: StoryboardPage[], index: number;
   await writeMessage(location, () => {
-    pages = getMessageBucket(location.message, swipeId)!.storyboards!;
+    const bucket = getMessageBucket(location.message, swipeId)!;
+    pages = bucket.storyboards!;
+    const referencedByOthers = otherPageAnnotationIds(pages, pageId);
     index = pages.indexOf(previous);
     removeStoryboardPage(location.message, pageId, swipeId);
-  }, () => {
+    // Ownership survives layout edits. Manually linked, unowned annotations must be preserved.
+    for (let i = bucket.annotations.length - 1; i >= 0; i--) {
+      const annotation = bucket.annotations[i]!;
+      if (annotation.comicPageId !== pageId) continue;
+      if (deletePanels && !referencedByOthers.has(annotation.id)) {
+        removed.push({ annotation, index: i });
+        bucket.annotations.splice(i, 1);
+      } else {
+        detached.push(annotation);
+        delete annotation.comicPageId;
+      }
+    }
+  }, bucket => {
     if (!pages.some(item => item.id === pageId)) pages.splice(index, 0, previous);
+    for (const item of removed.reverse()) bucket!.annotations.splice(item.index, 0, item.annotation);
+    for (const annotation of detached) annotation.comicPageId = pageId;
   }, () => storyboardAt(location, pageId, expected) === previous);
+  if (deletePanels) {
+    for (const { annotation } of removed) cancelTargetTasks(targetFor(location, annotation.id));
+    refreshBranchImpacts();
+    notifyFloorRefresh(messageId);
+  }
 }
 
 export async function uploadStoryboardPngForMessage(messageId: number, swipeId: string, pageId: string,
@@ -1507,13 +1664,18 @@ export async function uploadStoryboardPngForMessage(messageId: number, swipeId: 
   return path;
 }
 
-export function cancelAnnotationTask(messageId: number, swipeId: string, annotationId: string): void {
-  const chatId = getChatId();
-  cancelRuntime({ chatId, messageId, swipeId, annotationId });
+function cancelTargetTasks(key: AnnotationTargetKey): void {
+  const { chatId, messageId, swipeId, annotationId } = key;
+  cancelRuntime(key);
   for (const { target } of [...runtimeEntries.values()]) {
     if (target.chatId === chatId && target.messageId === messageId && target.swipeId === swipeId &&
         target.annotationId.startsWith(`$critique:${annotationId}:`)) cancelRuntime(target);
   }
+}
+export function cancelAnnotationTask(messageId: number, swipeId: string, annotationId: string): void {
+  const target = { chatId: getChatId(), messageId, swipeId, annotationId };
+  if (annotationId === '$comic-page' && runtimeEntries.get(runtimeKey(target))?.phase === 'saving') return;
+  cancelTargetTasks(target);
   notifyFloorRefresh(messageId);
 }
 export async function deleteAnnotation(messageId: number, swipeId: string, annotationId: string): Promise<void> {
@@ -1577,26 +1739,38 @@ export function createFloorActionHandlers(options: {
   onOpenContinuity?: FloorActionHandlers['onOpenContinuity'];
   onJumpToMessage?: FloorActionHandlers['onJumpToMessage'];
 }) {
+  const pageCreated = (messageId: number, swipeId: string) => (page: StoryboardPage) => {
+    if (storyboardModalState.open || !options.onOpenStoryboard) {
+      options.onNotice?.(`新漫画页「${page.title}」已生成，可在漫画工坊页签切换`);
+      return;
+    }
+    options.onOpenStoryboard({ messageId, swipeId, pageId: page.id, initialPage: page });
+  };
   return {
-    onEnterAnnotation: (messageId, element, initialSelections?: readonly PendingSelection[]) => enterAnnotationMode(messageId, element, {
-      onConfirm: async payload => {
-        await runPromptBatchForSelections(payload.messageId, payload.selections, { ...payload, onBatchPromptFailed: options.onBatchPromptFailed });
-      },
-      onConfirmComic: async payload => {
-        await runComicPageForSelections(payload.messageId, payload.selections, {
-          ...payload, onBatchPromptFailed: options.onBatchPromptFailed,
-          onPageCreated: page => {
-            if (storyboardModalState.open) {
-              options.onNotice?.(`新漫画页「${page.title}」已生成，可在分镜工坊页签切换查看`);
-              return;
-            }
-            options.onOpenStoryboard?.({ messageId, swipeId: payload.swipeId, pageId: page.id, initialPage: page });
-          },
-        });
-      },
-      onSelectExisting: id => options.onSelectExisting?.(messageId, id), onNotice: options.onNotice,
-    }, { initialSelections }),
-    onAutoSelectMessage: async messageId => { await runAutoSelectForMessage(messageId, { source: 'manual' }); },
+    onEnterAnnotation: (messageId, element, optionsOrSelections = {}) => {
+      const config: FloorAnnotationOptions = 'length' in optionsOrSelections
+        ? { initialSelections: optionsOrSelections } : optionsOrSelections;
+      enterAnnotationMode(messageId, element, {
+        onConfirm: async payload => {
+          const { mode, profileId, stylePresetId } = payload;
+          const onBatchPromptFailed = options.onBatchPromptFailed && ((failure: BatchPromptFailure) =>
+            options.onBatchPromptFailed?.({ ...failure, sessionConfig: { mode, profileId, stylePresetId } }));
+          await runPromptBatchForSelections(messageId, payload.selections, { ...payload, onBatchPromptFailed });
+        },
+        onConfirmComic: async payload => {
+          await runComicPageForSelections(messageId, payload.selections, { ...payload, autoGenerate: false,
+            onBatchPromptFailed: options.onBatchPromptFailed,
+            onPageCreated: pageCreated(messageId, payload.swipeId) });
+        },
+        onSelectExisting: id => options.onSelectExisting?.(messageId, id), onNotice: options.onNotice,
+      }, config);
+    },
+    onAutoSelectMessage: async messageId => { await runAutoSelectForMessage(messageId, { source: 'manual', autoGenerate: false }); },
+    onRunComicPageForMessage: async messageId => {
+      const location = locate(messageId);
+      if (!location) return;
+      await runComicPageForMessage(messageId, { autoGenerate: false, onPageCreated: pageCreated(messageId, location.swipeId) });
+    },
     onGenerateImage: generateImageForAnnotation, onRerunPrompt: rerunPromptForAnnotation, onCancelTask: cancelAnnotationTask,
     onSyncAndRerunPrompt: syncAnnotationAnchorAndRerunPrompt, onDismissDrift: dismissAnnotationDrift,
     onUpdateDraft: updateAnnotationDraft, onDeleteAnnotation: deleteAnnotation, onSelectCandidate: selectAnnotationCandidate,

@@ -1,7 +1,7 @@
 import { parseComfyWorkflowJson } from '../backends/comfyui';
 import { parseOpenAiExtraBody } from '../backends/openai';
 import { reactive, ref } from 'vue';
-import { createDefaultSettings } from '../core/presets';
+import { createDefaultSettings, resolveComicTarget } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
 import { NAI_MODEL_IDS, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
@@ -78,7 +78,9 @@ function cleaningRules(value: unknown): RecordValue[] {
   });
 }
 
-const optionalSettings = ['continuityEnabled', 'directorUseCoordsByDefault', 'autoAttachCharacterRefs'] as const;
+const optionalFlags = ['continuityEnabled', 'directorUseCoordsByDefault', 'autoAttachCharacterRefs'] as const;
+
+const optionalSettings = [...optionalFlags, 'comicProfileId'] as const;
 
 let legacyWorkflows = new Map<string, string>();
 
@@ -105,11 +107,14 @@ export function validateSettings(input: unknown): InkframeSettings {
 
 function parseSettings(input: unknown, checkWorkflow: (json: string, id: string) => void): InkframeSettings {
   const defaults = createDefaultSettings();
-  const value = { ...defaults, ...object(input, '配置') } as RecordValue;
+  const source = object(input, '配置');
+  const value = { ...defaults, ...source } as RecordValue;
   oneOf(value.version, [1], 'version');
   oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
   for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
-  for (const key of optionalSettings) if (value[key] !== undefined) bool(value[key], key);
+  for (const key of optionalFlags) if (value[key] !== undefined) bool(value[key], key);
+  if (source.comicProfileId === undefined) delete value.comicProfileId;
+  else text(source.comicProfileId, 'comicProfileId');
   for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
   number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
@@ -198,7 +203,9 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
     return row;
   });
   value.globalCharacters = rows(value.globalCharacters, '角色卡', character);
-  return pick(value, [...Object.keys(defaults), ...optionalSettings], '配置') as unknown as InkframeSettings;
+  const config = pick(value, [...Object.keys(defaults), ...optionalSettings], '配置') as unknown as InkframeSettings;
+  if (config.profiles.length) config.comicProfileId ??= resolveComicTarget(config).profile.id;
+  return config;
 }
 
 export const settings = reactive<InkframeSettings>(createDefaultSettings());

@@ -744,9 +744,9 @@ function updateCharacterField(
         </span>
         <span class="ink-card-skeleton-status">{{ busyLabel }}</span>
         <span class="ink-card-skeleton-meta">
-          {{ activeProfile?.name || annotation.draft.profileId }} · {{ dimensions.width }}×{{
-            dimensions.height
-          }}
+          {{ activeProfile?.name || annotation.draft.profileId }} · {{ activeStyle.name }} · {{
+            dimensions.width
+          }}×{{ dimensions.height }}
         </span>
       </div>
 
@@ -987,8 +987,8 @@ function updateCharacterField(
         </div>
         <div class="ink-card-draft-meta">
           <span v-if="isOrphaned" class="ink-card-orphan-badge">原文已变动（失锚）</span>
-          <span class="ink-card-badge ink-card-badge--accent">
-            {{ activeProfile?.name || annotation.draft.profileId }}
+          <span class="ink-card-badge ink-card-badge--accent" data-ink-draft-profile-style>
+            {{ activeProfile?.name || annotation.draft.profileId }} · {{ activeStyle.name }}
           </span>
           <span class="ink-card-badge">
             {{ sizePresetLabel }} {{ dimensions.width }}×{{ dimensions.height }}

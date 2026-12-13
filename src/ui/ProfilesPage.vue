@@ -664,13 +664,6 @@ function saveProfileDraft(): void {
   cancelProfileEdit();
 }
 
-function setDefaultProfile(profile: ModelProfile): void {
-  settings.activeProfileId = profile.id;
-  if (persistSettings(toast)) {
-    toast.success(`已将「${profile.name}」设为当前默认方案`);
-  }
-}
-
 async function deleteProfile(profile: ModelProfile): Promise<void> {
   const accepted = await confirm({
     title: '删除模型方案',
@@ -686,6 +679,9 @@ async function deleteProfile(profile: ModelProfile): Promise<void> {
   }
   if (settings.activeProfileId === profile.id) {
     settings.activeProfileId = settings.profiles[0]?.id ?? '';
+  }
+  if (settings.comicProfileId === profile.id) {
+    settings.comicProfileId = settings.profiles[0]?.id ?? '';
   }
   if (profileDraft.value?.id === profile.id) {
     cancelProfileEdit();
@@ -770,8 +766,16 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
               <span
                 v-if="settings.activeProfileId === profile.id"
                 class="ink-badge ink-badge--accent"
+                data-ink-badge="image-default"
               >
-                当前默认
+                图片默认
+              </span>
+              <span
+                v-if="(settings.comicProfileId || settings.activeProfileId) === profile.id"
+                class="ink-badge ink-badge--accent"
+                data-ink-badge="comic-default"
+              >
+                漫画默认
               </span>
               <span class="ink-badge ink-badge--info">
                 {{ backendLabel(profile.backendType) }}
@@ -798,15 +802,6 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           </div>
 
           <div class="ink-list-actions">
-            <InkButton
-              v-if="settings.activeProfileId !== profile.id"
-              variant="ghost"
-              size="sm"
-              data-ink-action="set-default-profile"
-              @click="setDefaultProfile(profile)"
-            >
-              设为默认
-            </InkButton>
             <InkButton
               variant="ghost"
               size="sm"

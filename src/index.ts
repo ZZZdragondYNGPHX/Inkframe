@@ -105,12 +105,15 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     const handlers = createFloorActionHandlers({
       onOpenLightbox: openLightbox,
       onBatchPromptFailed: failure => {
-        toast.error(`提示词生成失败：${failure.errorMessage}`);
+        const prefix = failure.mode === 'comic' ? '漫画拆镜失败' : '提示词生成失败';
+        toast.error(`${prefix}：${failure.errorMessage}`);
         if (annotationSession.active || !failure.selections.length || getChatId(context) !== failure.chatId) return;
         const message = context.chat?.[failure.messageId];
         if (!message || getSwipeId(message) !== failure.swipeId || message.mes !== failure.expectedMessageText) return;
         const element = document.querySelector<HTMLElement>(`#chat .mes[mesid="${failure.messageId}"]`);
-        if (element?.querySelector('.mes_text')) handlers.onEnterAnnotation(failure.messageId, element, failure.selections);
+        if (element?.querySelector('.mes_text')) handlers.onEnterAnnotation(failure.messageId, element, {
+          ...failure.sessionConfig, mode: failure.mode ?? failure.sessionConfig?.mode, initialSelections: failure.selections,
+        });
       },
       onSelectExisting: (_id, annotationId) => { hydrator.scrollToAnnotation(annotationId); },
       onNotice: message => { toast.info(message); },

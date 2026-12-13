@@ -72,6 +72,20 @@ const profileOptions = computed<InkSelectOption<string>[]>(() =>
   })),
 );
 
+const comicProfileOptions = computed<InkSelectOption<string>[]>(() => [
+  {
+    value: '',
+    label: '同图片方案',
+  },
+  ...profileOptions.value,
+]);
+
+const effectiveComicProfileValue = computed<string>(() =>
+  settings.comicProfileId && settings.profiles.some((p) => p.id === settings.comicProfileId)
+    ? settings.comicProfileId
+    : '',
+);
+
 type TriState = 'inherit' | 'on' | 'off';
 
 const TRI_STATE_OPTIONS: ReadonlyArray<{ value: TriState; label: string }> = [
@@ -101,6 +115,11 @@ function handleActiveLlmChange(value: string | number): void {
 
 function handleActiveProfileChange(value: string | number): void {
   settings.activeProfileId = String(value);
+  persistSettings(toast);
+}
+
+function handleComicProfileChange(value: string | number): void {
+  settings.comicProfileId = String(value);
   persistSettings(toast);
 }
 
@@ -315,22 +334,35 @@ async function handleImportFile(event: Event): Promise<void> {
     <section class="ink-section ink-section--flush">
       <h3 class="ink-section-title">默认配置</h3>
 
-      <div class="ink-editor-grid ink-editor-grid--2">
+      <div class="ink-editor-grid ink-editor-grid--3">
         <InkSelect
           :model-value="settings.activeLlmConnectionId"
           :options="llmConnectionOptions"
           label="提示词 LLM"
-          placeholder="选择渠道..."
+          :placeholder="
+            settings.llmConnections.length === 0
+              ? '请先新增 LLM 连接'
+              : '选择渠道...'
+          "
+          empty-text="请先新增 LLM 连接"
           data-ink-select="default-llm"
           @update:model-value="handleActiveLlmChange"
         />
         <InkSelect
           :model-value="settings.activeProfileId"
           :options="profileOptions"
-          label="模型方案"
+          label="图片方案"
           placeholder="选择方案..."
           data-ink-select="default-profile"
           @update:model-value="handleActiveProfileChange"
+        />
+        <InkSelect
+          :model-value="effectiveComicProfileValue"
+          :options="comicProfileOptions"
+          label="漫画方案"
+          placeholder="选择方案..."
+          data-ink-select="default-comic-profile"
+          @update:model-value="handleComicProfileChange"
         />
       </div>
     </section>
