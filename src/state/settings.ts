@@ -1,13 +1,13 @@
 import { parseComfyWorkflowJson } from '../backends/comfyui';
 import { parseOpenAiExtraBody } from '../backends/openai';
 import { reactive, ref } from 'vue';
-import { createDefaultSettings, resolveComicTarget } from '../core/presets';
+import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { NAI_MODEL_IDS, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
+import { BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { isServerImagePath } from '../st/files';
-import { assertNoSecrets, containsSecretText, deleteSecret, readSecrets, setSecret } from './secrets';
+import { assertNoSecrets, containsSecretText, deleteSecret, getSecret, readSecrets, setSecret } from './secrets';
 import { imageSecretKey, llmSecretKey } from './pipelineContract';
 
 type RecordValue = Record<string, unknown>;
@@ -80,10 +80,6 @@ function cleaningRules(value: unknown): RecordValue[] {
 
 const optionalFlags = ['continuityEnabled', 'directorUseCoordsByDefault', 'autoAttachCharacterRefs'] as const;
 
-const optionalSettings = [...optionalFlags, 'comicProfileId', 'seededPresetIds'] as const;
-
-let legacyWorkflows = new Map<string, string>();
-
 function hasWorkflowImages(value: unknown, key = ''): boolean {
   if (typeof value === 'string') {
     const compact = value.replace(/\s+/g, '');
@@ -102,10 +98,6 @@ function assertNoWorkflowImages(json: string): void {
 }
 
 export function validateSettings(input: unknown): InkframeSettings {
-  return parseSettings(input, assertNoWorkflowImages);
-}
-
-function parseSettings(input: unknown, checkWorkflow: (json: string, id: string) => void): InkframeSettings {
   const defaults = createDefaultSettings();
   const source = object(input, '配置');
   const value = { ...defaults, ...source } as RecordValue;
@@ -113,14 +105,7 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
   oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
   for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
   for (const key of optionalFlags) if (value[key] !== undefined) bool(value[key], key);
-  if (source.seededPresetIds !== undefined) {
-    if (!Array.isArray(source.seededPresetIds)) throw new Error('seededPresetIds 必须为数组');
-    for (const id of source.seededPresetIds) text(id, 'seededPresetIds');
-    value.seededPresetIds = [...source.seededPresetIds];
-  }
-  if (source.comicProfileId === undefined) delete value.comicProfileId;
-  else text(source.comicProfileId, 'comicProfileId');
-  for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
+  for (const key of ['activeLlmConnectionId', 'activeProfileId', 'comicProfileId']) text(value[key], key);
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
   number(value.autoSelectMaxSentences, 1, 5, '自动选句数量', true);
   number(value.imageHistoryLimit, 50, 5000, 'imageHistoryLimit', true);
@@ -150,15 +135,16 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
   });
   value.imageConnections = rows(value.imageConnections, '生图连接', entry => {
     const row = pick(entry, ['id', 'name', 'type', 'endpoint', 'autoAppendPath', 'channel', 'authHeaderName', 'timeoutMs'], '生图连接');
-    oneOf(row.type, ['nai', 'comfyui', 'openai'], 'backend'); text(row.endpoint, 'endpoint'); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
+    oneOf(row.type, BACKEND_TYPES, 'backend'); text(row.endpoint, 'endpoint'); number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
     if (containsSecretText(row.endpoint as string)) throw new Error('生图连接地址不得包含密钥或凭据，请在本机密钥栏单独填写');
     if (row.type !== 'comfyui') { bool(row.autoAppendPath, 'autoAppendPath'); delete row.channel; delete row.authHeaderName; }
     else { oneOf(row.channel, ['st_proxy', 'direct'], 'ComfyUI channel'); if (row.authHeaderName !== undefined) text(row.authHeaderName, 'authHeaderName'); delete row.autoAppendPath; }
     return row;
   });
   value.profiles = rows(value.profiles, '模型方案', entry => {
-    const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams', 'openaiParams'], '方案');
-    oneOf(row.backendType, ['nai', 'comfyui', 'openai'], 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
+    const row = pick(entry, ['id', 'name', 'backendType', 'mode', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams', 'openaiParams'], '方案');
+    oneOf(row.mode, WORKFLOW_MODES, 'mode');
+    oneOf(row.backendType, BACKEND_TYPES, 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
     for (const key of ['connectionId', 'llmPresetId', 'defaultStylePresetId']) text(row[key], key);
     for (const key of ['defaultCustomWidth', 'defaultCustomHeight']) if (row[key] !== undefined) number(row[key], 64, 2048, key, true);
     if (row.backendType === 'nai') {
@@ -187,69 +173,89 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
       const workflowJson = (row.comfyParams as RecordValue).workflowJson;
       text(workflowJson, 'workflowJson');
       assertNoSecrets(workflowJson);
-      if ((workflowJson as string).trim()) checkWorkflow(workflowJson as string, row.id as string);
+      if ((workflowJson as string).trim()) assertNoWorkflowImages(workflowJson as string);
       delete row.naiParams; delete row.openaiParams;
     }
     return row;
   });
   value.llmPresets = rows(value.llmPresets, 'LLM 预设', entry => {
-    const row = pick(entry, ['id', 'name', 'note', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
+    const row = pick(entry, ['id', 'name', 'note', 'builtin', 'backendType', 'mode', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
     if (row.note !== undefined) { text(row.note, 'note'); assertNoSecrets(row.note); }
-    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'openai', 'comic', 'custom'], 'targetHint');
+    oneOf(row.backendType, BACKEND_TYPES, 'backendType');
+    oneOf(row.mode, WORKFLOW_MODES, 'mode');
     for (const key of ['systemRules', 'extraRules', 'contextTemplate']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
   });
   value.stylePresets = rows(value.stylePresets, '画风预设', entry => {
-    const row = pick(entry, ['id', 'name', 'coverImage', 'builtin', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    const row = pick(entry, ['id', 'name', 'coverImage', 'builtin', 'backendType', 'modeScope', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    oneOf(row.backendType, BACKEND_TYPES, 'backendType');
+    oneOf(row.modeScope, ['all', ...WORKFLOW_MODES], 'modeScope');
     imagePath(row, 'coverImage');
     for (const key of ['positivePrefix', 'positiveSuffix', 'negativePrompt']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
   });
   value.globalCharacters = rows(value.globalCharacters, '角色卡', character);
-  const config = pick(value, [...Object.keys(defaults), ...optionalSettings], '配置') as unknown as InkframeSettings;
-  if (config.profiles.length) config.comicProfileId ??= resolveComicTarget(config).profile.id;
+  const config = pick(value, [...Object.keys(defaults), ...optionalFlags], '配置') as unknown as InkframeSettings;
+  if (config.activeProfileId && !config.profiles.some(p => p.id === config.activeProfileId && p.mode === 'illustration')) {
+    throw new Error('activeProfileId 必须指向单图模式模型方案');
+  }
+  if (config.comicProfileId && !config.profiles.some(p => p.id === config.comicProfileId && p.mode === 'comic')) {
+    throw new Error('comicProfileId 必须指向分镜漫画模式模型方案');
+  }
+  for (const profile of config.profiles) {
+    if (profile.connectionId && !config.imageConnections.some(conn =>
+      conn.id === profile.connectionId && conn.type === profile.backendType)) {
+      throw new Error('模型方案绑定的生图连接不存在或后端不匹配');
+    }
+    if (profile.llmPresetId) resolveLlmPresetForProfile(config, profile);
+    if (profile.defaultStylePresetId) resolveStyleForProfile(config, profile);
+  }
   return config;
 }
 
 export const settings = reactive<InkframeSettings>(createDefaultSettings());
 export const settingsState = settings;
+export const settingsResetOnLoad = ref(false);
 export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
 
-function applySettings(validated: InkframeSettings): void {
-  const previousSnapshot: InkframeSettings = JSON.parse(JSON.stringify(settings)) as InkframeSettings;
-  reconcileDeviceConnectionSecrets(previousSnapshot, validated);
-  for (const key of optionalSettings) if (validated[key] === undefined) delete settings[key];
+function replaceSettings(validated: InkframeSettings): void {
+  for (const key of optionalFlags) if (validated[key] === undefined) delete settings[key];
   Object.assign(settings, validated);
 }
 export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
-  legacyWorkflows.clear();
-  const loaded = new Map<string, string>();
-  applySettings(parseSettings(context?.extensionSettings.inkframe ?? createDefaultSettings(), (json, id) => {
-    if (hasWorkflowImages(parseComfyWorkflowJson(json))) loaded.set(id, json);
-  }));
+  const stored = context?.extensionSettings.inkframe;
+  let validated: InkframeSettings | undefined;
+  try {
+    validated = stored === undefined ? createDefaultSettings() : validateSettings(stored);
+  } catch {
+    // An incompatible host configuration is not evidence that a device connection was removed.
+    settingsResetOnLoad.value = true;
+  }
+  if (validated) {
+    reconcileDeviceConnectionSecrets(settings, validated);
+    settingsResetOnLoad.value = false;
+  }
+  replaceSettings(validated ?? createDefaultSettings());
   loadChatSettings(context);
-  legacyWorkflows = loaded;
   return settings;
 }
 export function saveSettings(context?: STContext): void {
-  const unchanged = new Map<string, string>();
-  const validated = parseSettings(settings, (json, id) => {
-    if (legacyWorkflows.get(id) === json) unchanged.set(id, json);
-    else assertNoWorkflowImages(json);
-  });
-  const st = context ?? getStContext();
+  persistSettings(validateSettings(settings), context ?? getStContext(), 'save');
+}
+function persistSettings(validated: InkframeSettings, st: STContext, operation: 'save' | 'import'): void {
   const { extensionSettings } = st;
   const hadSettings = Object.hasOwn(extensionSettings, 'inkframe');
   const previous = extensionSettings.inkframe;
   const previousFingerprints = localStorage.getItem(ENDPOINT_BINDINGS_KEY);
-  const secretKeys = Object.keys(readSecrets());
+  const secrets = readSecrets();
   extensionSettings.inkframe = validated;
   try {
     st.saveSettingsDebounced?.();
-    recordDeviceConnectionFingerprints(validated, secretKeys);
+    if (operation === 'import') reconcileDeviceConnectionSecrets(settings, validated, secrets);
+    else recordDeviceConnectionFingerprints(validated, Object.keys(secrets));
   } catch (error) {
     if (hadSettings) extensionSettings.inkframe = previous;
     else delete extensionSettings.inkframe;
@@ -259,7 +265,6 @@ export function saveSettings(context?: STContext): void {
     }
     throw error;
   }
-  legacyWorkflows = unchanged;
 }
 function chronicle(input: unknown): ChronicleConfig {
   const config = pick(input, ['bookTitle', 'authorNote', 'coverImage', 'chapters', 'lastReadMessageId', 'readingTheme', 'fontSize'], 'chronicle');
@@ -351,22 +356,41 @@ function readStoredFingerprints(): Record<string, string> {
   }
 }
 
-function recordDeviceConnectionFingerprints(config: InkframeSettings, keys = Object.keys(readSecrets())): void {
+function recordDeviceConnectionFingerprints(
+  config: InkframeSettings,
+  keys = Object.keys(readSecrets()),
+  rebindKey?: string,
+): void {
   if (!keys.length) {
     if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
     return;
   }
+  const stored = readStoredFingerprints();
   const current = buildConnectionFingerprints(config);
   const next: Record<string, string> = {};
   for (const key of keys) {
-    if (current[key]) next[key] = current[key]!;
+    if (key === rebindKey) {
+      if (current[key]) next[key] = current[key]!;
+    } else if (stored[key]) {
+      next[key] = stored[key]!;
+    } else if (current[key]) {
+      next[key] = current[key]!;
+    }
   }
   if (Object.keys(next).length) localStorage.setItem(ENDPOINT_BINDINGS_KEY, JSON.stringify(next));
   else localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
 }
 
-function reconcileDeviceConnectionSecrets(previous: InkframeSettings, next: InkframeSettings): void {
-  const secrets = readSecrets();
+export function readVerifiedConnectionSecret(secretKey: string, config: InkframeSettings = settings): string {
+  const secret = getSecret(secretKey);
+  if (!secret) return '';
+  const stored = readStoredFingerprints()[secretKey];
+  if (!stored) return secret;
+  const current = buildConnectionFingerprints(config)[secretKey];
+  return current && current === stored ? secret : '';
+}
+
+function reconcileDeviceConnectionSecrets(previous: InkframeSettings, next: InkframeSettings, secrets = readSecrets()): void {
   const secretKeys = Object.keys(secrets);
   if (!secretKeys.length) {
     if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
@@ -375,19 +399,25 @@ function reconcileDeviceConnectionSecrets(previous: InkframeSettings, next: Inkf
   const stored = readStoredFingerprints();
   const prevMap = buildConnectionFingerprints(previous);
   const nextMap = buildConnectionFingerprints(next);
-  for (const key of secretKeys) {
+  const obsolete = secretKeys.filter(key => {
     const baseline = stored[key] ?? prevMap[key];
-    if (!baseline) continue;
-    if (!nextMap[key] || nextMap[key] !== baseline) {
-      deleteSecret(key);
+    return baseline && nextMap[key] !== baseline;
+  });
+  try {
+    for (const key of obsolete) deleteSecret(key);
+    recordDeviceConnectionFingerprints(next);
+  } catch (error) {
+    const remaining = readSecrets();
+    for (const key of obsolete) {
+      if (!Object.hasOwn(remaining, key)) setSecret(key, secrets[key]!);
     }
+    throw error;
   }
-  recordDeviceConnectionFingerprints(next);
 }
 
 export function saveConnectionSecret(secretKey: string, value: string): void {
   setSecret(secretKey, value);
-  recordDeviceConnectionFingerprints(settings);
+  recordDeviceConnectionFingerprints(settings, Object.keys(readSecrets()), secretKey);
 }
 
 export function removeConnectionSecret(secretKey: string): void {
@@ -404,7 +434,9 @@ export function importSettings(json: string, context = getStContext()): Inkframe
     }
   }
   assertNoSecrets(parsed);
-  applySettings(validateSettings(parsed));
-  saveSettings(context);
+  const validated = validateSettings(parsed);
+  // Keep unsaved edits to the reactive settings isolated from the host snapshot.
+  persistSettings(structuredClone(validated), context, 'import');
+  replaceSettings(validated);
   return settings;
 }

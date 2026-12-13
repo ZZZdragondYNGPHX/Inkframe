@@ -86,20 +86,53 @@
   letter-spacing: 0.01em;
 }
 
+.ink-ann-profile-switcher {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
 .ink-ann-config-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: var(--ink-radius-pill);
   background: var(--ink-bg-subtle);
   border: 1px solid var(--ink-border);
   color: var(--ink-text-secondary);
+  font-family: inherit;
   font-size: 11.5px;
   line-height: 1.35;
   overflow: hidden;
   white-space: nowrap;
+}
+
+.ink-ann-config-pill--interactive {
+  cursor: pointer;
+  transition:
+    border-color var(--ink-duration-fast) var(--ink-ease),
+    background var(--ink-duration-fast) var(--ink-ease),
+    color var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-ann-config-pill--interactive:hover {
+  border-color: var(--ink-border-strong);
+  background: var(--ink-bg-hover);
+  color: var(--ink-text-primary);
+}
+
+.ink-ann-config-pill--interactive:focus-visible {
+  outline: none;
+  box-shadow: var(--ink-focus-ring);
+}
+
+.ink-ann-config-pill--open {
+  border-color: var(--ink-accent-border);
+  background: var(--ink-accent-soft);
+  color: var(--ink-text-primary);
 }
 
 .ink-ann-config-mode {
@@ -113,54 +146,135 @@
   flex-shrink: 0;
 }
 
-.ink-ann-config-val,
-.ink-ann-config-style {
+.ink-ann-config-val {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ink-ann-config-style {
+.ink-ann-config-caret {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: transform var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-ann-config-pill--open .ink-ann-config-caret {
+  transform: rotate(180deg);
+}
+
+.ink-ann-profile-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 25;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--ink-radius-md);
+  background: var(--ink-bg-elevated);
+  border: 1px solid var(--ink-border-strong);
+  box-shadow: var(--ink-shadow-md);
+}
+
+.ink-ann-profile-menu-hint {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  line-height: 1.35;
   color: var(--ink-text-muted);
+  border-bottom: 1px solid var(--ink-border-subtle);
+  margin-bottom: 2px;
+}
+
+.ink-ann-profile-menu-empty,
+.ink-ann-profile-menu-note {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--ink-text-muted);
+  text-align: center;
+}
+
+.ink-ann-profile-menu-note {
+  border-top: 1px solid var(--ink-border-subtle);
+  margin-top: 2px;
+}
+
+.ink-ann-profile-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--ink-radius-sm);
+  background: transparent;
+  color: var(--ink-text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--ink-duration-fast) var(--ink-ease),
+    color var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-ann-profile-option:hover {
+  background: var(--ink-bg-hover);
+}
+
+.ink-ann-profile-option:focus-visible {
+  outline: none;
+  box-shadow: var(--ink-focus-ring);
+}
+
+.ink-ann-profile-option--selected {
+  background: var(--ink-accent-soft);
+}
+
+.ink-ann-profile-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ink-ann-profile-option-name {
+  font-size: var(--ink-text-xs);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-ann-profile-option--selected .ink-ann-profile-option-name {
+  color: var(--ink-accent);
+}
+
+.ink-ann-profile-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-ann-profile-option-check {
+  flex-shrink: 0;
+  color: var(--ink-accent);
 }
 
 .ink-ann-bar-hint {
   font-size: var(--ink-text-xs);
   color: var(--ink-text-secondary);
-}
-
-.ink-ann-bar-anchor-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  border-radius: var(--ink-radius-pill);
-  background: var(--ink-warning-soft);
-  border: 1px solid var(--ink-warning-border);
-  color: var(--ink-warning);
-  font-size: var(--ink-text-xs);
-  line-height: 1.35;
-}
-
-.ink-ann-bar-anchor-clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px 7px;
-  border: none;
-  border-radius: var(--ink-radius-pill);
-  background: transparent;
-  color: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  transition: opacity var(--ink-duration-fast) var(--ink-ease);
-}
-
-.ink-ann-bar-anchor-clear:hover {
-  opacity: 0.8;
 }
 
 .ink-ann-bar-chips {
@@ -1028,9 +1142,16 @@
   min-width: 0;
 }
 
+.ink-card-editor-profile-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .ink-card-editor-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 1fr;
   gap: 8px;
 }
 
@@ -3103,15 +3224,26 @@
 }
 
 @media (pointer: coarse), (max-width: 768px) {
+  .ink-ann-config-pill--interactive {
+    min-height: 32px;
+    padding: 5px 11px;
+  }
+
+  .ink-ann-profile-menu {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 44px);
+  }
+
+  .ink-ann-profile-option {
+    min-height: var(--ink-touch-min);
+    padding: 8px 10px;
+  }
+
   .ink-ann-chip-remove {
     min-width: var(--ink-touch-min);
     min-height: var(--ink-touch-min);
     margin: -10px -6px -10px -2px;
-  }
-
-  .ink-ann-bar-anchor-clear {
-    min-height: var(--ink-touch-min);
-    min-width: var(--ink-touch-min);
   }
 
   .ink-card-tool-btn {

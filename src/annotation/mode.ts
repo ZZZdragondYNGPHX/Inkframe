@@ -2,7 +2,8 @@ import { reactive } from 'vue';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText, type DomTextSegment } from '../core/domText';
-import { resolveComicTarget, resolveIllustrationTarget } from '../core/presets';
+import { missingProfileMessage, resolveProfileForMode } from '../core/presets';
+import type { ModelProfile, WorkflowMode } from '../core/types';
 import { getChatId, getStContext } from '../st/context';
 import { getMessageBucket, getSwipeId } from '../st/storage';
 import { chatSettings, settings } from '../state/settings';
@@ -18,9 +19,9 @@ import {
 } from './selectionOverlay';
 import { attachDesktopSelector, type AnnotationSelectorContext } from './selectorDesktop';
 import { attachMobileSelector } from './selectorMobile';
-import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationModeKind, AnnotationSessionState, PendingSelection } from './types';
+import type { AnnotationInputMode, AnnotationModeCallbacks, AnnotationSessionState, PendingSelection } from './types';
 
-const initialConfig = { mode: 'illustration', profileId: '', stylePresetId: '' } as const;
+const initialConfig = { mode: 'illustration', profileId: '' } as const;
 
 export const annotationSession: AnnotationSessionState = reactive({
   ...initialConfig,
@@ -31,7 +32,6 @@ export const annotationSession: AnnotationSessionState = reactive({
   inputMode: 'desktop',
   selections: [],
   activeSelectionId: null,
-  rangeAnchorToken: null,
 });
 
 interface LazyTokenSpan {
@@ -425,21 +425,28 @@ export function removePendingSelection(id: string): void {
 export function clearPendingSelections(): void {
   annotationSession.selections = [];
   annotationSession.activeSelectionId = null;
-  annotationSession.rangeAnchorToken = null;
   if (session) session.previewRange = null;
   syncOverlay();
 }
 
-function sessionConfig(mode: AnnotationModeKind, options: EnterAnnotationOptions) {
-  const target = mode === 'comic' ? resolveComicTarget(settings, options)
-    : resolveIllustrationTarget(settings, options);
-  return { mode, profileId: target.profile.id, stylePresetId: target.stylePresetId ?? '' };
+export function resolveLiveAnnotationProfile(mode: WorkflowMode, profileId?: string): ModelProfile | undefined {
+  if (profileId) {
+    const selected = settings.profiles.find(profile => profile.id === profileId && profile.mode === mode);
+    if (selected) return selected;
+  }
+  if (!settings.profiles.some(profile => profile.mode === mode)) return undefined;
+  return resolveProfileForMode(settings, mode);
+}
+
+export function setAnnotationProfile(profileId: string): boolean {
+  if (!settings.profiles.some(profile => profile.id === profileId && profile.mode === annotationSession.mode)) return false;
+  annotationSession.profileId = profileId;
+  return true;
 }
 
 export interface EnterAnnotationOptions {
   profileId?: string;
-  stylePresetId?: string;
-  mode?: AnnotationModeKind;
+  mode?: WorkflowMode;
   chatId?: string;
   swipeId?: string;
   initialSelections?: readonly PendingSelection[];
@@ -491,7 +498,19 @@ export function enterAnnotationMode(
     return;
   }
 
-  const config = sessionConfig(options.mode ?? 'illustration', options);
+  const mode = options.mode ?? 'illustration';
+  let profileId: string;
+  try {
+    // A restored selection (DOM refresh or batch failure recovery) preserves selections even if its previous profile was deleted.
+    if (options.preserveSelections || options.initialSelections?.length) {
+      profileId = resolveLiveAnnotationProfile(mode, options.profileId)?.id ?? '';
+    } else {
+      profileId = resolveProfileForMode(settings, mode, options.profileId).id;
+    }
+  } catch (error) {
+    callbacks.onNotice?.(error instanceof Error ? error.message : String(error));
+    return;
+  }
   // Zero-DOM-mutation extraction: original Text nodes & rich markup remain 100% untouched.
   const { text: fullText, segments } = extractBlockAwareDomText(root);
   const expectedMessageText = message.mes;
@@ -552,7 +571,7 @@ export function enterAnnotationMode(
   };
 
   Object.assign(annotationSession, {
-    ...config,
+    mode, profileId,
     active: true,
     chatId,
     messageId,
@@ -560,7 +579,6 @@ export function enterAnnotationMode(
     inputMode,
     selections: [],
     activeSelectionId: null,
-    rangeAnchorToken: null,
   });
 
   const preserveSelections = options.preserveSelections === true;
@@ -626,6 +644,7 @@ export function refreshAnnotationMode(): void {
   const root = document.querySelector<HTMLElement>(`#chat .mes[mesid="${id}"] .mes_text`);
   if (!message || getChatId(context) !== annotationSession.chatId || getSwipeId(message) !== annotationSession.swipeId ||
       message.mes !== session.expectedMessageText || !root) return exitAnnotationMode();
+  annotationSession.profileId = resolveLiveAnnotationProfile(annotationSession.mode, annotationSession.profileId)?.id ?? '';
   const { text, segments } = extractBlockAwareDomText(root);
   const nextSaved = resolveSavedRanges(message, annotationSession.swipeId, text, session.expectedMessageText);
   const previous = session.segments;
@@ -643,7 +662,7 @@ export function refreshAnnotationMode(): void {
   }
   enterAnnotationMode(id, root, session.callbacks, {
     mode: annotationSession.mode,
-    profileId: annotationSession.profileId, stylePresetId: annotationSession.stylePresetId,
+    profileId: annotationSession.profileId,
     initialSelections: annotationSession.selections,
     preserveSelections: true,
   });
@@ -669,7 +688,6 @@ export function exitAnnotationMode(): void {
     inputMode: 'desktop',
     selections: [],
     activeSelectionId: null,
-    rangeAnchorToken: null,
   });
 }
 
@@ -678,8 +696,12 @@ export async function confirmAnnotationMode(action?: 'prompt' | 'comic'): Promis
   const mode = action === undefined ? annotationSession.mode : action === 'comic' ? 'comic' : 'illustration';
   const callback = mode === 'comic' ? session.callbacks.onConfirmComic : session.callbacks.onConfirm;
   if (!callback) throw new Error('当前标注模式不支持漫画拆镜');
+  const profile = resolveLiveAnnotationProfile(mode, annotationSession.profileId);
+  if (!profile) throw new Error(missingProfileMessage(mode));
+  annotationSession.profileId = profile.id;
   const payload = {
-    ...sessionConfig(mode, mode === annotationSession.mode ? annotationSession : {}),
+    mode,
+    profileId: profile.id,
     chatId: annotationSession.chatId,
     messageId: annotationSession.messageId,
     swipeId: annotationSession.swipeId,

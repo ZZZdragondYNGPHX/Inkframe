@@ -1,4 +1,11 @@
 import { reactive } from 'vue';
+import {
+  BACKEND_TYPES,
+  WORKFLOW_MODES,
+  type BackendType,
+  type StyleModeScope,
+  type WorkflowMode,
+} from '../core/types';
 import type { IconName } from './components';
 import {
   saveChatSettings,
@@ -8,6 +15,34 @@ import { uploadImage } from '../st/files';
 import appCss from './styles/app.css?inline';
 
 export { appCss };
+
+export function formatBackendLabel(backend: BackendType): string {
+  if (backend === 'nai') return 'NovelAI';
+  if (backend === 'openai') return 'OpenAI 兼容';
+  return 'ComfyUI';
+}
+
+export function formatWorkflowModeLabel(mode: WorkflowMode): string {
+  return mode === 'comic' ? '分镜漫画' : '单图';
+}
+
+export function formatStyleModeScopeLabel(scope: StyleModeScope): string {
+  if (scope === 'illustration') return '仅单图';
+  if (scope === 'comic') return '仅分镜漫画';
+  return '通用';
+}
+
+export function isBackendType(value: unknown): value is BackendType {
+  return typeof value === 'string' && (BACKEND_TYPES as readonly string[]).includes(value);
+}
+
+export function isWorkflowMode(value: unknown): value is WorkflowMode {
+  return typeof value === 'string' && (WORKFLOW_MODES as readonly string[]).includes(value);
+}
+
+export function isStyleModeScope(value: unknown): value is StyleModeScope {
+  return value === 'all' || isWorkflowMode(value);
+}
 
 export type SettingsTabId =
   | 'connections'

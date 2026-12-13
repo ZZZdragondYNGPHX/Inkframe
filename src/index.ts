@@ -7,12 +7,13 @@ import {
   refreshAnnotationMode,
   removePendingSelection,
   selectPendingSelection,
+  setAnnotationProfile,
 } from './annotation/mode';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
 import { branchImpacts, createFloorActionHandlers, handleSwipeDeleted, hashMessageText, notifyFloorRefresh, onFloorRefresh, refreshBranchImpacts, runAutoSelectForMessage } from './state/pipeline';
 import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime';
-import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings } from './state/settings';
+import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings, settingsResetOnLoad } from './state/settings';
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
 import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
 import { observeChat } from './st/chatObserver';
@@ -78,7 +79,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         onAnnotationConfirm: () => void confirmAnnotationMode().catch(error => toast.error(errorMessage(error))),
         onAnnotationConfirmComic: () => void confirmAnnotationMode('comic').catch(error => toast.error(errorMessage(error))),
         onAnnotationCancel: exitAnnotationMode,
-        onAnnotationClearRangeAnchor: () => { annotationSession.rangeAnchorToken = null; },
+        onAnnotationSelectProfile: (id: string) => { setAnnotationProfile(id); },
       });
       owned.push(() => { app.unmount(); host.dispose(); host.host.remove(); });
       app.mount(host.mountTarget);
@@ -262,6 +263,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     owned.push(resetGeneration);
     refreshBranchImpacts(context);
     hydrateFloor();
+    if (settingsResetOnLoad.value) {
+      toast.warning('检测到不兼容的旧版配置，已重置为全新默认配置，请重新配置后保存');
+    }
   } catch (error) {
     disposeInkframe();
     throw error;

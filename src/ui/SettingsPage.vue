@@ -25,6 +25,7 @@ import type { InkSelectOption } from './components';
 import {
   copyTextToClipboard,
   downloadJsonFile,
+  formatBackendLabel,
   persistChatSettings,
   persistSettings,
 } from './uiState';
@@ -59,29 +60,38 @@ const llmConnectionOptions = computed<InkSelectOption<string>[]>(() =>
   })),
 );
 
-const profileOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.profiles.map((profile) => ({
-    value: profile.id,
-    label: profile.name,
-    subtitle:
-      profile.backendType === 'nai'
-        ? 'NovelAI'
-        : profile.backendType === 'openai'
-          ? 'OpenAI 兼容'
-          : 'ComfyUI',
-  })),
+const illustrationProfileOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.profiles
+    .filter((profile) => profile.mode === 'illustration')
+    .map((profile) => ({
+      value: profile.id,
+      label: profile.name,
+      subtitle: formatBackendLabel(profile.backendType),
+    })),
 );
 
-const comicProfileOptions = computed<InkSelectOption<string>[]>(() => [
-  {
-    value: '',
-    label: '同图片方案',
-  },
-  ...profileOptions.value,
-]);
+const comicProfileOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.profiles
+    .filter((profile) => profile.mode === 'comic')
+    .map((profile) => ({
+      value: profile.id,
+      label: profile.name,
+      subtitle: formatBackendLabel(profile.backendType),
+    })),
+);
+
+const effectiveActiveProfileValue = computed<string>(() =>
+  settings.activeProfileId &&
+  settings.profiles.some(
+    (p) => p.id === settings.activeProfileId && p.mode === 'illustration',
+  )
+    ? settings.activeProfileId
+    : '',
+);
 
 const effectiveComicProfileValue = computed<string>(() =>
-  settings.comicProfileId && settings.profiles.some((p) => p.id === settings.comicProfileId)
+  settings.comicProfileId &&
+  settings.profiles.some((p) => p.id === settings.comicProfileId && p.mode === 'comic')
     ? settings.comicProfileId
     : '',
 );
@@ -108,30 +118,46 @@ function overrideToTriState(value: boolean | undefined): TriState {
   return 'inherit';
 }
 
+function updateGlobalSetting<K extends keyof typeof settings>(
+  key: K,
+  value: (typeof settings)[K],
+): boolean {
+  const hadKey = Object.hasOwn(settings, key);
+  const previous = settings[key];
+  settings[key] = value;
+  if (!persistSettings(toast)) {
+    if (hadKey) {
+      settings[key] = previous;
+    } else {
+      delete settings[key];
+    }
+    return false;
+  }
+  return true;
+}
+
 function handleActiveLlmChange(value: string | number): void {
-  settings.activeLlmConnectionId = String(value);
-  persistSettings(toast);
+  updateGlobalSetting('activeLlmConnectionId', String(value));
 }
 
 function handleActiveProfileChange(value: string | number): void {
-  settings.activeProfileId = String(value);
-  persistSettings(toast);
+  updateGlobalSetting('activeProfileId', String(value));
 }
 
 function handleComicProfileChange(value: string | number): void {
-  settings.comicProfileId = String(value);
-  persistSettings(toast);
+  updateGlobalSetting('comicProfileId', String(value));
 }
 
 function handleAutoSelectGlobalChange(checked: boolean): void {
-  settings.autoSelectOnAssistantMessage = checked;
-  persistSettings(toast);
+  updateGlobalSetting('autoSelectOnAssistantMessage', checked);
 }
 
 function handleAutoSelectMaxChange(event: Event): void {
-  const next = Math.max(1, Math.min(5, Number((event.target as HTMLInputElement).value) || 2));
-  settings.autoSelectMaxSentences = next;
-  persistSettings(toast);
+  const input = event.target as HTMLInputElement;
+  const next = Math.max(1, Math.min(5, Number(input.value) || 2));
+  if (!updateGlobalSetting('autoSelectMaxSentences', next)) {
+    input.value = String(settings.autoSelectMaxSentences);
+  }
 }
 
 async function handleAutoSelectOverride(state: TriState): Promise<void> {
@@ -144,8 +170,7 @@ async function handleAutoSelectOverride(state: TriState): Promise<void> {
 }
 
 function handleAutoGenerateGlobalChange(checked: boolean): void {
-  settings.autoGenerateAfterPrompt = checked;
-  persistSettings(toast);
+  updateGlobalSetting('autoGenerateAfterPrompt', checked);
 }
 
 async function handleAutoGenerateOverride(state: TriState): Promise<void> {
@@ -158,8 +183,7 @@ async function handleAutoGenerateOverride(state: TriState): Promise<void> {
 }
 
 function handleContinuityGlobalChange(checked: boolean): void {
-  settings.continuityEnabled = checked;
-  persistSettings(toast);
+  if (!updateGlobalSetting('continuityEnabled', checked)) return;
   refreshBranchImpacts();
   notifyFloorRefresh();
 }
@@ -176,28 +200,23 @@ async function handleContinuityOverride(state: TriState): Promise<void> {
 }
 
 function handleDirectorCoordsDefaultChange(checked: boolean): void {
-  settings.directorUseCoordsByDefault = checked;
-  persistSettings(toast);
+  updateGlobalSetting('directorUseCoordsByDefault', checked);
 }
 
 function handleAutoAttachCharacterRefsChange(checked: boolean): void {
-  settings.autoAttachCharacterRefs = checked;
-  persistSettings(toast);
+  updateGlobalSetting('autoAttachCharacterRefs', checked);
 }
 
 function handleContextMessagesChange(event: Event): void {
-  const next = Math.max(0, Math.min(5, Number((event.target as HTMLInputElement).value) || 0));
-  settings.contextPreviousMessages = next;
-  persistSettings(toast);
+  const input = event.target as HTMLInputElement;
+  const next = Math.max(0, Math.min(5, Number(input.value) || 0));
+  if (!updateGlobalSetting('contextPreviousMessages', next)) {
+    input.value = String(settings.contextPreviousMessages);
+  }
 }
 
 async function handleHistoryLimitChange(limit: number): Promise<void> {
-  const previous = settings.imageHistoryLimit;
-  settings.imageHistoryLimit = limit;
-  if (!persistSettings(toast)) {
-    settings.imageHistoryLimit = previous;
-    return;
-  }
+  if (!updateGlobalSetting('imageHistoryLimit', limit)) return;
   try {
     await pruneImageHistory(settings.imageHistoryLimit);
   } catch (error) {
@@ -206,14 +225,12 @@ async function handleHistoryLimitChange(limit: number): Promise<void> {
 }
 
 function handleThemeChange(mode: ThemeMode): void {
-  settings.theme = mode;
+  if (!updateGlobalSetting('theme', mode)) return;
   setThemeMode(mode);
-  persistSettings(toast);
 }
 
 function handleFloatingBallChange(checked: boolean): void {
-  settings.showFloatingBall = checked;
-  persistSettings(toast);
+  updateGlobalSetting('showFloatingBall', checked);
 }
 
 async function handleExportConfig(): Promise<void> {
@@ -332,7 +349,12 @@ async function handleImportFile(event: Event): Promise<void> {
 
     <!-- 1. Default Switching -->
     <section class="ink-section ink-section--flush">
-      <h3 class="ink-section-title">默认配置</h3>
+      <div class="ink-section-head">
+        <h3 class="ink-section-title">默认配置</h3>
+      </div>
+      <p class="ink-field-hint">
+        设为全局默认方案；单次生成可在划选栏临时切换，不影响此处配置。
+      </p>
 
       <div class="ink-editor-grid ink-editor-grid--3">
         <InkSelect
@@ -349,18 +371,28 @@ async function handleImportFile(event: Event): Promise<void> {
           @update:model-value="handleActiveLlmChange"
         />
         <InkSelect
-          :model-value="settings.activeProfileId"
-          :options="profileOptions"
-          label="图片方案"
-          placeholder="选择方案..."
+          :model-value="effectiveActiveProfileValue"
+          :options="illustrationProfileOptions"
+          label="默认单图方案"
+          :placeholder="
+            illustrationProfileOptions.length === 0
+              ? '请先在模型方案新建单图方案'
+              : '选择单图方案...'
+          "
+          empty-text="请先在模型方案新建单图方案"
           data-ink-select="default-profile"
           @update:model-value="handleActiveProfileChange"
         />
         <InkSelect
           :model-value="effectiveComicProfileValue"
           :options="comicProfileOptions"
-          label="漫画方案"
-          placeholder="选择方案..."
+          label="默认漫画方案"
+          :placeholder="
+            comicProfileOptions.length === 0
+              ? '请先在模型方案新建分镜漫画方案'
+              : '选择分镜漫画方案...'
+          "
+          empty-text="请先在模型方案新建分镜漫画方案"
           data-ink-select="default-comic-profile"
           @update:model-value="handleComicProfileChange"
         />

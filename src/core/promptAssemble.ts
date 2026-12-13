@@ -1,11 +1,11 @@
 import { DEFAULT_SIZE_DIMENSIONS, type CharacterCard, type DraftCharacterSlot, type FinalPromptSnapshot, type ImageDimensions,
-  type ModelProfile, type PromptDraft, type PromptMode, type SizePreset, type StylePreset, type VisualState } from './types';
+  type LlmPromptPreset, type ModelProfile, type PromptDraft, type PromptMode, type SizePreset, type StylePreset, type VisualState } from './types';
+import { isNativeMangaPreset, NAI_V5_HEAVY_UC } from './presets';
 import { appendBeforeTrailingText, expandCharacterSlot, expandInlineCharacters, findCharacter, joinPromptParts,
   mergeCharacterCards, splitTrailingTextBlock } from './charExpand';
 import { compileDirectorDirectives, matchSubjects, resolveEffectiveNaiModel, resolveShotCharCenters } from './director';
 
-/** Official Heavy V5 Full UC: https://docs.novelai.net/en/image/undesiredcontent/ */
-export const NAI_V5_HEAVY_UC = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
+export { NAI_V5_HEAVY_UC } from './presets';
 
 export function resolveDimensions(size: SizePreset, customWidth?: number, customHeight?: number): ImageDimensions {
   if (size !== 'custom') return { ...DEFAULT_SIZE_DIMENSIONS[size] };
@@ -55,15 +55,17 @@ function mergeSceneNegative(styleNegative: string, sceneNegative?: string): stri
   return added ? joinPromptParts(styleNegative, added) : styleNegative;
 }
 
-export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters' | 'llmPresetId'>, profilePresetId?: string): boolean {
-  if ((draft.llmPresetId ?? profilePresetId) === 'nai-v5-manga') return true;
+type MangaPreset = Pick<LlmPromptPreset, 'id' | 'systemRules'>;
+
+export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters'>, preset?: MangaPreset): boolean {
+  if (isNativeMangaPreset(preset)) return true;
   const { body } = splitTrailingTextBlock(draft.basePrompt);
   return /\b(?:manga page|irregular panels|[234]koma|panel layout)\b/i.test(body) ||
     draft.characters.some(slot => /^In the [^:\r\n]+panel/i.test(slot.dynamicOverride?.trim() ?? ''));
 }
 
 export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style: StylePreset,
-  globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState }): FinalPromptSnapshot {
+  globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState; llmPreset?: MangaPreset }): FinalPromptSnapshot {
   const cards = mergeCharacterCards(globalCharacters, chatCharacters);
   const ledger = options?.ledgerState;
   const columns = profile.backendType === 'nai' && profile.naiParams?.useCharCaptions;
@@ -124,7 +126,7 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const scene = sceneDirectives && newSceneDirectives(sceneDirectives, profile.promptMode,
     joinPromptParts(style.positivePrefix, main, suffix));
   const prefixBody = joinPromptParts(style.positivePrefix, main, scene, suffix);
-  const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft, profile.llmPresetId)
+  const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft, options?.llmPreset)
     ? splitPromptTerms(style.negativePrompt).filter(term => term.toLowerCase() !== 'multiple views').join(', ')
     : style.negativePrompt;
   const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, cards, 'natural', uniqueSlots, undefined, ledger);

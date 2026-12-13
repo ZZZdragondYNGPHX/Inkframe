@@ -13,12 +13,14 @@ import { computed, ref, watch } from 'vue';
 import type {
   AnnotationImpact,
   AnnotationRuntimeEntry,
+  BackendType,
   CharacterCard,
   CritiqueFinding,
   DraftCharacterSlot,
   FinalPromptSnapshot,
   ImageConnection,
   ImpactDetail,
+  LlmPromptPreset,
   ModelProfile,
   PromptDraft,
   SemanticUnitRole,
@@ -28,7 +30,14 @@ import type {
   StylePreset,
   VisualFactCategory,
   VisualState,
+  WorkflowMode,
 } from '../core/types';
+import {
+  findBoundLlmPreset,
+  findBoundStylePreset,
+  isProfileCompatibleWithLock,
+  resolveAnnotationLock,
+} from '../core/presets';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { summarizeShotSpec } from '../core/director';
@@ -41,6 +50,7 @@ import {
   useConfirm,
   type InkSelectOption,
 } from '../ui/components';
+import { formatBackendLabel, formatWorkflowModeLabel } from '../ui/uiState';
 import DirectorStage from './DirectorStage.vue';
 import CritiquePanel from './CritiquePanel.vue';
 
@@ -57,6 +67,7 @@ const props = withDefaults(
     critiqueBusy?: boolean;
     profiles: ModelProfile[];
     stylePresets: StylePreset[];
+    llmPresets?: LlmPromptPreset[];
     globalCharacters: CharacterCard[];
     chatCharacters: CharacterCard[];
   }>(),
@@ -65,6 +76,7 @@ const props = withDefaults(
     driftInfo: null,
     impact: null,
     critiqueBusy: false,
+    llmPresets: () => [],
   },
 );
 
@@ -163,31 +175,48 @@ watch(
   { flush: 'sync' },
 );
 
-const activeProfile = computed<ModelProfile | undefined>(
-  () =>
-    props.profiles.find((profile) => profile.id === props.annotation.draft.profileId) ??
-    props.profiles[0],
+const activeProfile = computed<ModelProfile | undefined>(() =>
+  props.profiles.find((profile) => profile.id === props.annotation.draft.profileId),
 );
 
-const effectiveStyleId = computed<string>(
-  () =>
-    props.annotation.draft.stylePresetId ??
-    activeProfile.value?.defaultStylePresetId ??
-    props.stylePresets[0]?.id ??
-    '',
+const annotationLock = computed(() =>
+  resolveAnnotationLock(props.annotation, props.profiles),
+);
+
+const lockedMode = computed<WorkflowMode>(() => annotationLock.value.mode);
+
+const lockedBackend = computed<BackendType | undefined>(
+  () => annotationLock.value.backendType,
+);
+
+const boundStyle = computed<StylePreset | undefined>(() =>
+  activeProfile.value
+    ? findBoundStylePreset({ stylePresets: props.stylePresets }, activeProfile.value)
+    : undefined,
 );
 
 const activeStyle = computed<StylePreset>(
   () =>
-    props.stylePresets.find((preset) => preset.id === effectiveStyleId.value) ??
-    props.stylePresets[0] ?? {
+    boundStyle.value ?? {
       id: '__fallback__',
-      name: '默认画风',
+      name: '未绑定画风',
+      backendType: activeProfile.value?.backendType ?? lockedBackend.value ?? 'nai',
+      modeScope: 'all',
       positivePrefix: '',
       positiveSuffix: '',
       negativePrompt: '',
     },
 );
+
+const lockedModeLabel = computed(() => formatWorkflowModeLabel(lockedMode.value));
+const lockedBackendLabel = computed(() =>
+  lockedBackend.value ? formatBackendLabel(lockedBackend.value) : '未锁定后端',
+);
+
+const profileStyleBadgeText = computed(() => {
+  const profileName = activeProfile.value?.name || props.annotation.draft.profileId;
+  return boundStyle.value ? `${profileName} · ${boundStyle.value.name}` : profileName;
+});
 
 const isNaiMedium = computed<boolean>(
   () =>
@@ -195,12 +224,14 @@ const isNaiMedium = computed<boolean>(
     activeProfile.value.naiParams?.model === 'nai-diffusion-5-full-medium',
 );
 
-const isOpenAiBackend = computed(() => activeProfile.value?.backendType === 'openai');
+const isOpenAiBackend = computed(
+  () => (activeProfile.value?.backendType ?? lockedBackend.value) === 'openai',
+);
 
 const isPrimaryNlMode = computed<boolean>(
   () =>
     activeProfile.value?.promptMode === 'hybrid' ||
-    activeProfile.value?.backendType === 'comfyui',
+    (activeProfile.value?.backendType ?? lockedBackend.value) === 'comfyui',
 );
 
 const showNlPrompt = computed<boolean>(
@@ -288,32 +319,26 @@ const busyLabel = computed(() => {
   return '';
 });
 
-const profileOptions = computed<InkSelectOption<string>[]>(() =>
-  props.profiles.map((profile) => ({
-    value: profile.id,
-    label: profile.name,
-    subtitle:
-      profile.backendType === 'nai'
-        ? profile.naiParams?.model ?? 'NovelAI'
-        : profile.backendType === 'openai'
-          ? profile.openaiParams?.model || 'OpenAI 兼容'
-          : `ComfyUI · ${profile.promptMode}`,
-    group:
-      profile.backendType === 'nai'
-        ? 'NovelAI'
-        : profile.backendType === 'openai'
-          ? 'OpenAI 兼容'
-          : 'ComfyUI',
-  })),
-);
-
-const styleOptions = computed<InkSelectOption<string>[]>(() =>
-  props.stylePresets.map((preset) => ({
-    value: preset.id,
-    label: preset.name,
-    thumbnail: preset.coverImage,
-  })),
-);
+const profileOptions = computed<InkSelectOption<string>[]>(() => {
+  const mode = lockedMode.value;
+  const backend = lockedBackend.value;
+  return props.profiles
+    .filter((profile) => isProfileCompatibleWithLock(profile, mode, backend))
+    .map((profile) => {
+      const styleName = findBoundStylePreset({ stylePresets: props.stylePresets }, profile)?.name;
+      const modelText =
+        profile.backendType === 'nai'
+          ? profile.naiParams?.model ?? 'NovelAI'
+          : profile.backendType === 'openai'
+            ? profile.openaiParams?.model || 'OpenAI 兼容'
+            : `ComfyUI · ${profile.promptMode}`;
+      return {
+        value: profile.id,
+        label: profile.name,
+        subtitle: styleName ? `${modelText} · ${styleName}` : modelText,
+      };
+    });
+});
 
 const mergedCharacters = computed(() =>
   mergeCharacterCards(props.globalCharacters, props.chatCharacters),
@@ -342,13 +367,17 @@ const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
   ) {
     return null;
   }
+  const boundLlmPreset = findBoundLlmPreset({ llmPresets: props.llmPresets }, activeProfile.value);
   return assemblePrompt(
     props.annotation.draft,
     activeProfile.value,
     activeStyle.value,
     props.globalCharacters,
     props.chatCharacters,
-    { ledgerState: props.ledgerState },
+    {
+      ledgerState: props.ledgerState,
+      ...(boundLlmPreset ? { llmPreset: boundLlmPreset } : {}),
+    },
   );
 });
 
@@ -503,10 +532,6 @@ function handleDownload(): void {
 
 function updateProfile(value: string | number): void {
   emit('update-draft', { profileId: String(value) });
-}
-
-function updateStyle(value: string | number): void {
-  emit('update-draft', { stylePresetId: String(value) });
 }
 
 function updateSizePreset(preset: SizePreset): void {
@@ -744,9 +769,7 @@ function updateCharacterField(
         </span>
         <span class="ink-card-skeleton-status">{{ busyLabel }}</span>
         <span class="ink-card-skeleton-meta">
-          {{ activeProfile?.name || annotation.draft.profileId }} · {{ activeStyle.name }} · {{
-            dimensions.width
-          }}×{{ dimensions.height }}
+          {{ profileStyleBadgeText }} · {{ dimensions.width }}×{{ dimensions.height }}
         </span>
       </div>
 
@@ -851,8 +874,8 @@ function updateCharacterField(
             type="button"
             class="ink-card-tool-btn"
             data-ink-action="toggle-editor"
-            :title="isEditorOpen ? '收起微调' : '改词与换画风'"
-            :aria-label="isEditorOpen ? '收起微调' : '改词与换画风'"
+            :title="isEditorOpen ? '收起微调' : '微调提示词与方案'"
+            :aria-label="isEditorOpen ? '收起微调' : '微调提示词与方案'"
             @click.stop="isEditorOpen = !isEditorOpen"
           >
             <SvgIcon name="sliders" :size="15" />
@@ -988,7 +1011,7 @@ function updateCharacterField(
         <div class="ink-card-draft-meta">
           <span v-if="isOrphaned" class="ink-card-orphan-badge">原文已变动（失锚）</span>
           <span class="ink-card-badge ink-card-badge--accent" data-ink-draft-profile-style>
-            {{ activeProfile?.name || annotation.draft.profileId }} · {{ activeStyle.name }}
+            {{ profileStyleBadgeText }}
           </span>
           <span class="ink-card-badge">
             {{ sizePresetLabel }} {{ dimensions.width }}×{{ dimensions.height }}
@@ -1134,21 +1157,18 @@ function updateCharacterField(
         role="tabpanel"
         data-ink-editor-pane="basic"
       >
-        <div class="ink-card-editor-grid">
+        <div class="ink-card-editor-profile-box">
           <InkSelect
             label="模型方案"
             size="sm"
             :model-value="annotation.draft.profileId"
             :options="profileOptions"
+            data-ink-select="card-profile"
             @update:model-value="updateProfile"
           />
-          <InkSelect
-            label="画风预设"
-            size="sm"
-            :model-value="effectiveStyleId"
-            :options="styleOptions"
-            @update:model-value="updateStyle"
-          />
+          <span class="ink-field-hint" data-ink-profile-lock-hint>
+            已锁定：{{ lockedModeLabel }} · {{ lockedBackendLabel }}（仅可切换同模式同后端方案，画风随方案生效）
+          </span>
         </div>
 
         <!-- Compact Single-Row Aspect Size Selector -->

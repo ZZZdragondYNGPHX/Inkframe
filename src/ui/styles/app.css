@@ -1168,11 +1168,19 @@
 
 .ink-style-card-foot {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   padding: 9px 10px 9px 12px;
   border-top: 1px solid var(--ink-border-subtle);
+}
+
+.ink-style-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
 }
 
 .ink-style-card-name {
@@ -1183,7 +1191,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  flex: 1;
+}
+
+.ink-style-card-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .ink-style-card-actions {
@@ -2291,8 +2305,8 @@
 
 .ink-sb-page-config-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: 1fr;
+  gap: 6px;
 }
 
 .ink-sb-crop-grid {

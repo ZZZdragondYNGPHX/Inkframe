@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import type { AnnotationSessionState } from './types';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { findBoundStylePreset } from '../core/presets';
+import type { ModelProfile } from '../core/types';
 import { settings } from '../state/settings';
 import { InkButton, SvgIcon } from '../ui/components';
+import { formatBackendLabel, formatWorkflowModeLabel } from '../ui/uiState';
+import { resolveLiveAnnotationProfile } from './mode';
+import type { AnnotationSessionState } from './types';
 
 const props = defineProps<{
   session: AnnotationSessionState;
@@ -15,34 +19,32 @@ const emit = defineEmits<{
   confirm: [];
   confirmComic: [];
   cancel: [];
-  clearRangeAnchor: [];
+  selectProfile: [profileId: string];
 }>();
 
 const isComicMode = computed(() => props.session.mode === 'comic');
-const modeLabel = computed(() => (isComicMode.value ? '漫画' : '图片'));
+const modeLabel = computed(() => formatWorkflowModeLabel(props.session.mode));
 
-const resolvedProfile = computed(() => {
-  const explicit = props.session.profileId
-    ? settings.profiles.find((p) => p.id === props.session.profileId)
-    : undefined;
-  if (explicit) return explicit;
-  const fallbackId = isComicMode.value
-    ? settings.comicProfileId || settings.activeProfileId
-    : settings.activeProfileId;
-  return settings.profiles.find((p) => p.id === fallbackId) ?? settings.profiles[0];
-});
+const modeProfiles = computed<ModelProfile[]>(() =>
+  settings.profiles.filter((p) => p.mode === props.session.mode),
+);
 
-const profileName = computed(() => resolvedProfile.value?.name ?? props.session.profileId ?? '未选方案');
+const resolvedProfile = computed<ModelProfile | undefined>(() =>
+  resolveLiveAnnotationProfile(props.session.mode, props.session.profileId),
+);
 
-const styleName = computed(() => {
-  const styleId = props.session.stylePresetId || resolvedProfile.value?.defaultStylePresetId || '';
-  if (!styleId) return '';
-  return settings.stylePresets.find((s) => s.id === styleId)?.name ?? '';
-});
+const profileName = computed(() => resolvedProfile.value?.name ?? '未选方案');
+
+function boundStyleName(profile: ModelProfile): string {
+  return findBoundStylePreset(settings, profile)?.name ?? '';
+}
+
+const activeStyleName = computed(() =>
+  resolvedProfile.value ? boundStyleName(resolvedProfile.value) : '',
+);
 
 const count = computed(() => props.session.selections.length);
 const hasSelections = computed(() => count.value > 0);
-const hasRangeAnchor = computed(() => props.session.rangeAnchorToken != null);
 
 const idleHint = computed(() => {
   if (isComicMode.value) {
@@ -53,6 +55,93 @@ const idleHint = computed(() => {
   return props.session.inputMode === 'mobile'
     ? '点选句子或长按划词'
     : '拖选片段，手柄可调范围';
+});
+
+const profileMenuOpen = ref(false);
+const profileMenuContainerRef = ref<HTMLElement | null>(null);
+let detachDismissListeners: (() => void) | null = null;
+
+function closeProfileMenu(): void {
+  profileMenuOpen.value = false;
+}
+
+function toggleProfileMenu(): void {
+  profileMenuOpen.value = !profileMenuOpen.value;
+}
+
+function handleSelectProfile(profileId: string): void {
+  emit('selectProfile', profileId);
+  closeProfileMenu();
+}
+
+function handleOutsidePointerDown(event: Event): void {
+  const container = profileMenuContainerRef.value;
+  if (!container) return;
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (path.length > 0) {
+    if (path.includes(container)) return;
+  } else if (event.target instanceof Node && container.contains(event.target)) {
+    return;
+  }
+  closeProfileMenu();
+}
+
+function handleMenuKeydown(event: KeyboardEvent): void {
+  if (!profileMenuOpen.value) return;
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeProfileMenu();
+  }
+}
+
+function attachDismissListeners(): void {
+  detachDismissListeners?.();
+  const container = profileMenuContainerRef.value;
+  const rootNode = container?.getRootNode();
+  const targets = new Set<EventTarget>();
+  if (rootNode && (rootNode instanceof ShadowRoot || rootNode instanceof Document)) {
+    targets.add(rootNode);
+  }
+  if (typeof document !== 'undefined') {
+    targets.add(document);
+  }
+
+  for (const target of targets) {
+    target.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    target.addEventListener('mousedown', handleOutsidePointerDown, true);
+    target.addEventListener('keydown', handleMenuKeydown as EventListener, true);
+  }
+
+  detachDismissListeners = () => {
+    for (const target of targets) {
+      target.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      target.removeEventListener('mousedown', handleOutsidePointerDown, true);
+      target.removeEventListener('keydown', handleMenuKeydown as EventListener, true);
+    }
+    detachDismissListeners = null;
+  };
+}
+
+watch(profileMenuOpen, (open) => {
+  if (open) {
+    attachDismissListeners();
+  } else {
+    detachDismissListeners?.();
+  }
+});
+
+watch(
+  () => [props.session.active, props.session.mode] as const,
+  ([active]) => {
+    if (!active || profileMenuOpen.value) {
+      closeProfileMenu();
+    }
+  },
+);
+
+onBeforeUnmount(() => {
+  detachDismissListeners?.();
 });
 </script>
 
@@ -70,39 +159,86 @@ const idleHint = computed(() => {
           <SvgIcon :name="isComicMode ? 'layout' : 'highlighter'" :size="13" />
           <span>已选 {{ count }} 处</span>
         </span>
-        <span
-          class="ink-ann-config-pill"
-          data-ink-ann-config
-          :title="styleName ? `${modeLabel} · ${profileName} · ${styleName}` : `${modeLabel} · ${profileName}`"
-        >
-          <span class="ink-ann-config-mode" data-ink-ann-mode-label>{{ modeLabel }}</span>
-          <span class="ink-ann-config-sep" aria-hidden="true">·</span>
-          <span class="ink-ann-config-val">{{ profileName }}</span>
-          <template v-if="styleName">
+
+        <div ref="profileMenuContainerRef" class="ink-ann-profile-switcher">
+          <button
+            type="button"
+            class="ink-ann-config-pill ink-ann-config-pill--interactive"
+            :class="{ 'ink-ann-config-pill--open': profileMenuOpen }"
+            data-ink-ann-config
+            data-ink-action="toggle-ann-profile"
+            aria-haspopup="listbox"
+            :aria-expanded="profileMenuOpen ? 'true' : 'false'"
+            :title="
+              activeStyleName
+                ? `${modeLabel} · ${profileName} · ${activeStyleName}`
+                : `${modeLabel} · ${profileName}`
+            "
+            @click="toggleProfileMenu"
+          >
+            <span class="ink-ann-config-mode" data-ink-ann-mode-label>{{ modeLabel }}</span>
             <span class="ink-ann-config-sep" aria-hidden="true">·</span>
-            <span class="ink-ann-config-style">{{ styleName }}</span>
-          </template>
-        </span>
-        <span v-if="!hasSelections && !hasRangeAnchor" class="ink-ann-bar-hint">
+            <span class="ink-ann-config-val">{{ profileName }}</span>
+            <SvgIcon name="chevron-down" :size="12" class="ink-ann-config-caret" />
+          </button>
+
+          <div
+            v-if="profileMenuOpen"
+            class="ink-ann-profile-menu"
+            role="listbox"
+            aria-label="切换本次生成方案"
+            data-ink-ann-profile-menu
+          >
+            <div class="ink-ann-profile-menu-hint">
+              切换本次生成方案（仅本次生效，不改全局默认）
+            </div>
+
+            <div v-if="modeProfiles.length === 0" class="ink-ann-profile-menu-empty">
+              暂无可用的{{ modeLabel }}方案
+            </div>
+
+            <template v-else>
+              <button
+                v-for="profile in modeProfiles"
+                :key="profile.id"
+                type="button"
+                role="option"
+                class="ink-ann-profile-option"
+                :class="{
+                  'ink-ann-profile-option--selected': resolvedProfile?.id === profile.id,
+                }"
+                :aria-selected="resolvedProfile?.id === profile.id ? 'true' : 'false'"
+                :data-ink-ann-profile-option="profile.id"
+                @click="handleSelectProfile(profile.id)"
+              >
+                <span class="ink-ann-profile-option-main">
+                  <span class="ink-ann-profile-option-name">{{ profile.name }}</span>
+                  <span class="ink-ann-profile-option-meta">
+                    <span>{{ formatBackendLabel(profile.backendType) }}</span>
+                    <template v-if="boundStyleName(profile)">
+                      <span aria-hidden="true">·</span>
+                      <span>{{ boundStyleName(profile) }}</span>
+                    </template>
+                  </span>
+                </span>
+                <SvgIcon
+                  v-if="resolvedProfile?.id === profile.id"
+                  name="check"
+                  :size="13"
+                  class="ink-ann-profile-option-check"
+                />
+              </button>
+
+              <div v-if="modeProfiles.length === 1" class="ink-ann-profile-menu-note">
+                当前模式仅有此方案
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <span v-if="!hasSelections" class="ink-ann-bar-hint">
           {{ idleHint }}
         </span>
-      </div>
-
-      <div
-        v-if="hasRangeAnchor"
-        class="ink-ann-bar-anchor-tip"
-        role="status"
-        aria-live="polite"
-      >
-        <span>已选起点，请轻点结束位置</span>
-        <button
-          type="button"
-          class="ink-ann-bar-anchor-clear"
-          data-ink-action="clear-range-anchor"
-          @click="emit('clearRangeAnchor')"
-        >
-          取消起点
-        </button>
       </div>
     </div>
 

@@ -1,8 +1,7 @@
-import { COMIC_STORYBOARD_PLAN_PRESET_ID, DEFAULT_LLM_PRESETS, singlePanelPresetId } from './presets';
 import { preparePromptSourceText, promptSourceSections, type PromptContextOptions } from './promptContext';
 import { checkKeys, continuityEventsSchema, isRecord, optionalString, parseContinuityEvents, parsePromptFields,
   parseProtocolJson, promptFields, type ContinuityProtocolEvent, type PromptProtocolItem } from './promptProtocol';
-import type { LlmPromptPreset, StoryboardOverlay, StoryboardReadingOrder, StoryboardTemplateId } from './types';
+import type { StoryboardOverlay, StoryboardReadingOrder, StoryboardTemplateId } from './types';
 
 const panelCounts = { 'duet-split': 2, 'hero-inset': 3, 'comic-triptych': 3, 'comic-quad': 4, 'four-koma': 4 } satisfies
   Partial<Record<StoryboardTemplateId, number>>;
@@ -17,21 +16,6 @@ export interface ComicPagePlan {
   readingOrder?: StoryboardReadingOrder;
   panels: ComicPlanPanel[];
   continuityEvents?: ContinuityProtocolEvent[];
-}
-
-export { COMIC_PLAN_SYSTEM_INTRO } from './presets';
-
-export function resolveComicPlanPreset(allPresets?: readonly LlmPromptPreset[]): LlmPromptPreset {
-  return allPresets?.find(item => item.id === COMIC_STORYBOARD_PLAN_PRESET_ID)
-    ?? allPresets?.find(item => item.targetHint === 'comic')
-    ?? DEFAULT_LLM_PRESETS.find(item => item.id === COMIC_STORYBOARD_PLAN_PRESET_ID)!;
-}
-
-export function resolveSinglePanelPreset(preset: LlmPromptPreset, allPresets: readonly LlmPromptPreset[]): LlmPromptPreset {
-  const pool = allPresets.some(item => item.id === preset.id) ? allPresets : [preset, ...allPresets];
-  const id = singlePanelPresetId(preset.id, pool);
-  if (id === preset.id) return preset;
-  return allPresets.find(item => item.id === id) ?? DEFAULT_LLM_PRESETS.find(item => item.id === id)!;
 }
 
 const readingOrders: StoryboardReadingOrder[] = ['ltr', 'rtl', 'vertical'];
@@ -67,19 +51,16 @@ export function getComicPlanProtocolPreview(options?: { continuityEnabled?: bool
     + '\nJSON Schema:\n' + JSON.stringify(schema, null, 2);
 }
 
-export interface ComicPlanContextOptions extends Omit<PromptContextOptions, 'mode' | 'maxSelections'> {
-  comicPlanPreset?: LlmPromptPreset;
-  allPresets?: readonly LlmPromptPreset[];
+export interface ComicPlanContextOptions extends Omit<PromptContextOptions, 'mode' | 'maxSelections' | 'singlePanelOverride'> {
   template?: ComicPlanTemplateId;
   panelCount?: 2 | 3 | 4;
 }
 export function buildComicPlanContext(options: ComicPlanContextOptions) {
-  const plan = options.comicPlanPreset ?? resolveComicPlanPreset(options.allPresets);
-  const preset = resolveSinglePanelPreset(options.preset, options.allPresets ?? DEFAULT_LLM_PRESETS);
+  const { preset } = options;
+  if (preset.mode !== 'comic') throw new Error('拆镜需要分镜漫画模式的提示词预设');
   const selections = options.selections?.map(text => preparePromptSourceText(text, options.textCleaning)).filter(Boolean);
   const count = options.template ? panelCounts[options.template] : options.panelCount;
-  const system = [plan.systemRules, plan.extraRules, plan.contextTemplate, preset.systemRules, preset.extraRules,
-    '本次仅按以下漫画页协议输出。忽略单图规则中的画内台词和语义单元输出要求。', getComicPlanProtocolPreview(options)];
+  const system = [preset.systemRules, preset.extraRules, preset.contextTemplate, getComicPlanProtocolPreview(options)];
   const user = [...promptSourceSections(options),
     selections?.length ? '选中剧情（按原文顺序合并拆镜）：\n' + selections.map((text, i) => `[${i + 1}] ${text}`).join('\n') : '对本楼正文整体拆镜。',
     count && `期望版式：${options.template ?? '自动选择'}，共 ${count} 格。`];

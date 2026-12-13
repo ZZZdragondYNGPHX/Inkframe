@@ -14,12 +14,19 @@ import {
   type OpenAiImageSizeParam,
   type PromptMode,
   type SizePreset,
+  type WorkflowMode,
 } from '../core/types';
+import {
+  findBoundLlmPreset,
+  findBoundStylePreset,
+  matchesLlmPresetForProfile,
+  matchesStylePresetForProfile,
+} from '../core/presets';
 import { substituteWorkflow } from '../backends/comfyui';
 import { fetchOpenAiImageModels, parseOpenAiExtraBody } from '../backends/openai';
 import { openaiSecretKey } from '../state/pipelineContract';
-import { containsSecretText, getSecret } from '../state/secrets';
-import { settings } from '../state/settings';
+import { containsSecretText } from '../state/secrets';
+import { readVerifiedConnectionSecret, settings } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -33,7 +40,13 @@ import {
   useToast,
 } from './components';
 import type { InkSelectOption } from './components';
-import { createUid, persistSettings } from './uiState';
+import {
+  createUid,
+  formatBackendLabel,
+  formatStyleModeScopeLabel,
+  formatWorkflowModeLabel,
+  persistSettings,
+} from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -104,11 +117,13 @@ const OPENAI_SIZE_PARAM_ITEMS: ReadonlyArray<{
   { value: 'none', label: '不发送 (none)' },
 ];
 
-function backendLabel(backend: BackendType): string {
-  if (backend === 'nai') return 'NovelAI';
-  if (backend === 'openai') return 'OpenAI 兼容';
-  return 'ComfyUI';
-}
+const WORKFLOW_MODE_ITEMS: ReadonlyArray<{
+  value: WorkflowMode;
+  label: string;
+}> = [
+  { value: 'illustration', label: '单图' },
+  { value: 'comic', label: '分镜漫画' },
+];
 
 const SIZE_PRESET_ITEMS: ReadonlyArray<{
   value: SizePreset;
@@ -147,6 +162,7 @@ interface ProfileDraft {
   isNew: boolean;
   name: string;
   backendType: BackendType;
+  mode: WorkflowMode;
   connectionId: string;
   promptMode: PromptMode;
   llmPresetId: string;
@@ -221,23 +237,29 @@ const connectionOptions = computed<InkSelectOption<string>[]>(() => {
 });
 
 const llmPresetOptions = computed<InkSelectOption<string>[]>(() => {
-  const currentId = profileDraft.value?.llmPresetId ?? '';
+  const draft = profileDraft.value;
+  if (!draft) return [];
   return settings.llmPresets
-    .filter((preset) => preset.targetHint !== 'comic' || preset.id === currentId)
+    .filter((preset) => matchesLlmPresetForProfile(preset, draft.backendType, draft.mode))
     .map((preset) => ({
       value: preset.id,
       label: preset.name,
-      subtitle: `目标：${preset.targetHint === 'comic' ? '漫画拆镜' : preset.targetHint}`,
+      subtitle: `${formatBackendLabel(preset.backendType)} · ${formatWorkflowModeLabel(preset.mode)}`,
     }));
 });
 
-const stylePresetOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.stylePresets.map((preset) => ({
-    value: preset.id,
-    label: preset.name,
-    thumbnail: preset.coverImage,
-  })),
-);
+const stylePresetOptions = computed<InkSelectOption<string>[]>(() => {
+  const draft = profileDraft.value;
+  if (!draft) return [];
+  return settings.stylePresets
+    .filter((style) => matchesStylePresetForProfile(style, draft.backendType, draft.mode))
+    .map((preset) => ({
+      value: preset.id,
+      label: preset.name,
+      subtitle: `${formatBackendLabel(preset.backendType)} · ${formatStyleModeScopeLabel(preset.modeScope)}`,
+      thumbnail: preset.coverImage,
+    }));
+});
 
 const workflowHasSecrets = computed(() => {
   const raw = profileDraft.value?.workflowJson ?? '';
@@ -335,6 +357,14 @@ function connectionNameById(id: string): string {
   return settings.imageConnections.find((c) => c.id === id)?.name ?? '未绑定连接';
 }
 
+function llmPresetNameByProfile(profile: ModelProfile): string {
+  return findBoundLlmPreset(settings, profile)?.name ?? '未绑定提示词预设';
+}
+
+function stylePresetNameByProfile(profile: ModelProfile): string {
+  return findBoundStylePreset(settings, profile)?.name ?? '未绑定画风';
+}
+
 function sizeSummary(profile: ModelProfile): string {
   if (profile.defaultSize === 'custom') {
     return `自定义 ${profile.defaultCustomWidth ?? 1024}×${profile.defaultCustomHeight ?? 1024}`;
@@ -362,23 +392,47 @@ function applyNaiModelLocks(draft: ProfileDraft, model: NaiModelId): void {
   }
 }
 
+function reconcileDraftBindings(draft: ProfileDraft): void {
+  const matchingConns = settings.imageConnections.filter((c) => c.type === draft.backendType);
+  if (!matchingConns.some((c) => c.id === draft.connectionId)) {
+    draft.connectionId = matchingConns[0]?.id ?? '';
+  }
+
+  const matchingLlm = settings.llmPresets.filter((preset) =>
+    matchesLlmPresetForProfile(preset, draft.backendType, draft.mode),
+  );
+  if (!matchingLlm.some((preset) => preset.id === draft.llmPresetId)) {
+    draft.llmPresetId = matchingLlm[0]?.id ?? '';
+  }
+
+  const matchingStyles = settings.stylePresets.filter((style) =>
+    matchesStylePresetForProfile(style, draft.backendType, draft.mode),
+  );
+  if (!matchingStyles.some((style) => style.id === draft.defaultStylePresetId)) {
+    draft.defaultStylePresetId = matchingStyles[0]?.id ?? '';
+  }
+}
+
 function handleBackendChange(nextBackend: BackendType): void {
   const draft = profileDraft.value;
   if (!draft || draft.backendType === nextBackend) return;
   invalidateFetchOpenAiModels();
   draft.backendType = nextBackend;
   fetchedOpenAiModels.value = [];
-  const matchingConn = settings.imageConnections.find((c) => c.type === nextBackend);
-  draft.connectionId = matchingConn?.id ?? '';
   if (nextBackend === 'nai') {
     draft.promptMode = 'tags';
     applyNaiModelLocks(draft, draft.naiModel);
   } else if (nextBackend === 'openai') {
     draft.promptMode = 'natural';
-    if (settings.llmPresets.some((p) => p.id === 'openai-natural')) {
-      draft.llmPresetId = 'openai-natural';
-    }
   }
+  reconcileDraftBindings(draft);
+}
+
+function handleModeChange(nextMode: WorkflowMode): void {
+  const draft = profileDraft.value;
+  if (!draft || draft.mode === nextMode) return;
+  draft.mode = nextMode;
+  reconcileDraftBindings(draft);
 }
 
 function handleConnectionChange(val: string | number): void {
@@ -431,7 +485,7 @@ async function handleFetchOpenAiProfileModels(): Promise<void> {
   }
   let secret = '';
   try {
-    secret = getSecret(openaiSecretKey(conn.id));
+    secret = readVerifiedConnectionSecret(openaiSecretKey(conn.id));
   } catch {
     secret = '';
   }
@@ -478,15 +532,22 @@ function startCreateProfile(): void {
   invalidateFetchOpenAiModels();
   fetchedOpenAiModels.value = [];
   const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
+  const defaultLlmPreset = settings.llmPresets.find((p) =>
+    matchesLlmPresetForProfile(p, 'nai', 'illustration'),
+  );
+  const defaultStylePreset = settings.stylePresets.find((s) =>
+    matchesStylePresetForProfile(s, 'nai', 'illustration'),
+  );
   profileDraft.value = {
     id: createUid('profile'),
     isNew: true,
     name: `模型方案 ${settings.profiles.length + 1}`,
     backendType: 'nai',
+    mode: 'illustration',
     connectionId: defaultNaiConn?.id ?? '',
     promptMode: 'tags',
-    llmPresetId: settings.llmPresets.find((p) => p.targetHint !== 'comic')?.id ?? '',
-    defaultStylePresetId: settings.stylePresets[0]?.id ?? '',
+    llmPresetId: defaultLlmPreset?.id ?? '',
+    defaultStylePresetId: defaultStylePreset?.id ?? '',
     defaultSize: 'portrait',
     defaultCustomWidth: '832',
     defaultCustomHeight: '1216',
@@ -519,6 +580,7 @@ function startEditProfile(profile: ModelProfile): void {
     isNew: false,
     name: profile.name,
     backendType: profile.backendType,
+    mode: profile.mode,
     connectionId: profile.connectionId,
     promptMode: profile.promptMode,
     llmPresetId: profile.llmPresetId,
@@ -596,6 +658,7 @@ function saveProfileDraft(): void {
     id: draft.id,
     name: draft.name.trim() || '未命名方案',
     backendType: draft.backendType,
+    mode: draft.mode,
     connectionId: draft.connectionId,
     promptMode: draft.promptMode,
     llmPresetId: draft.llmPresetId,
@@ -644,13 +707,36 @@ function saveProfileDraft(): void {
 
   const idx = settings.profiles.findIndex((p) => p.id === next.id);
   const previous = idx >= 0 ? JSON.parse(JSON.stringify(settings.profiles[idx])) : null;
+  const prevActiveProfileId = settings.activeProfileId;
+  const prevComicProfileId = settings.comicProfileId;
   if (idx >= 0) {
     settings.profiles.splice(idx, 1, next);
   } else {
     settings.profiles.push(next);
   }
-  if (!settings.activeProfileId) {
+  if (
+    settings.activeProfileId &&
+    !settings.profiles.some(
+      (p) => p.id === settings.activeProfileId && p.mode === 'illustration',
+    )
+  ) {
+    settings.activeProfileId =
+      settings.profiles.find((p) => p.mode === 'illustration')?.id ?? '';
+  }
+  if (
+    settings.comicProfileId &&
+    !settings.profiles.some(
+      (p) => p.id === settings.comicProfileId && p.mode === 'comic',
+    )
+  ) {
+    settings.comicProfileId =
+      settings.profiles.find((p) => p.mode === 'comic')?.id ?? '';
+  }
+  if (next.mode === 'illustration' && !settings.activeProfileId) {
     settings.activeProfileId = next.id;
+  }
+  if (next.mode === 'comic' && !settings.comicProfileId) {
+    settings.comicProfileId = next.id;
   }
 
   if (!persistSettings(toast)) {
@@ -660,6 +746,8 @@ function saveProfileDraft(): void {
       const addedIdx = settings.profiles.findIndex((p) => p.id === next.id);
       if (addedIdx >= 0) settings.profiles.splice(addedIdx, 1);
     }
+    settings.activeProfileId = prevActiveProfileId;
+    settings.comicProfileId = prevComicProfileId;
     return;
   }
 
@@ -677,21 +765,32 @@ async function deleteProfile(profile: ModelProfile): Promise<void> {
   if (!accepted) return;
 
   const idx = settings.profiles.findIndex((p) => p.id === profile.id);
+  const removed = idx >= 0 ? settings.profiles[idx]! : null;
+  const prevActiveProfileId = settings.activeProfileId;
+  const prevComicProfileId = settings.comicProfileId;
   if (idx >= 0) {
     settings.profiles.splice(idx, 1);
   }
   if (settings.activeProfileId === profile.id) {
-    settings.activeProfileId = settings.profiles[0]?.id ?? '';
+    settings.activeProfileId =
+      settings.profiles.find((p) => p.mode === 'illustration')?.id ?? '';
   }
   if (settings.comicProfileId === profile.id) {
-    settings.comicProfileId = settings.profiles[0]?.id ?? '';
+    settings.comicProfileId =
+      settings.profiles.find((p) => p.mode === 'comic')?.id ?? '';
+  }
+  if (!persistSettings(toast)) {
+    if (removed && idx >= 0) {
+      settings.profiles.splice(idx, 0, removed);
+    }
+    settings.activeProfileId = prevActiveProfileId;
+    settings.comicProfileId = prevComicProfileId;
+    return;
   }
   if (profileDraft.value?.id === profile.id) {
     cancelProfileEdit();
   }
-  if (persistSettings(toast)) {
-    toast.success(`已删除模型方案「${profile.name}」`);
-  }
+  toast.success(`已删除模型方案「${profile.name}」`);
 }
 
 function triggerWorkflowImport(): void {
@@ -767,21 +866,24 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             <div class="ink-list-title-line">
               <span class="ink-list-title">{{ profile.name }}</span>
               <span
-                v-if="settings.activeProfileId === profile.id"
+                v-if="profile.mode === 'illustration' && settings.activeProfileId === profile.id"
                 class="ink-badge ink-badge--accent"
                 data-ink-badge="image-default"
               >
-                图片默认
+                默认单图
               </span>
               <span
-                v-if="(settings.comicProfileId || settings.activeProfileId) === profile.id"
+                v-if="profile.mode === 'comic' && settings.comicProfileId === profile.id"
                 class="ink-badge ink-badge--accent"
                 data-ink-badge="comic-default"
               >
-                漫画默认
+                默认漫画
               </span>
-              <span class="ink-badge ink-badge--info">
-                {{ backendLabel(profile.backendType) }}
+              <span class="ink-badge ink-badge--info" data-ink-badge="profile-mode">
+                {{ formatWorkflowModeLabel(profile.mode) }}
+              </span>
+              <span class="ink-badge ink-badge--info" data-ink-badge="profile-backend">
+                {{ formatBackendLabel(profile.backendType) }}
               </span>
               <span
                 v-if="profile.backendType === 'nai' && profile.naiParams?.model === 'nai-diffusion-5-full-medium'"
@@ -799,7 +901,8 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
                 <span class="ink-list-mono">{{ profile.openaiParams.model }}</span>
                 <span>{{ profile.openaiParams.apiMode === 'chat' ? 'Chat 生图' : 'Images API' }}</span>
               </template>
-              <span>格式：{{ profile.promptMode }}</span>
+              <span>提示词：{{ llmPresetNameByProfile(profile) }}</span>
+              <span>画风：{{ stylePresetNameByProfile(profile) }}</span>
               <span>画幅：{{ sizeSummary(profile) }}</span>
             </div>
           </div>
@@ -879,6 +982,26 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         </div>
       </div>
 
+      <div class="ink-field">
+        <span class="ink-field-label">创作模式</span>
+        <div class="ink-segmented" role="radiogroup" aria-label="创作模式">
+          <button
+            v-for="item in WORKFLOW_MODE_ITEMS"
+            :key="item.value"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': profileDraft.mode === item.value }"
+            :data-ink-mode-btn="item.value"
+            @click="handleModeChange(item.value)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <span class="ink-field-hint">
+          单图：1 个选句出 1 张图（含一图多格）；分镜漫画：1 段剧情拆 2~4 格独立生图并叠加矢量气泡
+        </span>
+      </div>
+
       <div class="ink-editor-grid ink-editor-grid--2">
         <InkSelect
           :model-value="profileDraft.connectionId"
@@ -902,8 +1025,12 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           :model-value="profileDraft.llmPresetId"
           :options="llmPresetOptions"
           label="配套提示词 LLM 预设"
-          :placeholder="llmPresetOptions.length > 0 ? '选择 LLM 预设...' : '请先新建或导入预设'"
-          empty-text="请先新建或导入预设"
+          :placeholder="
+            llmPresetOptions.length > 0
+              ? '选择 LLM 预设...'
+              : '请先在预设库新建或导入对应后端与模式的提示词预设'
+          "
+          empty-text="请先在预设库新建或导入对应后端与模式的提示词预设"
           data-ink-select="profile-llm-preset"
           @update:model-value="(val) => { if (profileDraft) profileDraft.llmPresetId = String(val); }"
         />
@@ -911,7 +1038,13 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           :model-value="profileDraft.defaultStylePresetId"
           :options="stylePresetOptions"
           label="默认画风 / 正负面预设"
-          placeholder="选择画风预设..."
+          :placeholder="
+            stylePresetOptions.length > 0
+              ? '选择画风预设...'
+              : '请先在预设库新建或导入对应后端的画风预设'
+          "
+          empty-text="请先在预设库新建或导入对应后端的画风预设"
+          data-ink-select="profile-style-preset"
           @update:model-value="(val) => { if (profileDraft) profileDraft.defaultStylePresetId = String(val); }"
         />
       </div>

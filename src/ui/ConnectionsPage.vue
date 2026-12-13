@@ -16,7 +16,6 @@ import {
   resolveOpenAiImageEndpoint,
 } from '../backends/openai';
 import { fetchLlmModels, testLlmConnection } from '../st/llmProxy';
-import { getSecret } from '../state/secrets';
 import {
   comfySecretKey,
   imageSecretKey,
@@ -24,7 +23,7 @@ import {
   naiSecretKey,
   openaiSecretKey,
 } from '../state/pipelineContract';
-import { removeConnectionSecret, saveConnectionSecret, settings } from '../state/settings';
+import { readVerifiedConnectionSecret, removeConnectionSecret, saveConnectionSecret, settings } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -59,7 +58,7 @@ const openaiConnections = computed(() =>
 function hasLocalSecret(secretKey: string): boolean {
   void secretRevision.value;
   try {
-    return getSecret(secretKey).length > 0;
+    return readVerifiedConnectionSecret(secretKey).length > 0;
   } catch {
     return false;
   }
@@ -67,7 +66,7 @@ function hasLocalSecret(secretKey: string): boolean {
 
 function readLocalSecretSafe(secretKey: string): string {
   try {
-    return getSecret(secretKey);
+    return readVerifiedConnectionSecret(secretKey);
   } catch {
     return '';
   }

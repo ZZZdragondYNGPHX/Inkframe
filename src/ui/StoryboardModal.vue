@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue';
-import { resolveComicTarget } from '../core/presets';
+import {
+  findBoundStylePreset,
+  isProfileCompatibleWithLock,
+  resolveStoryboardLock,
+} from '../core/presets';
 import {
   createStoryboardFromAnnotations,
   createStoryboardFromSingleImage,
@@ -9,6 +13,7 @@ import {
   storyboardImageSize,
 } from '../core/storyboard';
 import type {
+  BackendType,
   ImageDimensions,
   SentenceAnnotation,
   StoryboardBubbleStyle,
@@ -52,7 +57,7 @@ import {
   storyboardModalState,
   type StoryboardModalPayload,
 } from './studioState';
-import { createUid, downloadBlobFile } from './uiState';
+import { createUid, downloadBlobFile, formatBackendLabel } from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -281,7 +286,7 @@ function clonePage(page: StoryboardPage): StoryboardPage {
     createdAt: page.createdAt,
     updatedAt: page.updatedAt,
     ...(page.profileId ? { profileId: page.profileId } : {}),
-    ...(page.stylePresetId ? { stylePresetId: page.stylePresetId } : {}),
+    ...(page.backendType ? { backendType: page.backendType } : {}),
     ...(page.sourceExcerpt !== undefined ? { sourceExcerpt: page.sourceExcerpt } : {}),
     ...(page.sourceSelections ? { sourceSelections: [...page.sourceSelections] } : {}),
     ...(page.sourceAnchors ? { sourceAnchors: page.sourceAnchors.map((a) => ({ ...a })) } : {}),
@@ -398,49 +403,60 @@ const isDraftPageSaved = computed<boolean>(() => {
   return savedPages.value.some((item) => item.id === pageId);
 });
 
-const pageProfileOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.profiles.map((profile) => ({
-    value: profile.id,
-    label: profile.name,
-    subtitle:
-      profile.backendType === 'nai'
-        ? profile.naiParams?.model ?? 'NovelAI'
-        : profile.backendType === 'openai'
-          ? profile.openaiParams?.model || 'OpenAI 兼容'
-          : `ComfyUI · ${profile.promptMode}`,
-  })),
-);
-
-const pageStyleOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.stylePresets.map((preset) => ({
-    value: preset.id,
-    label: preset.name,
-    thumbnail: preset.coverImage,
-  })),
-);
-
-const effectivePageTarget = computed(() => {
+const linkedAnnotations = computed<SentenceAnnotation[]>(() => {
   const page = draftPage.value;
-  const linkedAnn = page?.panels
-    .map((panel) => floorAnnotations.value.find((ann) => ann.id === panel.annotationId))
-    .find(Boolean);
-  try {
-    return resolveComicTarget(settings, {
-      profileId: page?.profileId ?? linkedAnn?.draft.profileId,
-      stylePresetId: page?.stylePresetId ?? linkedAnn?.draft.stylePresetId,
-    });
-  } catch {
-    return null;
+  if (!page) return [];
+  const seen = new Set<string>();
+  const out: SentenceAnnotation[] = [];
+  for (const panel of page.panels) {
+    if (!panel.annotationId || seen.has(panel.annotationId)) continue;
+    const ann = floorAnnotations.value.find((item) => item.id === panel.annotationId);
+    if (ann) {
+      seen.add(ann.id);
+      out.push(ann);
+    }
   }
+  return out;
 });
 
-const currentPageProfileId = computed<string>(
-  () => draftPage.value?.profileId ?? effectivePageTarget.value?.profile.id ?? '',
+const lockedBackend = computed<BackendType | undefined>(() => {
+  const page = draftPage.value;
+  if (!page) return undefined;
+  return resolveStoryboardLock(page, linkedAnnotations.value, settings.profiles).backendType;
+});
+
+const lockedBackendLabel = computed(() =>
+  lockedBackend.value ? formatBackendLabel(lockedBackend.value) : '未锁定后端',
 );
 
-const currentPageStylePresetId = computed<string>(
-  () => draftPage.value?.stylePresetId ?? effectivePageTarget.value?.stylePresetId ?? '',
-);
+const pageProfileOptions = computed<InkSelectOption<string>[]>(() => {
+  const backend = lockedBackend.value;
+  return settings.profiles
+    .filter((profile) => isProfileCompatibleWithLock(profile, 'comic', backend))
+    .map((profile) => {
+      const styleName = findBoundStylePreset(settings, profile)?.name;
+      const modelText =
+        profile.backendType === 'nai'
+          ? profile.naiParams?.model ?? 'NovelAI'
+          : profile.backendType === 'openai'
+            ? profile.openaiParams?.model || 'OpenAI 兼容'
+            : `ComfyUI · ${profile.promptMode}`;
+      return {
+        value: profile.id,
+        label: profile.name,
+        subtitle: styleName ? `${modelText} · ${styleName}` : modelText,
+      };
+    });
+});
+
+const currentPageProfileId = computed<string>(() => {
+  const candidateId =
+    draftPage.value?.profileId ??
+    linkedAnnotations.value.find((ann) => ann.draft.profileId)?.draft.profileId ??
+    '';
+  if (!candidateId) return '';
+  return pageProfileOptions.value.some((option) => option.value === candidateId) ? candidateId : '';
+});
 
 const hasPageSourceExcerpt = computed<boolean>(() =>
   Boolean(
@@ -870,8 +886,7 @@ function handleLoadSavedPage(page: StoryboardPage): void {
 }
 
 async function handlePageConfigChange(patch: {
-  profileId?: string;
-  stylePresetId?: string;
+  profileId: string;
 }): Promise<void> {
   if (
     updatingPageConfig.value ||
@@ -903,7 +918,9 @@ async function handlePageConfigChange(patch: {
     bucketRevision.value += 1;
     if (draftPage.value?.id === targetPageId) {
       draftPage.value.profileId = updated.profileId;
-      draftPage.value.stylePresetId = updated.stylePresetId;
+      if (updated.backendType) {
+        draftPage.value.backendType = updated.backendType;
+      }
       draftPage.value.updatedAt = updated.updatedAt;
     }
     toast.success('已更新本页配置');
@@ -951,12 +968,22 @@ async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {
     draftPage.value?.sourceExcerpt?.trim()
       ? draftPage.value.sourceExcerpt
       : undefined;
-  const explicitProfileId =
+  const expectedBackendType = options.usePageExcerpt ? lockedBackend.value : undefined;
+  const rawPageProfileId =
     draftPage.value?.profileId ||
-    (options.usePageExcerpt ? currentPageProfileId.value || undefined : undefined);
-  const explicitStylePresetId =
-    draftPage.value?.stylePresetId ||
-    (options.usePageExcerpt ? currentPageStylePresetId.value || undefined : undefined);
+    linkedAnnotations.value.find((ann) => ann.draft.profileId)?.draft.profileId;
+  if (options.usePageExcerpt && expectedBackendType) {
+    const rawPageProfile = rawPageProfileId
+      ? settings.profiles.find((profile) => profile.id === rawPageProfileId)
+      : undefined;
+    if (rawPageProfile && rawPageProfile.backendType !== expectedBackendType) {
+      toast.error('当前方案后端与本页锁定后端不一致，请先切换同后端漫画方案');
+      return;
+    }
+  }
+  const explicitProfileId = options.usePageExcerpt
+    ? currentPageProfileId.value || rawPageProfileId || undefined
+    : currentPageProfileId.value || undefined;
   const opId = ++comicPageOpSeq;
   let pageCreatedHandled = false;
   settledComicRunToken.value = null;
@@ -968,7 +995,7 @@ async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {
       ...(explicitSelections ? { selections: explicitSelections } : {}),
       ...(explicitExcerpt !== undefined ? { text: explicitExcerpt } : {}),
       ...(explicitProfileId ? { profileId: explicitProfileId } : {}),
-      ...(explicitStylePresetId ? { stylePresetId: explicitStylePresetId } : {}),
+      ...(expectedBackendType ? { expectedBackendType } : {}),
       onPageCreated: (createdPage) => {
         pageCreatedHandled = true;
         if (comicPageOpSeq === opId) {
@@ -1903,25 +1930,9 @@ async function handleUploadPngToHost(): Promise<void> {
                 data-ink-select="sb-page-profile"
                 @update:model-value="(val) => handlePageConfigChange({ profileId: String(val) })"
               />
-              <InkSelect
-                :model-value="currentPageStylePresetId"
-                :options="pageStyleOptions"
-                label="本页画风"
-                size="sm"
-                placeholder="选择画风..."
-                :disabled="
-                  !isDraftPageSaved ||
-                  !activeSession ||
-                  targetInvalidated ||
-                  saving ||
-                  uploadingPng ||
-                  isComicPlanning ||
-                  anyPanelGenerating ||
-                  updatingPageConfig
-                "
-                data-ink-select="sb-page-style"
-                @update:model-value="(val) => handlePageConfigChange({ stylePresetId: String(val) })"
-              />
+              <span class="ink-field-hint" data-ink-sb-profile-lock-hint>
+                已锁定：分镜漫画 · {{ lockedBackendLabel }}（仅可切换同后端漫画方案，画风随方案生效）
+              </span>
             </div>
 
             <span v-if="!isDraftPageSaved" class="ink-field-hint">

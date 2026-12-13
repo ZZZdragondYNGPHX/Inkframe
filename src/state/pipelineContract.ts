@@ -45,7 +45,7 @@ export interface RetrySaveOptions {
   retrySave?: boolean;
 }
 
-export type FloorAnnotationOptions = Pick<EnterAnnotationOptions, 'mode' | 'profileId' | 'stylePresetId' | 'initialSelections'>;
+export type FloorAnnotationOptions = Pick<EnterAnnotationOptions, 'mode' | 'profileId' | 'initialSelections'>;
 
 export interface FloorActionHandlers {
   onEnterAnnotation: (messageId: number, mesElement: HTMLElement,

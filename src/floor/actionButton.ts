@@ -146,14 +146,14 @@ export function ensureMessageActionButtons(
   const imageBtn = createActionButton(
     doc,
     'annotate-image',
-    '图片划词',
+    '单图划词',
     IMAGE_ICON_NODES,
     wrapper,
   );
   const comicBtn = createActionButton(
     doc,
     'annotate-comic',
-    '漫画划段',
+    '分镜漫画划段',
     COMIC_ICON_NODES,
     wrapper,
   );

@@ -6,7 +6,11 @@
 export type ThemeMode = 'auto' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export type BackendType = 'nai' | 'comfyui' | 'openai';
+export const BACKEND_TYPES = ['nai', 'comfyui', 'openai'] as const;
+export const WORKFLOW_MODES = ['illustration', 'comic'] as const;
+export type BackendType = typeof BACKEND_TYPES[number];
+export type WorkflowMode = typeof WORKFLOW_MODES[number];
+export type StyleModeScope = 'all' | WorkflowMode;
 export type PromptMode = 'tags' | 'hybrid' | 'natural';
 export type SizePreset = 'portrait' | 'landscape' | 'square' | 'custom';
 
@@ -134,6 +138,7 @@ export interface ModelProfile {
   id: string;
   name: string;
   backendType: BackendType;
+  mode: WorkflowMode;
   connectionId: string;
   promptMode: PromptMode;
   llmPresetId: string;
@@ -150,14 +155,13 @@ export interface ModelProfile {
 // 3. LLM Prompt Presets & Style Presets
 // ============================================================================
 
-export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'openai' | 'comic' | 'custom';
-
 export interface LlmPromptPreset {
   id: string;
   name: string;
   note?: string;
   builtin?: boolean;
-  targetHint: LlmPresetTargetHint;
+  backendType: BackendType;
+  mode: WorkflowMode;
   systemRules: string;
   extraRules: string;
   contextTemplate: string;
@@ -168,6 +172,8 @@ export interface StylePreset {
   name: string;
   coverImage?: string;
   builtin?: boolean;
+  backendType: BackendType;
+  modeScope: StyleModeScope;
   positivePrefix: string;
   positiveSuffix: string;
   negativePrompt: string;
@@ -250,7 +256,7 @@ export interface InkframeSettings {
   showFloatingBall: boolean;
   activeLlmConnectionId: string;
   activeProfileId: string;
-  comicProfileId?: string;
+  comicProfileId: string;
   textCleaning: TextCleaningConfig;
   contextPreviousMessages: number; // 0..5, default 1
   autoSelectOnAssistantMessage: boolean;
@@ -267,7 +273,6 @@ export interface InkframeSettings {
   imageConnections: ImageConnection[];
   profiles: ModelProfile[];
   llmPresets: LlmPromptPreset[];
-  seededPresetIds?: string[];
   stylePresets: StylePreset[];
   globalCharacters: CharacterCard[];
 }
@@ -326,8 +331,8 @@ export interface DraftCharacterSlot {
 
 export interface PromptDraft {
   profileId: string;
-  llmPresetId?: string;
-  stylePresetId?: string;
+  mode?: WorkflowMode;
+  backendType?: BackendType;
   sizePreset: SizePreset;
   customWidth?: number;
   customHeight?: number;
@@ -726,7 +731,7 @@ export interface StoryboardPanel {
 
 export interface StoryboardPage {
   profileId?: string;
-  stylePresetId?: string;
+  backendType?: BackendType;
   sourceExcerpt?: string;
   sourceSelections?: string[];
   sourceAnchors?: TextAnchor[];

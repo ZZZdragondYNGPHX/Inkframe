@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { findBoundStylePreset } from '../core/presets';
 import { renderStoryboardSvg, storyboardImageSize } from '../core/storyboard';
 import type {
   AnnotationRuntimeEntry,
@@ -95,12 +96,9 @@ const resolvedProfileAndStyle = computed(() => {
   const profileId = props.page?.profileId ?? firstAnn?.draft.profileId ?? '';
   const matchedProfile = props.profiles.find((p) => p.id === profileId);
   const profileName = matchedProfile?.name ?? profileId;
-  const styleId =
-    props.page?.stylePresetId ??
-    firstAnn?.draft.stylePresetId ??
-    matchedProfile?.defaultStylePresetId ??
-    '';
-  const styleName = props.stylePresets.find((s) => s.id === styleId)?.name ?? '';
+  const styleName = matchedProfile
+    ? findBoundStylePreset({ stylePresets: props.stylePresets }, matchedProfile)?.name ?? ''
+    : '';
   return { profileName, styleName };
 });
 

@@ -196,7 +196,7 @@ function cloneStoryboardPage(page: StoryboardPage): StoryboardPage {
     createdAt: page.createdAt,
     updatedAt: page.updatedAt,
     ...(page.profileId ? { profileId: page.profileId } : {}),
-    ...(page.stylePresetId ? { stylePresetId: page.stylePresetId } : {}),
+    ...(page.backendType ? { backendType: page.backendType } : {}),
     ...(page.sourceExcerpt !== undefined ? { sourceExcerpt: page.sourceExcerpt } : {}),
     ...(page.sourceSelections ? { sourceSelections: [...page.sourceSelections] } : {}),
     ...(page.sourceAnchors ? { sourceAnchors: page.sourceAnchors.map((a) => ({ ...a })) } : {}),
@@ -443,6 +443,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             critiqueBusy: cardState.critiqueBusy,
             profiles: settings.profiles,
             stylePresets: settings.stylePresets,
+            llmPresets: settings.llmPresets,
             globalCharacters: settings.globalCharacters,
             chatCharacters: chatSettings.characters,
             onPreviewChange: (open: boolean) => {
@@ -934,9 +935,9 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             excerpt: '',
             profileName:
               settings.profiles.find(
-                (p) => p.id === (settings.comicProfileId || settings.activeProfileId),
+                (p) => p.id === settings.comicProfileId && p.mode === 'comic',
               )?.name ??
-              settings.profiles[0]?.name ??
+              settings.profiles.find((p) => p.mode === 'comic')?.name ??
               '',
           }
         : null;

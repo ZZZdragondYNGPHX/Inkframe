@@ -49,7 +49,7 @@ const emit = defineEmits<{
   annotationConfirm: [];
   annotationConfirmComic: [];
   annotationCancel: [];
-  annotationClearRangeAnchor: [];
+  annotationSelectProfile: [profileId: string];
 }>();
 
 const isMobileViewport = ref(false);
@@ -87,13 +87,18 @@ const navTabs = computed<InkTabItem[]>(() =>
 );
 
 const activeProfileName = computed(
-  () => settings.profiles.find((p) => p.id === settings.activeProfileId)?.name ?? '未选择',
+  () =>
+    settings.profiles.find(
+      (p) => p.id === settings.activeProfileId && p.mode === 'illustration',
+    )?.name ?? '未配置',
 );
 
-const activeComicProfileName = computed(() => {
-  const comicId = settings.comicProfileId || settings.activeProfileId;
-  return settings.profiles.find((p) => p.id === comicId)?.name ?? activeProfileName.value;
-});
+const activeComicProfileName = computed(
+  () =>
+    settings.profiles.find(
+      (p) => p.id === settings.comicProfileId && p.mode === 'comic',
+    )?.name ?? '未配置',
+);
 
 const activeLlmName = computed(
   () => settings.llmConnections.find((c) => c.id === settings.activeLlmConnectionId)?.name ?? '未配置',
@@ -136,8 +141,8 @@ function handleAnnotationCancel(): void {
   emit('annotationCancel');
 }
 
-function handleAnnotationClearRangeAnchor(): void {
-  emit('annotationClearRangeAnchor');
+function handleAnnotationSelectProfile(profileId: string): void {
+  emit('annotationSelectProfile', profileId);
 }
 </script>
 
@@ -185,13 +190,13 @@ function handleAnnotationClearRangeAnchor(): void {
 
             <div class="ink-settings-nav-summary">
               <div class="ink-settings-nav-meta">
-                <span class="ink-settings-nav-meta-label">图片默认</span>
+                <span class="ink-settings-nav-meta-label">默认单图</span>
                 <span class="ink-settings-nav-meta-value" :title="activeProfileName">
                   {{ activeProfileName }}
                 </span>
               </div>
               <div class="ink-settings-nav-meta">
-                <span class="ink-settings-nav-meta-label">漫画默认</span>
+                <span class="ink-settings-nav-meta-label">默认漫画</span>
                 <span class="ink-settings-nav-meta-value" :title="activeComicProfileName">
                   {{ activeComicProfileName }}
                 </span>
@@ -234,7 +239,7 @@ function handleAnnotationClearRangeAnchor(): void {
         @confirm="handleAnnotationConfirm"
         @confirm-comic="handleAnnotationConfirmComic"
         @cancel="handleAnnotationCancel"
-        @clear-range-anchor="handleAnnotationClearRangeAnchor"
+        @select-profile="handleAnnotationSelectProfile"
       />
     </div>
 

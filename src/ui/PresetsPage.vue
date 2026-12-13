@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import type {
-  LlmPresetTargetHint,
+  BackendType,
   LlmPromptPreset,
+  StyleModeScope,
   StylePreset,
+  WorkflowMode,
 } from '../core/types';
-import { DEFAULT_LLM_PRESETS, DEFAULT_STYLE_PRESETS } from '../core/presets';
+import { getComicPlanProtocolPreview } from '../core/comicPlan';
+import {
+  DEFAULT_LLM_PRESETS,
+  DEFAULT_STYLE_PRESETS,
+  matchesLlmPresetForProfile,
+  matchesStylePresetForProfile,
+} from '../core/presets';
 import { getPromptProtocolPreview } from '../core/promptContext';
 import { isServerImagePath } from '../st/files';
 import {
@@ -34,6 +42,12 @@ import {
   copyTextToClipboard,
   createUid,
   downloadJsonFile,
+  formatBackendLabel,
+  formatStyleModeScopeLabel,
+  formatWorkflowModeLabel,
+  isBackendType,
+  isStyleModeScope,
+  isWorkflowMode,
   persistSettings,
   uploadLocalImageFile,
 } from './uiState';
@@ -49,18 +63,22 @@ const subTabs = computed<InkTabItem[]>(() => [
   { id: 'style', label: '画风预设', icon: 'palette', badge: settings.stylePresets.length },
 ]);
 
-const TARGET_HINT_OPTIONS: InkSelectOption<LlmPresetTargetHint>[] = [
-  { value: 'nai', label: 'NovelAI (V4.5 / V5)' },
-  { value: 'anima', label: 'ComfyUI Anima（混合）' },
-  { value: 'moss', label: 'ComfyUI Moss（自然语言）' },
-  { value: 'openai', label: 'OpenAI 兼容（Nano Banana / Grok）' },
-  { value: 'comic', label: '漫画拆镜' },
-  { value: 'custom', label: '自定义 / 通用' },
+const BACKEND_OPTIONS: InkSelectOption<BackendType>[] = [
+  { value: 'nai', label: 'NovelAI' },
+  { value: 'comfyui', label: 'ComfyUI' },
+  { value: 'openai', label: 'OpenAI 兼容' },
 ];
 
-function formatTargetHintBadge(hint: LlmPresetTargetHint): string {
-  return hint === 'comic' ? '漫画' : hint;
-}
+const WORKFLOW_MODE_OPTIONS: InkSelectOption<WorkflowMode>[] = [
+  { value: 'illustration', label: '单图' },
+  { value: 'comic', label: '分镜漫画' },
+];
+
+const STYLE_MODE_SCOPE_OPTIONS: InkSelectOption<StyleModeScope>[] = [
+  { value: 'all', label: '通用' },
+  { value: 'illustration', label: '仅单图' },
+  { value: 'comic', label: '仅分镜漫画' },
+];
 
 // ============================================================================
 // Sub-tab 1: LLM Prompt Presets
@@ -71,7 +89,8 @@ interface LlmPresetDraft {
   isNew: boolean;
   name: string;
   note: string;
-  targetHint: LlmPresetTargetHint;
+  backendType: BackendType;
+  mode: WorkflowMode;
   systemRules: string;
   extraRules: string;
   contextTemplate: string;
@@ -80,7 +99,7 @@ interface LlmPresetDraft {
 const llmPresetDraft = ref<LlmPresetDraft | null>(null);
 const selectedLlmTemplateId = ref('');
 const protocolPreviewOpen = ref(false);
-const protocolPreviewMode = ref<'manual' | 'auto'>('manual');
+const protocolPreviewMode = ref<'manual' | 'auto' | 'comic'>('manual');
 const llmImportOpen = ref(false);
 const llmImportText = ref('');
 const llmImportFileInput = ref<HTMLInputElement | null>(null);
@@ -89,10 +108,13 @@ let llmImportFileToken = 0;
 const LLM_BUILTIN_TEMPLATE_OPTIONS: InkSelectOption<string>[] = DEFAULT_LLM_PRESETS.map((tpl) => ({
   value: tpl.id,
   label: tpl.name,
+  subtitle: `${formatBackendLabel(tpl.backendType)} · ${formatWorkflowModeLabel(tpl.mode)}`,
 }));
 
 const protocolPreviewText = computed(() =>
-  getPromptProtocolPreview(protocolPreviewMode.value),
+  protocolPreviewMode.value === 'comic'
+    ? getComicPlanProtocolPreview()
+    : getPromptProtocolPreview(protocolPreviewMode.value),
 );
 
 function closeLlmImport(): void {
@@ -124,7 +146,8 @@ function startCreateLlmPreset(): void {
     isNew: true,
     name: `提示词预设 ${settings.llmPresets.length + 1}`,
     note: '',
-    targetHint: 'custom',
+    backendType: 'nai',
+    mode: 'illustration',
     systemRules: '',
     extraRules: '',
     contextTemplate:
@@ -140,7 +163,8 @@ function applyLlmBuiltinTemplate(val: string | number): void {
   const tpl = DEFAULT_LLM_PRESETS.find((item) => item.id === templateId);
   if (!tpl) return;
   draft.name = tpl.name;
-  draft.targetHint = tpl.targetHint;
+  draft.backendType = tpl.backendType;
+  draft.mode = tpl.mode;
   draft.note = tpl.note ?? '';
   draft.systemRules = tpl.systemRules;
   draft.extraRules = tpl.extraRules;
@@ -156,7 +180,8 @@ function startEditLlmPreset(preset: LlmPromptPreset): void {
     isNew: false,
     name: preset.name,
     note: preset.note ?? '',
-    targetHint: preset.targetHint,
+    backendType: preset.backendType,
+    mode: preset.mode,
     systemRules: preset.systemRules,
     extraRules: preset.extraRules,
     contextTemplate: preset.contextTemplate,
@@ -168,15 +193,19 @@ function duplicateLlmPreset(preset: LlmPromptPreset): void {
     id: createUid('llm-preset'),
     name: `${preset.name}（副本）`,
     ...(preset.note?.trim() ? { note: preset.note.trim() } : {}),
-    targetHint: preset.targetHint,
+    backendType: preset.backendType,
+    mode: preset.mode,
     systemRules: preset.systemRules,
     extraRules: preset.extraRules,
     contextTemplate: preset.contextTemplate,
   };
   settings.llmPresets.push(copy);
-  if (persistSettings(toast)) {
-    toast.success(`已复制「${copy.name}」`);
+  if (!persistSettings(toast)) {
+    const addedIdx = settings.llmPresets.findIndex((p) => p.id === copy.id);
+    if (addedIdx >= 0) settings.llmPresets.splice(addedIdx, 1);
+    return;
   }
+  toast.success(`已复制「${copy.name}」`);
 }
 
 function saveLlmPresetDraft(): void {
@@ -187,7 +216,8 @@ function saveLlmPresetDraft(): void {
     id: draft.id,
     name: draft.name.trim() || '未命名预设',
     ...(trimmedNote ? { note: trimmedNote } : {}),
-    targetHint: draft.targetHint,
+    backendType: draft.backendType,
+    mode: draft.mode,
     systemRules: draft.systemRules,
     extraRules: draft.extraRules,
     contextTemplate: draft.contextTemplate,
@@ -195,8 +225,23 @@ function saveLlmPresetDraft(): void {
 
   const idx = settings.llmPresets.findIndex((p) => p.id === next.id);
   const previous = idx >= 0 ? { ...settings.llmPresets[idx]! } : null;
+  const prevProfileLlmBindings = settings.profiles.map((profile) => ({
+    profile,
+    llmPresetId: profile.llmPresetId,
+  }));
   if (idx >= 0) {
     settings.llmPresets.splice(idx, 1, next);
+    for (const profile of settings.profiles) {
+      if (
+        profile.llmPresetId === next.id &&
+        !matchesLlmPresetForProfile(next, profile.backendType, profile.mode)
+      ) {
+        profile.llmPresetId =
+          settings.llmPresets.find((p) =>
+            matchesLlmPresetForProfile(p, profile.backendType, profile.mode),
+          )?.id ?? '';
+      }
+    }
   } else {
     settings.llmPresets.push(next);
   }
@@ -207,6 +252,9 @@ function saveLlmPresetDraft(): void {
     } else if (idx === -1) {
       const addedIdx = settings.llmPresets.findIndex((p) => p.id === next.id);
       if (addedIdx >= 0) settings.llmPresets.splice(addedIdx, 1);
+    }
+    for (const entry of prevProfileLlmBindings) {
+      entry.profile.llmPresetId = entry.llmPresetId;
     }
     return;
   }
@@ -225,21 +273,34 @@ async function deleteLlmPreset(preset: LlmPromptPreset): Promise<void> {
   if (!accepted) return;
 
   const idx = settings.llmPresets.findIndex((p) => p.id === preset.id);
+  const removed = idx >= 0 ? settings.llmPresets[idx]! : null;
+  const prevProfileLlmBindings = settings.profiles.map((profile) => ({
+    profile,
+    llmPresetId: profile.llmPresetId,
+  }));
   if (idx >= 0) settings.llmPresets.splice(idx, 1);
 
-  const fallbackId =
-    settings.llmPresets.find((p) => p.targetHint !== 'comic')?.id ?? '';
   for (const profile of settings.profiles) {
     if (profile.llmPresetId === preset.id) {
-      profile.llmPresetId = fallbackId;
+      profile.llmPresetId =
+        settings.llmPresets.find((p) =>
+          matchesLlmPresetForProfile(p, profile.backendType, profile.mode),
+        )?.id ?? '';
     }
+  }
+  if (!persistSettings(toast)) {
+    if (removed && idx >= 0) {
+      settings.llmPresets.splice(idx, 0, removed);
+    }
+    for (const entry of prevProfileLlmBindings) {
+      entry.profile.llmPresetId = entry.llmPresetId;
+    }
+    return;
   }
   if (llmPresetDraft.value?.id === preset.id) {
     llmPresetDraft.value = null;
   }
-  if (persistSettings(toast)) {
-    toast.success(`已删除「${preset.name}」`);
-  }
+  toast.success(`已删除「${preset.name}」`);
 }
 
 async function exportLlmPresets(single?: LlmPromptPreset): Promise<void> {
@@ -279,16 +340,12 @@ function parseImportedLlmPresets(raw: string): LlmPromptPreset[] {
     ) {
       throw new Error('缺少必要字段');
     }
-    const rawHint = obj.targetHint;
-    const targetHint: LlmPresetTargetHint =
-      rawHint === 'nai' ||
-      rawHint === 'anima' ||
-      rawHint === 'moss' ||
-      rawHint === 'openai' ||
-      rawHint === 'comic' ||
-      rawHint === 'custom'
-        ? rawHint
-        : 'custom';
+    if (!isBackendType(obj.backendType)) {
+      throw new Error('缺少或非法的 backendType 字段（仅支持 nai / comfyui / openai）');
+    }
+    if (!isWorkflowMode(obj.mode)) {
+      throw new Error('缺少或非法的 mode 字段（仅支持 illustration / comic）');
+    }
     let id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : createUid('llm-preset');
     if (existingIds.has(id)) {
       id = createUid('llm-preset');
@@ -299,7 +356,8 @@ function parseImportedLlmPresets(raw: string): LlmPromptPreset[] {
       id,
       name: obj.name.trim() || '导入预设',
       ...(note ? { note } : {}),
-      targetHint,
+      backendType: obj.backendType,
+      mode: obj.mode,
       systemRules: obj.systemRules,
       extraRules: typeof obj.extraRules === 'string' ? obj.extraRules : '',
       contextTemplate: obj.contextTemplate,
@@ -315,12 +373,15 @@ function submitLlmImport(rawText?: string): void {
   }
   try {
     const imported = parseImportedLlmPresets(source);
+    const prevLength = settings.llmPresets.length;
     settings.llmPresets.push(...imported);
-    if (persistSettings(toast)) {
-      toast.success(`已导入 ${imported.length} 套提示词预设`);
-      llmImportText.value = '';
-      closeLlmImport();
+    if (!persistSettings(toast)) {
+      settings.llmPresets.splice(prevLength, imported.length);
+      return;
     }
+    toast.success(`已导入 ${imported.length} 套提示词预设`);
+    llmImportText.value = '';
+    closeLlmImport();
   } catch (error) {
     toast.error(`导入失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -350,6 +411,8 @@ interface StylePresetDraft {
   id: string;
   isNew: boolean;
   name: string;
+  backendType: BackendType;
+  modeScope: StyleModeScope;
   coverImage?: string;
   positivePrefix: string;
   positiveSuffix: string;
@@ -367,6 +430,7 @@ const STYLE_BUILTIN_TEMPLATE_OPTIONS: InkSelectOption<string>[] = DEFAULT_STYLE_
   (tpl) => ({
     value: tpl.id,
     label: tpl.name,
+    subtitle: `${formatBackendLabel(tpl.backendType)} · ${formatStyleModeScopeLabel(tpl.modeScope)}`,
   }),
 );
 const coverUploadInput = ref<HTMLInputElement | null>(null);
@@ -443,6 +507,8 @@ function startCreateStylePreset(): void {
     id: createUid('style'),
     isNew: true,
     name: `画风 ${settings.stylePresets.length + 1}`,
+    backendType: 'nai',
+    modeScope: 'all',
     positivePrefix: '',
     positiveSuffix: '',
     negativePrompt: '',
@@ -456,10 +522,24 @@ function applyStyleBuiltinTemplate(val: string | number): void {
   if (!draft || !draft.isNew) return;
   const tpl = DEFAULT_STYLE_PRESETS.find((item) => item.id === templateId);
   if (!tpl) return;
+  bumpCoverActionToken();
+  cancelPreviewGeneration();
   draft.name = tpl.name;
+  draft.backendType = tpl.backendType;
+  draft.modeScope = tpl.modeScope;
   draft.positivePrefix = tpl.positivePrefix;
   draft.positiveSuffix = tpl.positiveSuffix;
   draft.negativePrompt = tpl.negativePrompt;
+}
+
+function handleStyleBackendChange(val: string | number): void {
+  const draft = stylePresetDraft.value;
+  if (!draft) return;
+  const nextBackend = val as BackendType;
+  if (draft.backendType === nextBackend) return;
+  bumpCoverActionToken();
+  cancelPreviewGeneration();
+  draft.backendType = nextBackend;
 }
 
 function startEditStylePreset(preset: StylePreset): void {
@@ -474,6 +554,8 @@ function startEditStylePreset(preset: StylePreset): void {
     id: preset.id,
     isNew: false,
     name: preset.name,
+    backendType: preset.backendType,
+    modeScope: preset.modeScope,
     coverImage: preset.coverImage,
     positivePrefix: preset.positivePrefix,
     positiveSuffix: preset.positiveSuffix,
@@ -485,6 +567,8 @@ function duplicateStylePreset(preset: StylePreset): void {
   const copy: StylePreset = {
     id: createUid('style'),
     name: `${preset.name}（副本）`,
+    backendType: preset.backendType,
+    modeScope: preset.modeScope,
     ...(preset.coverImage && isServerImagePath(preset.coverImage)
       ? { coverImage: preset.coverImage }
       : {}),
@@ -493,9 +577,12 @@ function duplicateStylePreset(preset: StylePreset): void {
     negativePrompt: preset.negativePrompt,
   };
   settings.stylePresets.push(copy);
-  if (persistSettings(toast)) {
-    toast.success(`已复制「${copy.name}」`);
+  if (!persistSettings(toast)) {
+    const addedIdx = settings.stylePresets.findIndex((p) => p.id === copy.id);
+    if (addedIdx >= 0) settings.stylePresets.splice(addedIdx, 1);
+    return;
   }
+  toast.success(`已复制「${copy.name}」`);
 }
 
 function saveStylePresetDraft(): void {
@@ -507,6 +594,8 @@ function saveStylePresetDraft(): void {
   const next: StylePreset = {
     id: draft.id,
     name: draft.name.trim() || '未命名画风',
+    backendType: draft.backendType,
+    modeScope: draft.modeScope,
     ...(coverImage ? { coverImage } : {}),
     positivePrefix: draft.positivePrefix,
     positiveSuffix: draft.positiveSuffix,
@@ -515,8 +604,23 @@ function saveStylePresetDraft(): void {
 
   const idx = settings.stylePresets.findIndex((p) => p.id === next.id);
   const previous = idx >= 0 ? { ...settings.stylePresets[idx]! } : null;
+  const prevProfileStyleBindings = settings.profiles.map((profile) => ({
+    profile,
+    defaultStylePresetId: profile.defaultStylePresetId,
+  }));
   if (idx >= 0) {
     settings.stylePresets.splice(idx, 1, next);
+    for (const profile of settings.profiles) {
+      if (
+        profile.defaultStylePresetId === next.id &&
+        !matchesStylePresetForProfile(next, profile.backendType, profile.mode)
+      ) {
+        profile.defaultStylePresetId =
+          settings.stylePresets.find((s) =>
+            matchesStylePresetForProfile(s, profile.backendType, profile.mode),
+          )?.id ?? '';
+      }
+    }
   } else {
     settings.stylePresets.push(next);
   }
@@ -527,6 +631,9 @@ function saveStylePresetDraft(): void {
     } else if (idx === -1) {
       const addedIdx = settings.stylePresets.findIndex((p) => p.id === next.id);
       if (addedIdx >= 0) settings.stylePresets.splice(addedIdx, 1);
+    }
+    for (const entry of prevProfileStyleBindings) {
+      entry.profile.defaultStylePresetId = entry.defaultStylePresetId;
     }
     return;
   }
@@ -545,20 +652,34 @@ async function deleteStylePreset(preset: StylePreset): Promise<void> {
   if (!accepted) return;
 
   const idx = settings.stylePresets.findIndex((p) => p.id === preset.id);
+  const removed = idx >= 0 ? settings.stylePresets[idx]! : null;
+  const prevProfileStyleBindings = settings.profiles.map((profile) => ({
+    profile,
+    defaultStylePresetId: profile.defaultStylePresetId,
+  }));
   if (idx >= 0) settings.stylePresets.splice(idx, 1);
 
-  const fallbackId = settings.stylePresets[0]?.id ?? '';
   for (const profile of settings.profiles) {
     if (profile.defaultStylePresetId === preset.id) {
-      profile.defaultStylePresetId = fallbackId;
+      profile.defaultStylePresetId =
+        settings.stylePresets.find((s) =>
+          matchesStylePresetForProfile(s, profile.backendType, profile.mode),
+        )?.id ?? '';
     }
+  }
+  if (!persistSettings(toast)) {
+    if (removed && idx >= 0) {
+      settings.stylePresets.splice(idx, 0, removed);
+    }
+    for (const entry of prevProfileStyleBindings) {
+      entry.profile.defaultStylePresetId = entry.defaultStylePresetId;
+    }
+    return;
   }
   if (stylePresetDraft.value?.id === preset.id) {
     closeStyleEditor();
   }
-  if (persistSettings(toast)) {
-    toast.success(`已删除「${preset.name}」`);
-  }
+  toast.success(`已删除「${preset.name}」`);
 }
 
 async function handleCoverFileChange(event: Event): Promise<void> {
@@ -614,6 +735,8 @@ async function handleGenerateStylePreview(): Promise<void> {
   const stylePayload: StylePreset = {
     id: draft.id,
     name: draft.name.trim() || '画风试画',
+    backendType: draft.backendType,
+    modeScope: draft.modeScope,
     positivePrefix: draft.positivePrefix,
     positiveSuffix: draft.positiveSuffix,
     negativePrompt: draft.negativePrompt,
@@ -687,6 +810,12 @@ function parseImportedStylePresets(raw: string): StylePreset[] {
     ) {
       throw new Error('缺少必要字段');
     }
+    if (!isBackendType(obj.backendType)) {
+      throw new Error('缺少或非法的 backendType 字段（仅支持 nai / comfyui / openai）');
+    }
+    if (!isStyleModeScope(obj.modeScope)) {
+      throw new Error('缺少或非法的 modeScope 字段（仅支持 all / illustration / comic）');
+    }
     let id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : createUid('style');
     if (existingIds.has(id)) {
       id = createUid('style');
@@ -699,6 +828,8 @@ function parseImportedStylePresets(raw: string): StylePreset[] {
     return {
       id,
       name: obj.name.trim() || '导入画风',
+      backendType: obj.backendType,
+      modeScope: obj.modeScope,
       ...(coverImage ? { coverImage } : {}),
       positivePrefix: obj.positivePrefix,
       positiveSuffix: typeof obj.positiveSuffix === 'string' ? obj.positiveSuffix : '',
@@ -715,12 +846,15 @@ function submitStyleImport(rawText?: string): void {
   }
   try {
     const imported = parseImportedStylePresets(source);
+    const prevLength = settings.stylePresets.length;
     settings.stylePresets.push(...imported);
-    if (persistSettings(toast)) {
-      toast.success(`已导入 ${imported.length} 套画风预设`);
-      styleImportText.value = '';
-      closeStyleImport();
+    if (!persistSettings(toast)) {
+      settings.stylePresets.splice(prevLength, imported.length);
+      return;
     }
+    toast.success(`已导入 ${imported.length} 套画风预设`);
+    styleImportText.value = '';
+    closeStyleImport();
   } catch (error) {
     toast.error(`导入失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -808,17 +942,27 @@ onBeforeUnmount(() => {
           @update:model-value="applyLlmBuiltinTemplate"
         />
 
+        <InkInput
+          v-model="llmPresetDraft.name"
+          label="预设名称"
+          placeholder="例如：NAI V5 精修"
+          data-ink-input="llm-preset-name"
+        />
+
         <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="llmPresetDraft.name"
-            label="预设名称"
-            placeholder="例如：NAI V5 精修"
+          <InkSelect
+            :model-value="llmPresetDraft.backendType"
+            :options="BACKEND_OPTIONS"
+            label="目标生图后端"
+            data-ink-select="llm-preset-backend"
+            @update:model-value="(val) => { if (llmPresetDraft) llmPresetDraft.backendType = val as BackendType; }"
           />
           <InkSelect
-            :model-value="llmPresetDraft.targetHint"
-            :options="TARGET_HINT_OPTIONS"
-            label="目标模型"
-            @update:model-value="(val) => { if (llmPresetDraft) llmPresetDraft.targetHint = val as LlmPresetTargetHint; }"
+            :model-value="llmPresetDraft.mode"
+            :options="WORKFLOW_MODE_OPTIONS"
+            label="创作模式"
+            data-ink-select="llm-preset-mode"
+            @update:model-value="(val) => { if (llmPresetDraft) llmPresetDraft.mode = val as WorkflowMode; }"
           />
         </div>
 
@@ -890,7 +1034,7 @@ onBeforeUnmount(() => {
           label="粘贴 JSON"
           monospace
           :rows="8"
-          placeholder='{"name": "我的预设", "targetHint": "nai", "systemRules": "...", "contextTemplate": "..."}'
+          placeholder='{"name": "我的预设", "backendType": "nai", "mode": "illustration", "systemRules": "...", "contextTemplate": "..."}'
         />
 
         <template #footer>
@@ -916,7 +1060,7 @@ onBeforeUnmount(() => {
               data-ink-protocol-mode="manual"
               @click="protocolPreviewMode = 'manual'"
             >
-              手动标注
+              单图手动
             </button>
             <button
               type="button"
@@ -925,7 +1069,16 @@ onBeforeUnmount(() => {
               data-ink-protocol-mode="auto"
               @click="protocolPreviewMode = 'auto'"
             >
-              自动选句
+              单图自动
+            </button>
+            <button
+              type="button"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': protocolPreviewMode === 'comic' }"
+              data-ink-protocol-mode="comic"
+              @click="protocolPreviewMode = 'comic'"
+            >
+              分镜漫画
             </button>
           </div>
         </template>
@@ -990,7 +1143,12 @@ onBeforeUnmount(() => {
             <div class="ink-list-main">
               <div class="ink-list-title-line">
                 <span class="ink-list-title">{{ preset.name }}</span>
-                <span class="ink-badge ink-badge--info">{{ formatTargetHintBadge(preset.targetHint) }}</span>
+                <span class="ink-badge ink-badge--info" data-ink-badge="llm-backend">
+                  {{ formatBackendLabel(preset.backendType) }}
+                </span>
+                <span class="ink-badge ink-badge--accent" data-ink-badge="llm-mode">
+                  {{ formatWorkflowModeLabel(preset.mode) }}
+                </span>
               </div>
               <div v-if="preset.note" class="ink-list-meta">
                 <span>{{ preset.note }}</span>
@@ -1079,7 +1237,25 @@ onBeforeUnmount(() => {
           v-model="stylePresetDraft.name"
           label="画风名称"
           placeholder="例如：轻小说厚涂 / 暖调水彩"
+          data-ink-input="style-preset-name"
         />
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkSelect
+            :model-value="stylePresetDraft.backendType"
+            :options="BACKEND_OPTIONS"
+            label="目标生图后端"
+            data-ink-select="style-preset-backend"
+            @update:model-value="handleStyleBackendChange"
+          />
+          <InkSelect
+            :model-value="stylePresetDraft.modeScope"
+            :options="STYLE_MODE_SCOPE_OPTIONS"
+            label="适用模式"
+            data-ink-select="style-preset-mode-scope"
+            @update:model-value="(val) => { if (stylePresetDraft) stylePresetDraft.modeScope = val as StyleModeScope; }"
+          />
+        </div>
 
         <!-- Cover Preview Section -->
         <div class="ink-media-field" data-ink-style-cover-editor>
@@ -1254,7 +1430,7 @@ onBeforeUnmount(() => {
           label="粘贴 JSON"
           monospace
           :rows="8"
-          placeholder='{"name": "水彩插画", "positivePrefix": "...", "positiveSuffix": "", "negativePrompt": "..."}'
+          placeholder='{"name": "水彩插画", "backendType": "nai", "modeScope": "all", "positivePrefix": "...", "positiveSuffix": "", "negativePrompt": "..."}'
         />
 
         <template #footer>
@@ -1342,7 +1518,14 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ink-style-card-foot">
-              <span class="ink-style-card-name" :title="preset.name">{{ preset.name }}</span>
+              <div class="ink-style-card-info">
+                <span class="ink-style-card-name" :title="preset.name">{{ preset.name }}</span>
+                <div class="ink-style-card-badges">
+                  <span class="ink-badge ink-badge--info" data-ink-badge="style-scope">
+                    {{ formatBackendLabel(preset.backendType) }} · {{ formatStyleModeScopeLabel(preset.modeScope) }}
+                  </span>
+                </div>
+              </div>
               <div class="ink-style-card-actions">
                 <InkButton
                   variant="ghost"
