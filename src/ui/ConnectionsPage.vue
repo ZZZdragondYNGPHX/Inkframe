@@ -1189,7 +1189,7 @@ const isInSubPage = computed(() =>
             label="API Key（本机保存）"
             placeholder="sk-..."
             autocomplete="off"
-            hint="仅存本机浏览器，不随设置导出"
+            hint="仅存本机，不随设置导出"
             data-ink-input="llm-secret"
           />
         </div>
@@ -1250,7 +1250,7 @@ const isInSubPage = computed(() =>
       <InkSwitch
         v-model="llmDraft.stream"
         label="流式接收响应"
-        description="推荐开启，减少网关超时"
+        description="推荐开启，防网关超时"
       />
 
       <div class="ink-editor-grid ink-editor-grid--3">
@@ -1336,7 +1336,7 @@ const isInSubPage = computed(() =>
           label="NovelAI API Key / Persistent Token"
           placeholder="pst-..."
           autocomplete="off"
-          hint="仅存本机浏览器，不随设置导出"
+          hint="仅存本机，不随设置导出"
           data-ink-input="nai-secret"
         />
         <InkInput
@@ -1456,7 +1456,7 @@ const isInSubPage = computed(() =>
           label="本机鉴权值（可选）"
           placeholder="Bearer xxx 或密钥值"
           autocomplete="off"
-          hint="仅存本机浏览器，不随设置导出"
+          hint="仅存本机，不随设置导出"
           data-ink-input="comfy-secret"
         />
       </div>
@@ -1526,7 +1526,7 @@ const isInSubPage = computed(() =>
           label="API Key（本机保存）"
           placeholder="sk-..."
           autocomplete="off"
-          hint="仅存本机浏览器，不随设置导出"
+          hint="仅存本机，不随设置导出"
           data-ink-input="openai-secret"
         />
         <InkInput

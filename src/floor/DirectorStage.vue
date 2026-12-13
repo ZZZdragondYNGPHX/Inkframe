@@ -22,6 +22,7 @@ import {
   clampStageCoord,
   createDefaultShotSpec,
   getBackendCapabilities,
+  resolveDefaultUseCoords,
   resolveShotCharCenters,
   snapNaiV45Coord,
   summarizeShotSpec,
@@ -123,7 +124,7 @@ const displayShot = computed<ShotSpec>(() => {
   if (props.shot) return props.shot;
   return createDefaultShotSpec(props.characters, {
     previousShot: props.previousShot,
-    useCoords: settings.directorUseCoordsByDefault ?? true,
+    useCoords: resolveDefaultUseCoords(props.profile, settings.directorUseCoordsByDefault),
   });
 });
 
@@ -1018,7 +1019,7 @@ onBeforeUnmount(() => {
         <InkSwitch
           :model-value="displayShot.useCoords"
           label="使用原生坐标站位"
-          description="支持原生坐标的后端将按舞台坐标定位角色"
+          description="按舞台坐标定位角色"
           @update:model-value="setUseCoords"
         />
       </div>

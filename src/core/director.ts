@@ -46,6 +46,13 @@ export function getBackendCapabilities(profile: ModelProfile, connection?: Image
   };
 }
 
+export function resolveDefaultUseCoords(profile?: ModelProfile, globalDefault?: boolean): boolean {
+  if (profile?.backendType === 'nai' && profile.naiParams?.useCoords !== undefined) {
+    return profile.naiParams.useCoords;
+  }
+  return globalDefault ?? true;
+}
+
 export function clampStageCoord(v: number): number {
   return Number.isNaN(v) ? 0.5 : Math.min(0.95, Math.max(0.05, v));
 }

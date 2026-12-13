@@ -67,6 +67,7 @@ const illustrationProfileOptions = computed<InkSelectOption<string>[]>(() =>
       value: profile.id,
       label: profile.name,
       subtitle: formatBackendLabel(profile.backendType),
+      thumbnail: profile.coverImage,
     })),
 );
 
@@ -77,6 +78,7 @@ const comicProfileOptions = computed<InkSelectOption<string>[]>(() =>
       value: profile.id,
       label: profile.name,
       subtitle: formatBackendLabel(profile.backendType),
+      thumbnail: profile.coverImage,
     })),
 );
 
@@ -360,11 +362,11 @@ async function handleImportFile(event: Event): Promise<void> {
         <InkSelect
           :model-value="settings.activeLlmConnectionId"
           :options="llmConnectionOptions"
-          label="提示词 LLM"
+          label="提示词模型"
           :placeholder="
             settings.llmConnections.length === 0
               ? '请先新增 LLM 连接'
-              : '选择渠道...'
+              : '选择提示词模型…'
           "
           empty-text="请先新增 LLM 连接"
           data-ink-select="default-llm"
@@ -376,10 +378,10 @@ async function handleImportFile(event: Event): Promise<void> {
           label="默认单图方案"
           :placeholder="
             illustrationProfileOptions.length === 0
-              ? '请先在模型方案新建单图方案'
-              : '选择单图方案...'
+              ? '请先新建单图方案'
+              : '选择单图方案…'
           "
-          empty-text="请先在模型方案新建单图方案"
+          empty-text="请先新建单图方案"
           data-ink-select="default-profile"
           @update:model-value="handleActiveProfileChange"
         />
@@ -389,10 +391,10 @@ async function handleImportFile(event: Event): Promise<void> {
           label="默认漫画方案"
           :placeholder="
             comicProfileOptions.length === 0
-              ? '请先在模型方案新建分镜漫画方案'
-              : '选择分镜漫画方案...'
+              ? '请先新建漫画方案'
+              : '选择漫画方案…'
           "
-          empty-text="请先在模型方案新建分镜漫画方案"
+          empty-text="请先新建漫画方案"
           data-ink-select="default-comic-profile"
           @update:model-value="handleComicProfileChange"
         />
@@ -406,7 +408,7 @@ async function handleImportFile(event: Event): Promise<void> {
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.autoSelectOnAssistantMessage"
-          label="回复后自动选句写词"
+          label="回复后自动写词"
           data-ink-switch="auto-select-global"
           @update:model-value="handleAutoSelectGlobalChange"
         />
@@ -434,9 +436,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">当前聊天 · 自动选句</span>
+          <span class="ink-setting-label">本聊 · 自动写词</span>
         </div>
-        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天自动选句">
+        <div class="ink-segmented" role="radiogroup" aria-label="本聊自动写词">
           <button
             v-for="item in TRI_STATE_OPTIONS"
             :key="item.value"
@@ -458,7 +460,7 @@ async function handleImportFile(event: Event): Promise<void> {
         <InkSwitch
           :model-value="settings.autoGenerateAfterPrompt"
           label="写词后自动生图"
-          description="关闭时停留在草稿态"
+          description="关闭时仅生成草稿"
           data-ink-switch="auto-generate-global"
           @update:model-value="handleAutoGenerateGlobalChange"
         />
@@ -466,9 +468,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">当前聊天 · 自动生图</span>
+          <span class="ink-setting-label">本聊 · 自动生图</span>
         </div>
-        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天自动生图">
+        <div class="ink-segmented" role="radiogroup" aria-label="本聊自动生图">
           <button
             v-for="item in TRI_STATE_OPTIONS"
             :key="item.value"
@@ -489,13 +491,13 @@ async function handleImportFile(event: Event): Promise<void> {
 
     <!-- 2b. V2 Visual Continuity & Director Stage -->
     <section class="ink-section" data-ink-section="v2-director">
-      <h3 class="ink-section-title">视觉连续性与导演台</h3>
+      <h3 class="ink-section-title">视觉连续性</h3>
 
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.continuityEnabled ?? true"
-          label="启用因果视觉账本与跨楼联动"
-          description="追踪服装、道具与场景变化，前文改写或切 swipe 时自动标记受影响插画"
+          label="视觉账本联动"
+          description="追踪服装与场景变化，前文改写或切分支时自动标出受影响插画"
           data-ink-switch="continuity-enabled"
           @update:model-value="handleContinuityGlobalChange"
         />
@@ -503,9 +505,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">当前聊天 · 视觉账本</span>
+          <span class="ink-setting-label">本聊 · 视觉账本</span>
         </div>
-        <div class="ink-segmented" role="radiogroup" aria-label="当前聊天视觉账本">
+        <div class="ink-segmented" role="radiogroup" aria-label="本聊视觉账本">
           <button
             v-for="item in TRI_STATE_OPTIONS"
             :key="item.value"
@@ -526,8 +528,8 @@ async function handleImportFile(event: Event): Promise<void> {
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="settings.directorUseCoordsByDefault ?? true"
-          label="导演台默认启用原生站位坐标"
-          description="在支持空间坐标的后端（如 NovelAI V4.5 / V5）下自动注入角色站位中心"
+          label="默认启用角色坐标"
+          description="方案未单独指定时，自动为支持坐标的后端注入站位"
           data-ink-switch="director-coords-default"
           @update:model-value="handleDirectorCoordsDefaultChange"
         />
@@ -536,7 +538,7 @@ async function handleImportFile(event: Event): Promise<void> {
       <div class="ink-setting-row">
         <InkSwitch
           :model-value="Boolean(settings.autoAttachCharacterRefs)"
-          label="生图时自动挂载角色基准参考图"
+          label="自动挂载角色参考图"
           description="部分后端参考图额外计费，按需开启"
           data-ink-switch="auto-attach-char-refs"
           @update:model-value="handleAutoAttachCharacterRefsChange"
@@ -548,8 +550,8 @@ async function handleImportFile(event: Event): Promise<void> {
     <section class="ink-section">
       <div class="ink-setting-row">
         <div class="ink-setting-info">
-          <span class="ink-setting-label">前文上下文楼数</span>
-          <span class="ink-setting-desc">0 为仅看本楼</span>
+          <span class="ink-setting-label">上下文楼数</span>
+          <span class="ink-setting-desc">0 为仅读本楼</span>
         </div>
         <div class="ink-range-wrap">
           <input
@@ -559,7 +561,7 @@ async function handleImportFile(event: Event): Promise<void> {
             max="5"
             step="1"
             :value="settings.contextPreviousMessages"
-            aria-label="前文上下文楼数"
+            aria-label="上下文楼数"
             data-ink-range="context-messages"
             @input="handleContextMessagesChange"
           />

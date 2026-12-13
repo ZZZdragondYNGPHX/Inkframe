@@ -51,7 +51,7 @@ export function buildNaiPayload(request: GenerateImageRequest) {
     : joinPromptParts(request.prompt.positive, ...allCaptions.slice(captions.length).map(slot => slot.positive));
   const negative = medium ? NAI_V5_HEAVY_UC : request.prompt.negative;
   const seed = normalizeNaiSeed(request.seed);
-  const useCoords = !!request.shot?.useCoords && captions.some(slot => slot.center);
+  const useCoords = (request.shot ? Boolean(request.shot.useCoords) : Boolean(params.useCoords)) && captions.some(slot => slot.center);
   const centers = captions.map(slot => [useCoords && slot.center ? normalizeShotSubjectCenter(slot.center, model) : { x: 0.5, y: 0.5 }]);
   const action = mask ? 'infill' : base ? 'img2img' : 'generate';
   return { input: positive, model, action, parameters: {
@@ -59,13 +59,16 @@ export function buildNaiPayload(request: GenerateImageRequest) {
     seed, extra_noise_seed: seed, n_samples: 1, steps: medium ? 14 : params.steps, scale: params.scale,
     sampler: medium ? 'k_euler_ancestral' : params.sampler, cfg_rescale: medium ? 0 : params.cfgRescale,
     noise_schedule: params.noiseSchedule, ...(v5 ? { straight_alpha: true } : {}),
-    legacy: false, legacy_v3_extend: false, dynamic_thresholding: false,
+    ...(!v5 && params.varietyBoost === true ? {
+      skip_cfg_above_sigma: 58 * Math.sqrt((request.dimensions.width * request.dimensions.height) / (832 * 1216)),
+    } : {}),
+    legacy: false, legacy_v3_extend: false, dynamic_thresholding: Boolean(params.decrisper),
     deliberate_euler_ancestral_bug: false, prefer_brownian: true,
     sm: false, sm_dyn: false, add_original_image: true, controlnet_strength: 1,
     negative_prompt: negative, ucPreset: medium ? 2 : 0, qualityToggle: false,
     ...(useCoords ? { use_coords: true } : {}),
     v4_prompt: { caption: { base_caption: positive, char_captions: captions.map((slot, i) => ({ char_caption: slot.positive, centers: centers[i]! })) }, use_coords: useCoords, use_order: true },
-    v4_negative_prompt: { caption: { base_caption: negative, char_captions: captions.map((slot, i) => ({ char_caption: medium ? '' : slot.negative, centers: centers[i]! })) }, legacy_uc: false },
+    v4_negative_prompt: { caption: { base_caption: negative, char_captions: captions.map((slot, i) => ({ char_caption: medium ? '' : slot.negative, centers: centers[i]! })) }, legacy_uc: !v5 && Boolean(params.legacyUc) },
     ...(precise.length ? {
       director_reference_images: precise.map(ref => ref.base64),
       director_reference_descriptions: precise.map(({ role }) => {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { findBoundStylePreset } from '../core/presets';
 import type { ModelProfile } from '../core/types';
+import { isServerImagePath } from '../st/files';
 import { settings } from '../state/settings';
 import { InkButton, SvgIcon } from '../ui/components';
 import { formatBackendLabel, formatWorkflowModeLabel } from '../ui/uiState';
@@ -59,7 +60,16 @@ const idleHint = computed(() => {
 
 const profileMenuOpen = ref(false);
 const profileMenuContainerRef = ref<HTMLElement | null>(null);
+const brokenCovers = reactive<Record<string, boolean>>({});
 let detachDismissListeners: (() => void) | null = null;
+
+function hasValidCover(path: string | undefined): boolean {
+  return Boolean(path && isServerImagePath(path) && !brokenCovers[path]);
+}
+
+function markCoverBroken(path: string | undefined): void {
+  if (path) brokenCovers[path] = true;
+}
 
 function closeProfileMenu(): void {
   profileMenuOpen.value = false;
@@ -211,6 +221,14 @@ onBeforeUnmount(() => {
                 :data-ink-ann-profile-option="profile.id"
                 @click="handleSelectProfile(profile.id)"
               >
+                <img
+                  v-if="hasValidCover(profile.coverImage)"
+                  class="ink-ann-profile-option-thumb"
+                  :src="profile.coverImage"
+                  :alt="profile.name"
+                  loading="lazy"
+                  @error="markCoverBroken(profile.coverImage)"
+                />
                 <span class="ink-ann-profile-option-main">
                   <span class="ink-ann-profile-option-name">{{ profile.name }}</span>
                   <span class="ink-ann-profile-option-meta">

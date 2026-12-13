@@ -103,7 +103,7 @@ export type NaiSampler =
   | 'k_dpmpp_sde'
   | 'ddim';
 
-export type NaiNoiseSchedule = 'karras' | 'exponential' | 'polyexponential';
+export type NaiNoiseSchedule = 'native' | 'karras' | 'exponential' | 'polyexponential';
 
 export interface NaiSamplingParams {
   model: NaiModelId;
@@ -113,7 +113,10 @@ export interface NaiSamplingParams {
   sampler: NaiSampler;
   noiseSchedule: NaiNoiseSchedule;
   useCharCaptions: boolean;
+  useCoords?: boolean;
+  legacyUc?: boolean;
   varietyBoost?: boolean;
+  decrisper?: boolean;
   seed?: number;
 }
 
@@ -137,6 +140,7 @@ export interface OpenAiImageParams {
 export interface ModelProfile {
   id: string;
   name: string;
+  coverImage?: string;
   backendType: BackendType;
   mode: WorkflowMode;
   connectionId: string;
@@ -170,7 +174,6 @@ export interface LlmPromptPreset {
 export interface StylePreset {
   id: string;
   name: string;
-  coverImage?: string;
   builtin?: boolean;
   backendType: BackendType;
   modeScope: StyleModeScope;
@@ -393,11 +396,14 @@ export interface GenerationParamsSnapshot {
     sampler: NaiSampler;
     noiseSchedule: NaiNoiseSchedule;
     useCharCaptions: boolean;
+    useCoords?: boolean;
+    legacyUc?: boolean;
     varietyBoost?: boolean;
+    decrisper?: boolean;
   };
 }
 
-export type ImageHistorySource = 'floor' | 'style-preview';
+export type ImageHistorySource = 'floor' | 'profile-preview' | 'style-preview';
 
 export interface ImageHistoryEntry {
   id: string;

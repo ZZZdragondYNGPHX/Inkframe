@@ -865,7 +865,7 @@ async function handleExportHtml(): Promise<void> {
                 v-if="book.entries.length === 0"
                 icon="book"
                 title="当前聊天暂无可阅读的正文"
-                description="进入对话并生成定稿插画后，可在此直接以精装插画本形态沉浸重温。"
+                description="生成定稿插画后，可在此以插画本形态浏览。"
               />
 
               <template v-else>
@@ -1035,7 +1035,7 @@ async function handleExportHtml(): Promise<void> {
             v-if="!activeCutinPlate"
             icon="film"
             title="本篇故事还没有定稿插画"
-            description="在聊天楼层完成选图定稿后，即可使用逐镜放映沉浸浏览全部画面。"
+            description="完成选图定稿后即可逐镜放映。"
           />
 
           <template v-else>
@@ -1142,7 +1142,7 @@ async function handleExportHtml(): Promise<void> {
               v-if="characterGalleryPlates.length === 0"
               icon="user"
               title="暂无匹配的定稿瞬间"
-              description="带角色标注的定稿插画会按时间顺序归档在这里。"
+              description="带角色标注的定稿插画将按时间归档。"
             />
 
             <div v-else class="ink-reader-char-grid">

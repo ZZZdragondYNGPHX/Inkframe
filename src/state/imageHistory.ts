@@ -77,14 +77,25 @@ function openDatabase(expected: number): Promise<IDBDatabase> {
   return opening;
 }
 
-function transact<T>(db: IDBDatabase, mode: IDBTransactionMode, work: (store: IDBObjectStore, fail: (error: unknown) => void) => () => T): Promise<T> {
+function transact<T>(db: IDBDatabase, mode: IDBTransactionMode, work: (store: IDBObjectStore, fail: (error: unknown) => void) => () => T,
+  signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const transaction = db.transaction('images', mode);
     transactions.add(transaction);
-    transaction.oncomplete = () => { transactions.delete(transaction); resolve(result()); };
     let failure: unknown;
-    transaction.onabort = () => { transactions.delete(transaction); reject(failure ?? transaction.error ?? new Error('图片历史事务已中止')); };
     const fail = (error: unknown) => { failure = error; transaction.abort(); };
+    const cancel = () => {
+      try { fail(signal?.reason); }
+      catch (error) {
+        // A committed transaction may still be waiting for its completion event.
+        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error;
+      }
+    };
+    const cleanup = () => { transactions.delete(transaction); signal?.removeEventListener('abort', cancel); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    transaction.oncomplete = () => { cleanup(); resolve(result()); };
+    transaction.onabort = () => { cleanup(); reject(failure ?? transaction.error ?? new Error('图片历史事务已中止')); };
     // Request errors abort the transaction; publish only once the transaction settles.
     let result: () => T;
     try { result = work(transaction.objectStore('images'), fail); }
@@ -124,19 +135,21 @@ export function loadImageHistory(options: { force?: boolean } = {}): Promise<Ima
   return loading;
 }
 
-function enqueue<T>(operation: (expected: number) => Promise<T>): Promise<T> {
+function enqueue<T>(mutate: (entries: ImageHistoryEntry[]) => HistoryMutation<T>, signal?: AbortSignal): Promise<T> {
   syncDatabaseScope();
   const expected = epoch;
   const pending = writeTail.then(async () => {
     assertEpoch(expected);
+    signal?.throwIfAborted();
     await loadImageHistory();
     assertEpoch(expected);
+    signal?.throwIfAborted();
     try {
-      const result = await operation(expected);
+      const result = await commit(expected, mutate, signal);
       assertEpoch(expected);
       imageHistoryError.value = null;
       return result;
-    } catch (error) { if (expected === epoch) reportError(error); throw error; }
+    } catch (error) { if (expected === epoch && !signal?.aborted) reportError(error); throw error; }
   });
   writeTail = pending.then(() => {}, () => {});
   return pending;
@@ -154,7 +167,7 @@ interface HistoryMutation<T> {
   deletes: string[];
   result: T;
 }
-async function commit<T>(expected: number, mutate: (entries: ImageHistoryEntry[]) => HistoryMutation<T>): Promise<T> {
+async function commit<T>(expected: number, mutate: (entries: ImageHistoryEntry[]) => HistoryMutation<T>, signal?: AbortSignal): Promise<T> {
   assertEpoch(expected);
   const apply = (entries: ImageHistoryEntry[], store?: IDBObjectStore) => {
     const mutation = mutate(entries);
@@ -179,7 +192,7 @@ async function commit<T>(expected: number, mutate: (entries: ImageHistoryEntry[]
         catch (error) { fail(error); }
       };
       return () => result;
-    });
+    }, signal);
   } else {
     committed = apply([...imageHistoryEntries]);
   }
@@ -188,31 +201,32 @@ async function commit<T>(expected: number, mutate: (entries: ImageHistoryEntry[]
   return committed.result;
 }
 
-export function recordImageHistory(input: Omit<ImageHistoryEntry, 'starred'> & { starred?: boolean }, maxEntries?: number): Promise<ImageHistoryEntry> {
+export function recordImageHistory(input: Omit<ImageHistoryEntry, 'starred'> & { starred?: boolean }, maxEntries?: number,
+  signal?: AbortSignal): Promise<ImageHistoryEntry> {
   if (!isServerImagePath(input.path)) return Promise.reject(new Error('图片历史必须使用有效的服务端图片路径'));
   const snapshot = clone(input);
-  return enqueue(expected => commit(expected, entries => {
+  return enqueue(entries => {
     const existing = entries.find(entry => entry.id === snapshot.id);
     const entry: ImageHistoryEntry = { ...snapshot, starred: snapshot.starred ?? existing?.starred ?? false };
     const next = [...entries.filter(item => item.id !== entry.id), entry];
     return { puts: [entry], deletes: oldestUnstarred(next, maxEntries ?? settings.imageHistoryLimit), result: entry };
-  }));
+  }, signal);
 }
 
 export function toggleImageHistoryStar(id: string): Promise<boolean> {
-  return enqueue(expected => commit(expected, entries => {
+  return enqueue(entries => {
     const existing = entries.find(entry => entry.id === id);
     const entry = existing && { ...existing, starred: !existing.starred };
     return { puts: entry ? [entry] : [], deletes: [], result: entry?.starred ?? false };
-  }));
+  });
 }
 
 export function deleteImageHistoryEntries(ids: string[]): Promise<number> {
   const requested = new Set(ids);
-  return enqueue(expected => commit(expected, entries => {
+  return enqueue(entries => {
     const deletes = entries.filter(entry => requested.has(entry.id)).map(entry => entry.id);
     return { puts: [], deletes, result: deletes.length };
-  }));
+  });
 }
 
 export async function deleteImageHistoryEntry(id: string): Promise<boolean> {
@@ -221,17 +235,17 @@ export async function deleteImageHistoryEntry(id: string): Promise<boolean> {
 
 export function clearImageHistory(options: { keepStarred?: boolean } = {}): Promise<number> {
   const keepStarred = options.keepStarred;
-  return enqueue(expected => commit(expected, entries => {
+  return enqueue(entries => {
     const deletes = entries.filter(entry => !keepStarred || !entry.starred).map(entry => entry.id);
     return { puts: [], deletes, result: deletes.length };
-  }));
+  });
 }
 
 export function pruneImageHistory(maxEntries: number): Promise<number> {
-  return enqueue(expected => commit(expected, entries => {
+  return enqueue(entries => {
     const deletes = oldestUnstarred(entries, maxEntries);
     return { puts: [], deletes, result: deletes.length };
-  }));
+  });
 }
 
 export function resetImageHistoryState(options: { closeDb?: boolean } = {}): void {

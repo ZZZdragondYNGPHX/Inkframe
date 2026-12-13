@@ -1,4 +1,5 @@
 import { parseComfyWorkflowJson } from '../backends/comfyui';
+import { normalizeNaiSeed } from '../backends/nai';
 import { parseOpenAiExtraBody } from '../backends/openai';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
@@ -91,13 +92,13 @@ function hasWorkflowImages(value: unknown, key = ''): boolean {
   return !!value && typeof value === 'object' && Object.entries(value).some(([name, item]) => hasWorkflowImages(item, name));
 }
 
-function assertNoWorkflowImages(json: string): void {
+export function assertNoWorkflowImages(json: string): void {
   if (hasWorkflowImages(parseComfyWorkflowJson(json))) {
     throw new Error('ComfyUI 工作流禁止内嵌 Base64 图片或图片 DataURL，请使用图片占位符');
   }
 }
 
-export function validateSettings(input: unknown): InkframeSettings {
+export function validateSettings(input: unknown, options: { normalizeLegacySeed?: boolean } = {}): InkframeSettings {
   const defaults = createDefaultSettings();
   const source = object(input, '配置');
   const value = { ...defaults, ...source } as RecordValue;
@@ -142,17 +143,26 @@ export function validateSettings(input: unknown): InkframeSettings {
     return row;
   });
   value.profiles = rows(value.profiles, '模型方案', entry => {
-    const row = pick(entry, ['id', 'name', 'backendType', 'mode', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams', 'openaiParams'], '方案');
+    const row = pick(entry, ['id', 'name', 'coverImage', 'backendType', 'mode', 'connectionId', 'promptMode', 'llmPresetId', 'defaultStylePresetId', 'defaultSize', 'defaultCustomWidth', 'defaultCustomHeight', 'naiParams', 'comfyParams', 'openaiParams'], '方案');
+    imagePath(row, 'coverImage');
     oneOf(row.mode, WORKFLOW_MODES, 'mode');
     oneOf(row.backendType, BACKEND_TYPES, 'backendType'); oneOf(row.promptMode, ['tags', 'hybrid', 'natural'], 'promptMode'); oneOf(row.defaultSize, ['portrait', 'landscape', 'square', 'custom'], 'defaultSize');
     for (const key of ['connectionId', 'llmPresetId', 'defaultStylePresetId']) text(row[key], key);
     for (const key of ['defaultCustomWidth', 'defaultCustomHeight']) if (row[key] !== undefined) number(row[key], 64, 2048, key, true);
     if (row.backendType === 'nai') {
-      const params = pick(row.naiParams, ['model', 'steps', 'scale', 'cfgRescale', 'sampler', 'noiseSchedule', 'useCharCaptions', 'varietyBoost', 'seed'], 'NAI 参数');
-      oneOf(params.model, NAI_MODEL_IDS, 'NAI 模型'); oneOf(params.sampler, ['k_euler', 'k_euler_ancestral', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m', 'k_dpmpp_2m_sde', 'k_dpmpp_sde', 'ddim'], 'sampler'); oneOf(params.noiseSchedule, ['karras', 'exponential', 'polyexponential'], 'noiseSchedule');
+      const params = pick(row.naiParams, ['model', 'steps', 'scale', 'cfgRescale', 'sampler', 'noiseSchedule', 'useCharCaptions', 'useCoords', 'legacyUc', 'varietyBoost', 'decrisper', 'seed'], 'NAI 参数');
+      oneOf(params.model, NAI_MODEL_IDS, 'NAI 模型'); oneOf(params.sampler, ['k_euler', 'k_euler_ancestral', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m', 'k_dpmpp_2m_sde', 'k_dpmpp_sde', 'ddim'], 'sampler'); oneOf(params.noiseSchedule, ['native', 'karras', 'exponential', 'polyexponential'], 'noiseSchedule');
       number(params.steps, 1, 50, 'steps', true); number(params.scale, 0, 100, 'scale'); number(params.cfgRescale, 0, 1, 'cfgRescale'); bool(params.useCharCaptions, 'useCharCaptions');
-      if (params.seed !== undefined) number(params.seed, 0, Number.MAX_SAFE_INTEGER - 1, 'seed', true);
+      if (params.seed !== undefined) {
+        const maxSeed = 4294967295;
+        number(params.seed, 0, options.normalizeLegacySeed === true ? Number.MAX_SAFE_INTEGER - 1 : maxSeed, 'seed', true);
+        const seed = params.seed as number;
+        if (seed > maxSeed) params.seed = normalizeNaiSeed(seed);
+      }
+      if (params.useCoords !== undefined) bool(params.useCoords, 'useCoords');
+      if (params.legacyUc !== undefined) bool(params.legacyUc, 'legacyUc');
       if (params.varietyBoost !== undefined) bool(params.varietyBoost, 'varietyBoost');
+      if (params.decrisper !== undefined) bool(params.decrisper, 'decrisper');
       row.naiParams = params; delete row.comfyParams; delete row.openaiParams;
     } else if (row.backendType === 'openai') {
       const params = pick(row.openaiParams, ['model', 'apiMode', 'sizeParam', 'responseFormat', 'quality', 'stream', 'extraBodyJson'], 'OpenAI 生图参数');
@@ -189,9 +199,9 @@ export function validateSettings(input: unknown): InkframeSettings {
   });
   value.stylePresets = rows(value.stylePresets, '画风预设', entry => {
     const row = pick(entry, ['id', 'name', 'coverImage', 'builtin', 'backendType', 'modeScope', 'positivePrefix', 'positiveSuffix', 'negativePrompt'], '画风预设');
+    delete row.coverImage;
     oneOf(row.backendType, BACKEND_TYPES, 'backendType');
     oneOf(row.modeScope, ['all', ...WORKFLOW_MODES], 'modeScope');
-    imagePath(row, 'coverImage');
     for (const key of ['positivePrefix', 'positiveSuffix', 'negativePrompt']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
@@ -229,7 +239,7 @@ export function loadSettings(context: STContext | undefined = tryGetStContext())
   const stored = context?.extensionSettings.inkframe;
   let validated: InkframeSettings | undefined;
   try {
-    validated = stored === undefined ? createDefaultSettings() : validateSettings(stored);
+    validated = stored === undefined ? createDefaultSettings() : validateSettings(stored, { normalizeLegacySeed: true });
   } catch {
     // An incompatible host configuration is not evidence that a device connection was removed.
     settingsResetOnLoad.value = true;

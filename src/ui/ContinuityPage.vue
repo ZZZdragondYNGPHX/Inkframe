@@ -1077,7 +1077,7 @@ async function handleSubmitEvent(): Promise<void> {
       v-if="lastFloorId < 0"
       icon="git-branch"
       title="当前没有打开的聊天记录"
-      description="进入对话并生成插画或写入视觉事实后，这里会自动展示当前生效的视觉状态账本。"
+      description="生成插画或写入视觉事实后，将在此展示视觉账本。"
     />
 
     <template v-else>

@@ -61,8 +61,8 @@ const DEFAULT_SANDBOX_SAMPLE = [
 ].join('\n');
 
 const ACTION_OPTIONS: InkSelectOption<TextCleanAction>[] = [
-  { value: 'drop_block', label: '整块排除', subtitle: '连同标签与内部文本一并剥离' },
-  { value: 'unwrap_keep', label: '去壳保留', subtitle: '仅剥离外层标签，保留内部正文' },
+  { value: 'drop_block', label: '整块排除', subtitle: '移除标签及内部文本' },
+  { value: 'unwrap_keep', label: '去壳保留', subtitle: '仅移除标签，保留正文' },
 ];
 
 // ============================================================================
@@ -441,7 +441,7 @@ function formatSegmentExcerpt(raw: string): string {
         <InkSwitch
           :model-value="settings.textCleaning.enabled"
           label="启用正文清洗"
-          description="关闭后将直接发送原始聊天正文给提示词 LLM"
+          description="关闭时直接向提示词模型发送原文"
           data-ink-switch="cleaning-enabled"
           @update:model-value="handleEnabledChange"
         />
@@ -450,7 +450,7 @@ function formatSegmentExcerpt(raw: string): string {
         <InkSwitch
           :model-value="settings.textCleaning.stripInvisibleChars"
           label="剥离不可见零宽字符"
-          description="移除零宽空格、双向控制符与盲文空白等隐藏字符"
+          description="清除零宽与不可见控制字符"
           data-ink-switch="cleaning-strip-invisible"
           @update:model-value="handleStripInvisibleChange"
         />
@@ -745,7 +745,7 @@ function formatSegmentExcerpt(raw: string): string {
           v-model="newRuleTagName"
           label="标签名"
           placeholder="例如：ooc 或 <statusbar>（自动去除尖括号与斜杠）"
-          hint="匹配同名成对或自闭合 HTML/XML 标签，自动忽略大小写"
+          hint="匹配成对或自闭合标签，忽略大小写"
           data-ink-input="clean-rule-tag"
           @enter="handleAddRule"
         />
@@ -763,7 +763,7 @@ function formatSegmentExcerpt(raw: string): string {
             v-model="newRuleFlags"
             label="Flags"
             placeholder="gis"
-            hint="默认 gis（全局、忽略大小写、点号匹配换行）"
+            hint="默认 gis"
             data-ink-input="clean-rule-flags"
           />
         </div>

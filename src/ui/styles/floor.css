@@ -235,6 +235,17 @@
   background: var(--ink-accent-soft);
 }
 
+.ink-ann-profile-option-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  object-position: center 20%;
+  flex-shrink: 0;
+  border: 1px solid var(--ink-border);
+  background: var(--ink-bg-base);
+}
+
 .ink-ann-profile-option-main {
   display: flex;
   flex-direction: column;

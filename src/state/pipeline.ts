@@ -10,7 +10,7 @@ import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, create
   normalizeObjectEntityId, replayVisualStateUpTo, resolveVisibleAnchor, snapshotUsedFacts } from '../core/continuity';
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
   parseVisionCritiqueResponse } from '../core/critique';
-import { clampStageCoord, createDefaultShotSpec, matchSubjects, resolveEffectiveNaiModel } from '../core/director';
+import { clampStageCoord, createDefaultShotSpec, matchSubjects, resolveDefaultUseCoords, resolveEffectiveNaiModel } from '../core/director';
 import { findBoundLlmPreset, findBoundStylePreset, isNativeMangaPreset, isProfileCompatibleWithLock,
   resolveAnnotationLock, resolveLlmPresetForProfile, resolveProfileForMode, resolveStoryboardLock, resolveStyleForProfile } from '../core/presets';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
@@ -35,7 +35,7 @@ import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
-import { chatSettings, readVerifiedConnectionSecret, settings } from './settings';
+import { assertNoWorkflowImages, chatSettings, readVerifiedConnectionSecret, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage, type PendingTargetPanel } from './runtime';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
@@ -349,12 +349,17 @@ function generationParams(profile: ModelProfile, style: StylePreset, draft: Prom
     promptMode: profile.promptMode, sizePreset: draft.sizePreset, width: image.width, height: image.height, seed: image.seed, durationMs,
   };
   if (profile.backendType === 'nai' && profile.naiParams) {
-    const { steps, scale, cfgRescale, sampler, noiseSchedule, useCharCaptions, varietyBoost } = profile.naiParams;
+    const { steps, scale, cfgRescale, sampler, noiseSchedule, useCharCaptions, useCoords, legacyUc, varietyBoost, decrisper } = profile.naiParams;
+    const effectiveV5 = snapshot.modelOrWorkflow.startsWith('nai-diffusion-5-');
     const model = snapshot.modelOrWorkflow.replace(/-inpainting$/, '') as typeof profile.naiParams.model;
     const medium = model === 'nai-diffusion-5-full-medium';
+    const payload = image.payloadSent as { parameters?: { v4_prompt?: { use_coords?: unknown } } } | undefined;
+    const sentUseCoords = payload?.parameters?.v4_prompt?.use_coords;
+    const fallbackUseCoords = draft.shot ? Boolean(draft.shot.useCoords) : useCoords;
     snapshot.naiParams = { model, steps: medium ? 14 : steps, scale, cfgRescale: medium ? 0 : cfgRescale,
       sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule,
-      useCharCaptions, varietyBoost };
+      useCharCaptions, useCoords: typeof sentUseCoords === 'boolean' ? sentUseCoords : fallbackUseCoords, decrisper,
+      ...(effectiveV5 ? {} : { varietyBoost, legacyUc }) };
   }
   if (profile.backendType === 'openai' && profile.openaiParams) {
     const { model, apiMode, sizeParam, quality } = profile.openaiParams;
@@ -372,17 +377,21 @@ function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], sourc
       customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight, basePrompt: '', characters: [] },
     candidates: [], selectedCandidateId: null };
 }
-function syncShotSubjects(draft: PromptDraft, useCoords?: boolean, preferSlotCenters = false): void {
+function defaultShotUseCoords(profile?: ModelProfile): boolean {
+  return resolveDefaultUseCoords(profile, settings.directorUseCoordsByDefault);
+}
+function syncShotSubjects(draft: PromptDraft, profile: ModelProfile | undefined,
+  { useCoords, preferSlotCenters }: { useCoords?: boolean; preferSlotCenters?: boolean } = {}): void {
   const previous = draft.shot;
   const layout = createDefaultShotSpec(draft.characters, { previousShot: previous, relation: previous ? 'continue' : 'new',
-    useCoords: useCoords ?? settings.directorUseCoordsByDefault });
+    useCoords: useCoords ?? previous?.useCoords ?? defaultShotUseCoords(profile) });
   const subjects = preferSlotCenters
     ? layout.subjects.map((subject, i) => {
         const center = draft.characters[i]?.center;
         return center ? { ...subject, x: clampStageCoord(center.x), y: clampStageCoord(center.y) } : subject;
       })
     : layout.subjects;
-  draft.shot = previous ? { ...previous, subjects, useCoords: useCoords ?? previous.useCoords } : { ...layout, subjects };
+  draft.shot = { ...(previous ?? layout), subjects, useCoords: layout.useCoords };
 }
 function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): void {
   const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
@@ -391,11 +400,13 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
   const sceneNegative = item.negative?.trim();
   if (sceneNegative) annotation.draft.sceneNegative = sceneNegative;
   else delete annotation.draft.sceneNegative;
-  if (item.characters.some(slot => slot.center)) syncShotSubjects(annotation.draft, true, true);
-  else {
-    const profile = settings.profiles.find(item => item.id === annotation.draft.profileId);
-    if (isMultiPanelDraft(annotation.draft, profile && findBoundLlmPreset(settings, profile))) syncShotSubjects(annotation.draft, false);
-    else if (annotation.draft.shot && item.characters.length) syncShotSubjects(annotation.draft);
+  const profile = settings.profiles.find(item => item.id === annotation.draft.profileId);
+  if (item.characters.some(slot => slot.center)) {
+    syncShotSubjects(annotation.draft, profile, { preferSlotCenters: true, useCoords: profile?.backendType === 'nai' ? undefined : true });
+  } else if (isMultiPanelDraft(annotation.draft, profile && findBoundLlmPreset(settings, profile))) {
+    syncShotSubjects(annotation.draft, profile, { useCoords: false });
+  } else if (annotation.draft.shot && item.characters.length) {
+    syncShotSubjects(annotation.draft, profile);
   }
   if (item.semanticUnits?.length) {
     annotation.anchor.semanticUnits = item.semanticUnits.map(unit => ({ ...unit, ...(unit.aliases ? { aliases: [...unit.aliases] } : {}) }));
@@ -1310,7 +1321,7 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
     if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&
         /%ref_image_[1-9]\d*%/i.test(profile.comfyParams?.workflowJson ?? '')) {
-      syncShotSubjects(draft);
+      syncShotSubjects(draft, profile);
     }
     const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters, { ledgerState, llmPreset });
     if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
@@ -1386,19 +1397,21 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
   }
 }
 
-export async function generateStylePreviewImage(style: StylePreset, options: { profileId?: string; signal?: AbortSignal } = {}): Promise<{ path: string; entry: ImageHistoryEntry }> {
+export async function generateProfilePreviewImage(profileInput: ModelProfile, options: { signal?: AbortSignal } = {}): Promise<{ path: string; entry: ImageHistoryEntry }> {
   options.signal?.throwIfAborted();
-  const profiles = settings.profiles.filter(item => item.backendType === style.backendType);
-  const selected = options.profileId !== undefined
-    ? profiles.find(item => item.id === options.profileId)
-    : profiles.find(item => item.id === settings.activeProfileId)
-      ?? profiles.find(item => item.id === settings.comicProfileId) ?? profiles[0];
-  if (!selected) throw new Error('请先创建一个对应生图后端的模型方案后再试画封面');
-  const profile: ModelProfile = JSON.parse(JSON.stringify(selected));
-  const styleSnapshot: StylePreset = JSON.parse(JSON.stringify(style));
+  const profile: ModelProfile = JSON.parse(JSON.stringify(profileInput));
+  if (profile.backendType === 'comfyui') {
+    const workflowJson = profile.comfyParams?.workflowJson;
+    if (workflowJson?.trim()) assertNoWorkflowImages(workflowJson);
+  }
   const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
-  if (!selectedConnection) throw new Error('生图连接不存在或后端类型不匹配');
+  if (!selectedConnection) throw new Error('请先在模型方案中绑定匹配的生图连接');
   const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
+  const style = profile.defaultStylePresetId ? findBoundStylePreset(settings, profile) : undefined;
+  if (profile.defaultStylePresetId && !style) throw new Error('模型方案绑定的画风预设不存在或不匹配');
+  const styleSnapshot: StylePreset = style ? { ...style } : {
+    id: '', name: '', backendType: profile.backendType, modeScope: 'all', positivePrefix: '', positiveSuffix: '', negativePrompt: '',
+  };
   const secret = readVerifiedConnectionSecret(imageSecretKey(profile.backendType, connection.id));
   const natural = 'A single anime girl portrait, upper body, looking at the viewer, clean simple background.';
   const draft: PromptDraft = { profileId: profile.id, mode: profile.mode, backendType: profile.backendType, sizePreset: profile.defaultSize,
@@ -1426,9 +1439,9 @@ export async function generateStylePreviewImage(style: StylePreset, options: { p
     options.signal?.throwIfAborted();
     if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
     const paramsSnapshot = generationParams(profile, styleSnapshot, draft, image, Date.now() - started);
-    let entry: ImageHistoryEntry = { id: crypto.randomUUID(), path, createdAt: Date.now(), source: 'style-preview', starred: false,
+    let entry: ImageHistoryEntry = { id: crypto.randomUUID(), path, createdAt: Date.now(), source: 'profile-preview', starred: false,
       ...paramsSnapshot, finalPromptSnapshot: prompt, paramsSnapshot };
-    try { entry = await recordImageHistory(entry); }
+    try { entry = await recordImageHistory(entry, undefined, options.signal); }
     catch { /* The uploaded preview remains usable when history storage is unavailable. */ }
     options.signal?.throwIfAborted();
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
@@ -1529,7 +1542,8 @@ export async function startEditFromCandidate(messageId: number, swipeId: string,
   editInstruction?: string): Promise<void> {
   const { annotation, candidate } = requireCandidate(messageId, swipeId, annotationId, candidateId);
   const { draft } = annotation;
-  const shot = draft.shot ?? createDefaultShotSpec(draft.characters, { useCoords: settings.directorUseCoordsByDefault });
+  const profile = settings.profiles.find(item => item.id === draft.profileId);
+  const shot = draft.shot ?? createDefaultShotSpec(draft.characters, { useCoords: defaultShotUseCoords(profile) });
   await updateAnnotationDraft(messageId, swipeId, annotationId, { shot: withBaseImage(shot, candidate, editInstruction) });
 }
 

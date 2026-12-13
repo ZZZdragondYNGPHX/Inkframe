@@ -57,8 +57,8 @@ const drawerOpen = ref(false);
 const workflowOpen = ref(false);
 const imageBroken = ref(false);
 const touchStart = ref<{ x: number; y: number } | null>(null);
-const bindMode = ref<'style' | 'char' | 'char-ref' | null>(null);
-const selectedBindStyleId = ref('');
+const bindMode = ref<'profile' | 'char' | 'char-ref' | null>(null);
+const selectedBindProfileId = ref('');
 const selectedBindCharKey = ref('');
 const splitPos = ref(50);
 const compareFrameRef = ref<HTMLElement | null>(null);
@@ -398,11 +398,11 @@ const canOpenStoryboard = computed(() => {
   return Boolean(lightboxState.annotation);
 });
 
-const styleBindOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.stylePresets.map((preset) => ({
-    value: preset.id,
-    label: preset.name,
-    thumbnail: preset.coverImage,
+const profileBindOptions = computed<InkSelectOption<string>[]>(() =>
+  settings.profiles.map((profile) => ({
+    value: profile.id,
+    label: profile.name,
+    thumbnail: profile.coverImage,
   })),
 );
 
@@ -484,42 +484,44 @@ function downloadOriginal(): void {
   link.remove();
 }
 
-function openBindStyle(): void {
-  if (bindMode.value === 'style') {
+function openBindProfile(): void {
+  if (bindMode.value === 'profile') {
     bindMode.value = null;
     return;
   }
-  if (settings.stylePresets.length === 0) {
-    toast.warning('请先创建画风预设');
+  if (settings.profiles.length === 0) {
+    toast.warning('请先创建模型方案');
     return;
   }
-  const preferredId = currentItem.value?.stylePresetId;
-  selectedBindStyleId.value =
-    (preferredId && settings.stylePresets.some((p) => p.id === preferredId) ? preferredId : null) ??
-    settings.stylePresets[0]!.id;
-  bindMode.value = 'style';
+  const preferredId = currentItem.value?.profileId;
+  selectedBindProfileId.value =
+    (preferredId && settings.profiles.some((p) => p.id === preferredId) ? preferredId : null) ??
+    settings.profiles[0]!.id;
+  bindMode.value = 'profile';
 }
 
-function confirmBindStyle(): void {
+function confirmBindProfile(): void {
   const item = currentItem.value;
   if (!item) return;
   if (!isServerImagePath(item.path)) {
-    toast.error('当前图片路径无效，无法设为封面');
+    toast.error('图片路径无效，无法设为预览图');
     return;
   }
-  const target = settings.stylePresets.find((p) => p.id === selectedBindStyleId.value);
+  const target = settings.profiles.find((p) => p.id === selectedBindProfileId.value);
   if (!target) {
-    toast.warning('请选择目标画风预设');
+    toast.warning('请选择目标模型方案');
     return;
   }
+  const hadPrevious = Object.hasOwn(target, 'coverImage');
   const previous = target.coverImage;
   target.coverImage = item.path;
   if (!persistSettings(toast)) {
-    target.coverImage = previous;
+    if (hadPrevious) target.coverImage = previous;
+    else delete target.coverImage;
     return;
   }
   bindMode.value = null;
-  toast.success(`已设为「${target.name}」封面`);
+  toast.success(`已设为「${target.name}」预览图`);
 }
 
 function resolveDefaultCharBindKey(): string {
@@ -1581,8 +1583,26 @@ onBeforeUnmount(() => {
                 <span class="ink-param-chip-v">{{ naiParams.useCharCaptions ? '开启' : '关闭' }}</span>
               </span>
               <span class="ink-param-chip">
+                <span class="ink-param-chip-k">角色坐标</span>
+                <span class="ink-param-chip-v">{{ naiParams.useCoords ? '开启' : '关闭' }}</span>
+              </span>
+              <span
+                v-if="!naiParams.model?.startsWith('nai-diffusion-5-') || naiParams.varietyBoost"
+                class="ink-param-chip"
+              >
                 <span class="ink-param-chip-k">Variety+</span>
                 <span class="ink-param-chip-v">{{ naiParams.varietyBoost ? '开启' : '关闭' }}</span>
+              </span>
+              <span class="ink-param-chip">
+                <span class="ink-param-chip-k">Decrisper</span>
+                <span class="ink-param-chip-v">{{ naiParams.decrisper ? '开启' : '关闭' }}</span>
+              </span>
+              <span
+                v-if="!naiParams.model?.startsWith('nai-diffusion-5-') || naiParams.legacyUc"
+                class="ink-param-chip"
+              >
+                <span class="ink-param-chip-k">Legacy UC</span>
+                <span class="ink-param-chip-v">{{ naiParams.legacyUc ? '开启' : '关闭' }}</span>
               </span>
             </div>
           </div>
@@ -1750,14 +1770,14 @@ onBeforeUnmount(() => {
           <div class="ink-lightbox-bind-section">
             <div class="ink-lightbox-bind-bar">
               <InkButton
-                v-if="settings.stylePresets.length > 0"
+                v-if="settings.profiles.length > 0"
                 variant="secondary"
                 size="sm"
-                data-ink-action="open-bind-style"
-                @click="openBindStyle"
+                data-ink-action="set-profile-cover"
+                @click="openBindProfile"
               >
-                <SvgIcon name="palette" :size="13" />
-                <span>设为画风封面</span>
+                <SvgIcon name="layers" :size="13" />
+                <span>设为方案预览</span>
               </InkButton>
               <InkButton
                 v-if="charBindOptions.length > 0"
@@ -1782,23 +1802,24 @@ onBeforeUnmount(() => {
             </div>
 
             <div
-              v-if="bindMode === 'style'"
+              v-if="bindMode === 'profile'"
               class="ink-lightbox-bind-panel"
-              data-ink-bind-panel="style"
+              data-ink-bind-panel="profile"
             >
               <InkSelect
-                v-model="selectedBindStyleId"
+                v-model="selectedBindProfileId"
                 size="sm"
-                :options="styleBindOptions"
-                placeholder="选择画风预设"
+                :options="profileBindOptions"
+                placeholder="选择模型方案"
+                data-ink-select="lightbox-cover-profile"
               />
               <div class="ink-lightbox-bind-panel-actions">
                 <InkButton variant="ghost" size="sm" @click="bindMode = null">取消</InkButton>
                 <InkButton
                   variant="primary"
                   size="sm"
-                  data-ink-action="confirm-bind-style"
-                  @click="confirmBindStyle"
+                  data-ink-action="confirm-set-profile-cover"
+                  @click="confirmBindProfile"
                 >
                   确认
                 </InkButton>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import {
   DEFAULT_SIZE_DIMENSIONS,
   NAI_MODEL_IDS,
@@ -16,6 +16,7 @@ import {
   type SizePreset,
   type WorkflowMode,
 } from '../core/types';
+import { resolveDefaultUseCoords } from '../core/director';
 import {
   findBoundLlmPreset,
   findBoundStylePreset,
@@ -24,9 +25,17 @@ import {
 } from '../core/presets';
 import { substituteWorkflow } from '../backends/comfyui';
 import { fetchOpenAiImageModels, parseOpenAiExtraBody } from '../backends/openai';
+import { isServerImagePath } from '../st/files';
+import {
+  imageHistoryEntries,
+  imageHistoryLoaded,
+  imageHistoryLoading,
+  loadImageHistory,
+} from '../state/imageHistory';
+import { generateProfilePreviewImage } from '../state/pipeline';
 import { openaiSecretKey } from '../state/pipelineContract';
 import { containsSecretText } from '../state/secrets';
-import { readVerifiedConnectionSecret, settings } from '../state/settings';
+import { assertNoWorkflowImages, readVerifiedConnectionSecret, settings } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -46,6 +55,7 @@ import {
   formatStyleModeScopeLabel,
   formatWorkflowModeLabel,
   persistSettings,
+  uploadLocalImageFile,
 } from './uiState';
 
 const toast = useToast();
@@ -54,23 +64,23 @@ const { confirm } = useConfirm();
 const NAI_MODEL_LABELS: Record<NaiModelId, { label: string; subtitle: string }> = {
   'nai-diffusion-5-full': {
     label: 'NAI V5 Full',
-    subtitle: 'nai-diffusion-5-full · V5 完整版',
+    subtitle: 'V5 完整版',
   },
   'nai-diffusion-5-full-medium': {
     label: 'NAI V5 Full · 性能版 (Medium)',
-    subtitle: 'nai-diffusion-5-full-medium · 锁定 14 步与重度 UC',
+    subtitle: 'V5 性能版 · 锁定 14 步与重度 UC',
   },
   'nai-diffusion-5-curated': {
     label: 'NAI V5 Curated',
-    subtitle: 'nai-diffusion-5-curated · V5 精选版',
+    subtitle: 'V5 精选版',
   },
   'nai-diffusion-4-5-full': {
     label: 'NAI V4.5 Full',
-    subtitle: 'nai-diffusion-4-5-full · V4.5 完整版',
+    subtitle: 'V4.5 完整版',
   },
   'nai-diffusion-4-5-curated': {
     label: 'NAI V4.5 Curated',
-    subtitle: 'nai-diffusion-4-5-curated · V4.5 精选版',
+    subtitle: 'V4.5 精选版',
   },
 };
 
@@ -92,14 +102,15 @@ const NAI_SAMPLER_OPTIONS: InkSelectOption<NaiSampler>[] = [
 
 const NAI_SCHEDULE_OPTIONS: InkSelectOption<NaiNoiseSchedule>[] = [
   { value: 'karras', label: 'Karras (推荐)' },
+  { value: 'native', label: 'Native' },
   { value: 'exponential', label: 'Exponential' },
   { value: 'polyexponential', label: 'Polyexponential' },
 ];
 
 const PROMPT_MODE_OPTIONS: InkSelectOption<PromptMode>[] = [
-  { value: 'tags', label: 'Tag 标签型', subtitle: '适合 NAI V4.5/V5、Danbooru 标签体系' },
-  { value: 'hybrid', label: '混合型（Tag + 自然语言）', subtitle: '适合 Anima 前置标签 + 独立 NL 节点' },
-  { value: 'natural', label: '自然语言型', subtitle: '适合 Moss、OpenAI 兼容等自然语言生图模型' },
+  { value: 'tags', label: '标签型', subtitle: 'NAI、Danbooru 标签体系' },
+  { value: 'hybrid', label: '混合型', subtitle: '前置标签 + 独立自然语言（如 Anima）' },
+  { value: 'natural', label: '自然语言型', subtitle: 'Moss、OpenAI 兼容等自然语言模型' },
 ];
 
 const OPENAI_RESPONSE_FORMAT_OPTIONS: InkSelectOption<OpenAiImageResponseFormat>[] = [
@@ -161,6 +172,7 @@ interface ProfileDraft {
   id: string;
   isNew: boolean;
   name: string;
+  coverImage?: string;
   backendType: BackendType;
   mode: WorkflowMode;
   connectionId: string;
@@ -178,8 +190,12 @@ interface ProfileDraft {
   naiSampler: NaiSampler;
   naiNoiseSchedule: NaiNoiseSchedule;
   naiUseCharCaptions: boolean;
-  naiSeed?: number;
-  naiVarietyBoost?: boolean;
+  naiUseCoords: boolean;
+  naiUseCoordsTouched: boolean;
+  naiDecrisper: boolean;
+  naiVarietyBoost: boolean;
+  naiLegacyUc: boolean;
+  naiSeed: string;
   // ComfyUI
   workflowJson: string;
   // OpenAI Compatible
@@ -196,10 +212,70 @@ const profileDraft = ref<ProfileDraft | null>(null);
 const workflowFileInput = ref<HTMLInputElement | null>(null);
 const fetchedOpenAiModels = ref<string[]>([]);
 const fetchingOpenAiModels = ref(false);
+const coverUploadInput = ref<HTMLInputElement | null>(null);
+const coverUploading = ref(false);
+const coverPickerOpen = ref(false);
+const previewGenerating = ref(false);
+const brokenCovers = reactive<Record<string, boolean>>({});
 
 let fetchModelsToken = 0;
 let fetchModelsAbortController: AbortController | null = null;
 let workflowFileToken = 0;
+let previewAbortController: AbortController | null = null;
+let coverActionToken = 0;
+let coverUploadSeq = 0;
+
+function bumpCoverActionToken(): number {
+  coverActionToken += 1;
+  return coverActionToken;
+}
+
+function invalidateCoverUpload(): void {
+  coverUploadSeq += 1;
+  coverUploading.value = false;
+}
+
+function hasValidCover(path: string | undefined): boolean {
+  return Boolean(path && isServerImagePath(path) && !brokenCovers[path]);
+}
+
+function markCoverBroken(path: string | undefined): void {
+  if (path) brokenCovers[path] = true;
+}
+
+function setDraftCover(path: string | undefined): void {
+  if (!profileDraft.value) return;
+  if (path) delete brokenCovers[path];
+  profileDraft.value.coverImage = path;
+}
+
+function removeDraftCover(): void {
+  invalidateCoverUpload();
+  bumpCoverActionToken();
+  setDraftCover(undefined);
+}
+
+function cancelPreviewGeneration(userInitiated = false): void {
+  if (previewAbortController) {
+    bumpCoverActionToken();
+    const controller = previewAbortController;
+    previewAbortController = null;
+    previewGenerating.value = false;
+    controller.abort();
+    if (userInitiated) {
+      toast.info('已取消试画');
+    }
+    return;
+  }
+  previewGenerating.value = false;
+}
+
+function resetCoverTransientState(): void {
+  invalidateCoverUpload();
+  bumpCoverActionToken();
+  cancelPreviewGeneration(false);
+  coverPickerOpen.value = false;
+}
 
 function invalidateFetchOpenAiModels(): void {
   fetchModelsToken += 1;
@@ -211,10 +287,15 @@ function invalidateFetchOpenAiModels(): void {
 onBeforeUnmount(() => {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
+  resetCoverTransientState();
 });
 
 const fetchedOpenAiModelOptions = computed<InkSelectOption<string>[]>(() =>
   fetchedOpenAiModels.value.map((model) => ({ value: model, label: model })),
+);
+
+const isV5Model = computed(
+  () => Boolean(profileDraft.value?.naiModel.startsWith('nai-diffusion-5-')),
 );
 
 const isV5MediumModel = computed(
@@ -254,7 +335,6 @@ const stylePresetOptions = computed<InkSelectOption<string>[]>(() => {
       value: preset.id,
       label: preset.name,
       subtitle: `${formatBackendLabel(preset.backendType)} · ${formatStyleModeScopeLabel(preset.modeScope)}`,
-      thumbnail: preset.coverImage,
     }));
 });
 
@@ -338,6 +418,7 @@ const workflowValidation = computed<{ status: 'empty' | 'ok' | 'error'; message:
       { width: 1024, height: 1024 },
       1,
     );
+    assertNoWorkflowImages(raw);
     return {
       status: 'ok',
       message: `已识别 ${Object.keys(parsed).length} 个有效工作流节点`,
@@ -378,6 +459,10 @@ function sizeSummary(profile: ModelProfile): string {
 
 function applyNaiModelLocks(draft: ProfileDraft, model: NaiModelId): void {
   draft.naiModel = model;
+  if (model.startsWith('nai-diffusion-5-')) {
+    draft.naiVarietyBoost = false;
+    draft.naiLegacyUc = false;
+  }
   if (model === 'nai-diffusion-5-full-medium') {
     draft.naiSteps = '14';
     draft.naiSampler = 'k_euler_ancestral';
@@ -410,6 +495,9 @@ function handleBackendChange(nextBackend: BackendType): void {
   const draft = profileDraft.value;
   if (!draft || draft.backendType === nextBackend) return;
   invalidateFetchOpenAiModels();
+  invalidateCoverUpload();
+  bumpCoverActionToken();
+  cancelPreviewGeneration(false);
   draft.backendType = nextBackend;
   fetchedOpenAiModels.value = [];
   if (nextBackend === 'nai') {
@@ -424,6 +512,7 @@ function handleBackendChange(nextBackend: BackendType): void {
 function handleModeChange(nextMode: WorkflowMode): void {
   const draft = profileDraft.value;
   if (!draft || draft.mode === nextMode) return;
+  cancelPreviewGeneration(false);
   draft.mode = nextMode;
   reconcileDraftBindings(draft);
 }
@@ -434,13 +523,50 @@ function handleConnectionChange(val: string | number): void {
   const nextId = String(val);
   if (draft.connectionId === nextId) return;
   invalidateFetchOpenAiModels();
+  cancelPreviewGeneration(false);
   draft.connectionId = nextId;
   fetchedOpenAiModels.value = [];
+}
+
+function handleStylePresetChange(val: string | number): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  const nextId = String(val);
+  if (draft.defaultStylePresetId === nextId) return;
+  cancelPreviewGeneration(false);
+  draft.defaultStylePresetId = nextId;
+}
+
+function handleNaiModelChange(val: string | number): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  const nextModel = val as NaiModelId;
+  if (draft.naiModel === nextModel) return;
+  cancelPreviewGeneration(false);
+  applyNaiModelLocks(draft, nextModel);
+}
+
+function handleNaiUseCharCaptionsChange(val: boolean): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  draft.naiUseCharCaptions = val;
+  if (!val) {
+    draft.naiUseCoords = false;
+    draft.naiUseCoordsTouched = true;
+  }
+}
+
+function handleNaiUseCoordsChange(val: boolean): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  draft.naiUseCoords = val;
+  draft.naiUseCoordsTouched = true;
 }
 
 function cancelProfileEdit(): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
+  resetCoverTransientState();
   fetchedOpenAiModels.value = [];
   profileDraft.value = null;
 }
@@ -448,6 +574,9 @@ function cancelProfileEdit(): void {
 function applyOpenAiQuickTemplate(kind: 'nano-banana' | 'grok-imagine' | 'gpt-image'): void {
   const draft = profileDraft.value;
   if (!draft) return;
+  invalidateCoverUpload();
+  bumpCoverActionToken();
+  cancelPreviewGeneration(false);
   if (kind === 'nano-banana') {
     draft.openaiApiMode = 'chat';
     draft.openaiSizeParam = 'aspect_ratio';
@@ -523,6 +652,7 @@ async function handleFetchOpenAiProfileModels(): Promise<void> {
 function startCreateProfile(): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
+  resetCoverTransientState();
   fetchedOpenAiModels.value = [];
   const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
   const defaultLlmPreset = settings.llmPresets.find((p) =>
@@ -535,6 +665,7 @@ function startCreateProfile(): void {
     id: createUid('profile'),
     isNew: true,
     name: `模型方案 ${settings.profiles.length + 1}`,
+    coverImage: undefined,
     backendType: 'nai',
     mode: 'illustration',
     connectionId: defaultNaiConn?.id ?? '',
@@ -551,6 +682,12 @@ function startCreateProfile(): void {
     naiSampler: 'k_euler_ancestral',
     naiNoiseSchedule: 'karras',
     naiUseCharCaptions: true,
+    naiUseCoords: resolveDefaultUseCoords(undefined, settings.directorUseCoordsByDefault),
+    naiUseCoordsTouched: false,
+    naiDecrisper: false,
+    naiVarietyBoost: false,
+    naiLegacyUc: false,
+    naiSeed: '',
     workflowJson: '',
     openaiModel: 'gpt-image-1.5',
     openaiApiMode: 'images',
@@ -565,13 +702,17 @@ function startCreateProfile(): void {
 function startEditProfile(profile: ModelProfile): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
+  resetCoverTransientState();
   fetchedOpenAiModels.value = [];
   const nai = profile.naiParams;
   const openai = profile.openaiParams;
+  const coverImage =
+    profile.coverImage && isServerImagePath(profile.coverImage) ? profile.coverImage : undefined;
   const draft: ProfileDraft = {
     id: profile.id,
     isNew: false,
     name: profile.name,
+    coverImage,
     backendType: profile.backendType,
     mode: profile.mode,
     connectionId: profile.connectionId,
@@ -588,8 +729,12 @@ function startEditProfile(profile: ModelProfile): void {
     naiSampler: nai?.sampler ?? 'k_euler_ancestral',
     naiNoiseSchedule: nai?.noiseSchedule ?? 'karras',
     naiUseCharCaptions: nai?.useCharCaptions ?? true,
-    naiSeed: nai?.seed,
-    naiVarietyBoost: nai?.varietyBoost,
+    naiUseCoords: resolveDefaultUseCoords(profile, settings.directorUseCoordsByDefault),
+    naiUseCoordsTouched: nai?.useCoords !== undefined,
+    naiDecrisper: Boolean(nai?.decrisper),
+    naiVarietyBoost: Boolean(nai?.varietyBoost),
+    naiLegacyUc: Boolean(nai?.legacyUc),
+    naiSeed: nai?.seed !== undefined ? String(nai.seed) : '',
     workflowJson: profile.comfyParams?.workflowJson ?? '',
     openaiModel: openai?.model ?? 'gpt-image-1.5',
     openaiApiMode: openai?.apiMode ?? 'images',
@@ -603,36 +748,70 @@ function startEditProfile(profile: ModelProfile): void {
   profileDraft.value = draft;
 }
 
-function saveProfileDraft(): void {
+function buildDraftProfileSnapshot(options?: { forPreview?: boolean }): ModelProfile | null {
   const draft = profileDraft.value;
-  if (!draft) return;
+  if (!draft) return null;
 
-  if (draft.backendType === 'comfyui' && workflowHasSecrets.value) {
-    toast.error('工作流包含疑似密钥或敏感请求头，请移除后再保存');
-    return;
+  if (options?.forPreview) {
+    const hasMatchingConnection = settings.imageConnections.some(
+      (conn) => conn.id === draft.connectionId && conn.type === draft.backendType,
+    );
+    if (!hasMatchingConnection) {
+      toast.error('请先绑定匹配的生图连接');
+      return null;
+    }
   }
-  if (draft.backendType === 'comfyui' && workflowValidation.value.status === 'error') {
-    toast.error(workflowValidation.value.message || '工作流格式有误，请修正后再保存');
-    return;
+
+  if (draft.backendType === 'comfyui') {
+    if (workflowHasSecrets.value) {
+      toast.error('工作流包含疑似密钥或敏感请求头，请移除后再保存');
+      return null;
+    }
+    if (workflowValidation.value.status === 'error') {
+      toast.error(workflowValidation.value.message || '工作流格式有误，请修正后再保存');
+      return null;
+    }
+    if (options?.forPreview && workflowValidation.value.status === 'empty') {
+      toast.error(workflowValidation.value.message || '请先填写 ComfyUI 工作流 JSON');
+      return null;
+    }
+    if (draft.workflowJson.trim()) {
+      try {
+        assertNoWorkflowImages(draft.workflowJson);
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : 'ComfyUI 工作流禁止内嵌 Base64 图片或图片 DataURL，请使用图片占位符',
+        );
+        return null;
+      }
+    }
   }
   if (draft.backendType === 'openai') {
     if (!draft.openaiModel.trim()) {
       toast.error('请填写 OpenAI 兼容生图模型名称');
-      return;
+      return null;
     }
     if (openaiExtraBodyHasSecrets.value) {
       toast.error('附加请求参数包含疑似密钥字段，请移除后再保存');
-      return;
+      return null;
     }
     if (openaiExtraBodyValidation.value.status === 'error') {
       toast.error(openaiExtraBodyValidation.value.message || '附加请求参数格式有误');
-      return;
+      return null;
     }
   }
 
   const clampDim = (raw: string): number =>
     Math.max(64, Math.min(2048, Math.round(Number(raw) || 1024)));
-  const parseBoundedNumber = (raw: string, fallback: number, min: number, max: number, integer = false): number => {
+  const parseBoundedNumber = (
+    raw: string,
+    fallback: number,
+    min: number,
+    max: number,
+    integer = false,
+  ): number => {
     const trimmed = raw.trim();
     if (!trimmed) return fallback;
     const parsed = Number(trimmed);
@@ -641,14 +820,35 @@ function saveProfileDraft(): void {
     return integer ? Math.round(clamped) : clamped;
   };
 
-  const isMedium = draft.naiModel === 'nai-diffusion-5-full-medium';
+  let parsedSeed: number | undefined;
+  if (draft.backendType === 'nai') {
+    const trimmedSeed = draft.naiSeed.trim();
+    if (trimmedSeed) {
+      const candidateSeed = Number(trimmedSeed);
+      if (
+        !/^\d+$/.test(trimmedSeed) ||
+        !Number.isInteger(candidateSeed) ||
+        candidateSeed < 0 ||
+        candidateSeed > 4294967295
+      ) {
+        toast.error('固定种子需为 0 ~ 4294967295 的整数，留空表示随机');
+        return null;
+      }
+      parsedSeed = candidateSeed;
+    }
+  }
 
+  const isV5 = draft.naiModel.startsWith('nai-diffusion-5-');
+  const isMedium = draft.naiModel === 'nai-diffusion-5-full-medium';
   const trimmedQuality = draft.openaiQuality.trim();
   const trimmedExtraBody = draft.openaiExtraBodyJson.trim();
+  const coverImage =
+    draft.coverImage && isServerImagePath(draft.coverImage) ? draft.coverImage : undefined;
 
-  const next: ModelProfile = {
+  return {
     id: draft.id,
     name: draft.name.trim() || '未命名方案',
+    ...(coverImage ? { coverImage } : {}),
     backendType: draft.backendType,
     mode: draft.mode,
     connectionId: draft.connectionId,
@@ -672,8 +872,11 @@ function saveProfileDraft(): void {
             sampler: isMedium ? 'k_euler_ancestral' : draft.naiSampler,
             noiseSchedule: draft.naiNoiseSchedule,
             useCharCaptions: draft.naiUseCharCaptions,
-            ...(draft.naiVarietyBoost !== undefined ? { varietyBoost: draft.naiVarietyBoost } : {}),
-            ...(draft.naiSeed !== undefined ? { seed: draft.naiSeed } : {}),
+            ...(draft.naiUseCoordsTouched ? { useCoords: draft.naiUseCoords } : {}),
+            ...(draft.naiDecrisper ? { decrisper: true } : {}),
+            ...(!isV5 && draft.naiVarietyBoost ? { varietyBoost: true } : {}),
+            ...(!isV5 && draft.naiLegacyUc ? { legacyUc: true } : {}),
+            ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
           },
         }
       : draft.backendType === 'openai'
@@ -696,6 +899,106 @@ function saveProfileDraft(): void {
             },
           }),
   };
+}
+
+async function handleCoverFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !profileDraft.value) return;
+
+  const expectedId = profileDraft.value.id;
+  const uploadId = ++coverUploadSeq;
+  const token = bumpCoverActionToken();
+  coverUploading.value = true;
+  try {
+    const path = await uploadLocalImageFile(file);
+    if (
+      coverUploadSeq === uploadId &&
+      profileDraft.value?.id === expectedId &&
+      token === coverActionToken
+    ) {
+      setDraftCover(path);
+      toast.success('预览图已上传');
+    }
+  } catch (error) {
+    if (
+      coverUploadSeq === uploadId &&
+      profileDraft.value?.id === expectedId &&
+      token === coverActionToken
+    ) {
+      toast.error(`上传失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (coverUploadSeq === uploadId) {
+      coverUploading.value = false;
+    }
+  }
+}
+
+function toggleCoverPicker(): void {
+  coverPickerOpen.value = !coverPickerOpen.value;
+  if (coverPickerOpen.value && !imageHistoryLoaded.value && !imageHistoryLoading.value) {
+    void loadImageHistory().catch(() => {});
+  }
+}
+
+function pickCoverFromHistory(path: string): void {
+  if (!isServerImagePath(path)) {
+    toast.error('图片路径无效');
+    return;
+  }
+  invalidateCoverUpload();
+  bumpCoverActionToken();
+  setDraftCover(path);
+  coverPickerOpen.value = false;
+}
+
+async function handleGenerateProfilePreview(): Promise<void> {
+  const draft = profileDraft.value;
+  if (!draft || previewGenerating.value) return;
+
+  const snapshot = buildDraftProfileSnapshot({ forPreview: true });
+  if (!snapshot) return;
+
+  invalidateCoverUpload();
+  const expectedId = draft.id;
+  const token = bumpCoverActionToken();
+  const controller = new AbortController();
+  previewAbortController = controller;
+  previewGenerating.value = true;
+  try {
+    const result = await generateProfilePreviewImage(snapshot, {
+      signal: controller.signal,
+    });
+    if (
+      profileDraft.value?.id === expectedId &&
+      token === coverActionToken &&
+      !controller.signal.aborted
+    ) {
+      setDraftCover(result.path);
+      toast.success('试画完成，已设为预览图');
+    }
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (profileDraft.value?.id === expectedId && token === coverActionToken) {
+        toast.info('已取消试画');
+      }
+    } else if (profileDraft.value?.id === expectedId && token === coverActionToken) {
+      toast.error(`试画失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (previewAbortController === controller) {
+      previewAbortController = null;
+      previewGenerating.value = false;
+    }
+  }
+}
+
+function saveProfileDraft(): void {
+  if (coverUploading.value) return;
+  const next = buildDraftProfileSnapshot();
+  if (!next) return;
 
   const idx = settings.profiles.findIndex((p) => p.id === next.id);
   const previous = idx >= 0 ? JSON.parse(JSON.stringify(settings.profiles[idx])) : null;
@@ -854,6 +1157,20 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           class="ink-list-row"
           :data-ink-profile-id="profile.id"
         >
+          <div class="ink-profile-card-media" data-ink-profile-thumb>
+            <img
+              v-if="hasValidCover(profile.coverImage)"
+              class="ink-profile-card-thumb"
+              :src="profile.coverImage"
+              :alt="profile.name"
+              loading="lazy"
+              @error="markCoverBroken(profile.coverImage)"
+            />
+            <div v-else class="ink-profile-card-thumb-empty" data-ink-profile-thumb-placeholder>
+              <SvgIcon name="layers" :size="18" />
+            </div>
+          </div>
+
           <div class="ink-list-main">
             <div class="ink-list-title-line">
               <span class="ink-list-title">{{ profile.name }}</span>
@@ -1037,8 +1354,117 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           "
           empty-text="请先在预设库新建或导入对应后端的画风预设"
           data-ink-select="profile-style-preset"
-          @update:model-value="(val) => { if (profileDraft) profileDraft.defaultStylePresetId = String(val); }"
+          @update:model-value="handleStylePresetChange"
         />
+      </div>
+
+      <!-- Profile Cover Preview Section -->
+      <div class="ink-media-field" data-ink-profile-cover-editor>
+        <span class="ink-field-label">方案预览</span>
+        <div class="ink-media-editor-row">
+          <div class="ink-media-thumb ink-media-thumb--cover">
+            <img
+              v-if="hasValidCover(profileDraft.coverImage)"
+              :src="profileDraft.coverImage"
+              :alt="profileDraft.name"
+              @error="markCoverBroken(profileDraft.coverImage)"
+            />
+            <div v-else class="ink-media-thumb-empty">
+              <SvgIcon name="layers" :size="20" />
+              <span>暂无预览</span>
+            </div>
+          </div>
+
+          <div class="ink-media-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="coverUploading"
+              data-ink-action="upload-profile-cover"
+              @click="coverUploadInput?.click()"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>上传</span>
+            </InkButton>
+            <input
+              ref="coverUploadInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              class="ink-sr-file-input"
+              data-ink-input="profile-cover-file"
+              @change="handleCoverFileChange"
+            />
+
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="pick-profile-cover"
+              @click="toggleCoverPicker"
+            >
+              <SvgIcon name="image" :size="13" />
+              <span>从画廊选</span>
+            </InkButton>
+
+            <InkButton
+              v-if="!previewGenerating"
+              variant="secondary"
+              size="sm"
+              data-ink-action="preview-profile-cover"
+              @click="handleGenerateProfilePreview"
+            >
+              <SvgIcon name="sparkles" :size="13" />
+              <span>试画</span>
+            </InkButton>
+            <InkButton
+              v-else
+              variant="danger"
+              size="sm"
+              data-ink-action="cancel-profile-preview"
+              @click="cancelPreviewGeneration(true)"
+            >
+              <span class="ink-spinner" aria-hidden="true" />
+              <span>取消试画</span>
+            </InkButton>
+
+            <InkButton
+              v-if="profileDraft.coverImage"
+              variant="ghost"
+              size="sm"
+              data-ink-action="remove-profile-cover"
+              @click="removeDraftCover"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>移除</span>
+            </InkButton>
+          </div>
+        </div>
+
+        <!-- Inline History Picker -->
+        <div
+          v-if="coverPickerOpen"
+          class="ink-history-picker"
+          data-ink-gallery-picker="profile-cover"
+        >
+          <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
+          <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
+            画廊暂无可用图片
+          </div>
+          <div v-else class="ink-history-picker-grid">
+            <button
+              v-for="entry in imageHistoryEntries"
+              :key="entry.id"
+              type="button"
+              class="ink-history-picker-item"
+              :class="{
+                'ink-history-picker-item--selected': profileDraft.coverImage === entry.path,
+              }"
+              :data-ink-picker-entry-id="entry.id"
+              @click="pickCoverFromHistory(entry.path)"
+            >
+              <img :src="entry.path" :alt="entry.profileName || '历史图'" loading="lazy" />
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Fixed Size / Aspect Preset -->
@@ -1071,7 +1497,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             :min="64"
             :max="2048"
             step="64"
-            hint="64 ~ 2048，建议为 64 的倍数"
+            hint="64 ~ 2048，建议 64 的倍数"
           />
           <InkInput
             v-model="profileDraft.defaultCustomHeight"
@@ -1080,7 +1506,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             :min="64"
             :max="2048"
             step="64"
-            hint="64 ~ 2048，建议为 64 的倍数"
+            hint="64 ~ 2048，建议 64 的倍数"
           />
         </div>
       </div>
@@ -1099,7 +1525,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           :options="NAI_MODEL_OPTIONS"
           label="模型"
           data-ink-select="nai-model"
-          @update:model-value="(val) => { if (profileDraft) applyNaiModelLocks(profileDraft, val as NaiModelId); }"
+          @update:model-value="handleNaiModelChange"
         />
 
         <div
@@ -1117,21 +1543,21 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           <InkInput
             v-model="profileDraft.naiSteps"
             type="number"
-            label="采样步数 (Steps)"
+            label="步数 (Steps)"
             :min="1"
             :max="50"
             :disabled="isV5MediumModel"
-            :hint="isV5MediumModel ? '性能版锁定 14 步' : '建议 23 ~ 28'"
+            :hint="isV5MediumModel ? '性能版锁定 14' : '推荐 23 ~ 28'"
             data-ink-input="nai-steps"
           />
           <InkInput
             v-model="profileDraft.naiScale"
             type="number"
-            label="提示词引导 (Scale)"
+            label="引导 (CFG)"
             :min="0"
             :max="100"
             step="0.5"
-            hint="推荐 4.5 ~ 6"
+            hint="推荐 5 ~ 6"
             data-ink-input="nai-scale"
           />
           <InkInput
@@ -1151,7 +1577,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           <InkSelect
             :model-value="profileDraft.naiSampler"
             :options="NAI_SAMPLER_OPTIONS"
-            label="采样器 (Sampler)"
+            label="采样器"
             :disabled="isV5MediumModel"
             :hint="isV5MediumModel ? '性能版锁定 k_euler_ancestral' : undefined"
             data-ink-select="nai-sampler"
@@ -1160,17 +1586,65 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           <InkSelect
             :model-value="profileDraft.naiNoiseSchedule"
             :options="NAI_SCHEDULE_OPTIONS"
-            label="噪声调度 (Noise Schedule)"
-            hint="V4.5 / V5 均可选，默认推荐 Karras"
+            label="噪声调度"
+            hint="默认推荐 Karras"
             data-ink-select="nai-schedule"
             @update:model-value="(val) => { if (profileDraft) profileDraft.naiNoiseSchedule = val as NaiNoiseSchedule; }"
           />
         </div>
 
+        <InkInput
+          v-model="profileDraft.naiSeed"
+          type="number"
+          label="固定种子"
+          placeholder="留空随机"
+          :min="0"
+          :max="4294967295"
+          hint="0 ~ 4294967295 整数"
+          data-ink-input="nai-seed"
+        />
+
         <InkSwitch
-          v-model="profileDraft.naiUseCharCaptions"
+          :model-value="profileDraft.naiUseCharCaptions"
           label="多角色分栏"
-          description="按角色独立定位构图"
+          description="V4.5 最多 6 人，V5 最多 22 人"
+          data-ink-switch="nai-char-captions"
+          @update:model-value="handleNaiUseCharCaptionsChange"
+        />
+
+        <InkSwitch
+          :model-value="profileDraft.naiUseCoords"
+          label="角色位置"
+          :disabled="!profileDraft.naiUseCharCaptions"
+          :description="
+            (isV5Model ? 'V5 自由坐标定位' : 'V4.5 5×5 网格定位') +
+            (!profileDraft.naiUseCharCaptions ? '（需开启多角色分栏）' : '')
+          "
+          data-ink-switch="nai-use-coords"
+          @update:model-value="handleNaiUseCoordsChange"
+        />
+
+        <InkSwitch
+          v-model="profileDraft.naiDecrisper"
+          label="Decrisper"
+          description="动态阈值，防高 CFG 过曝与炸图"
+          data-ink-switch="nai-decrisper"
+        />
+
+        <InkSwitch
+          v-model="profileDraft.naiVarietyBoost"
+          label="多样性增强 (Variety+)"
+          :disabled="isV5Model"
+          :description="isV5Model ? '仅 V4.5 支持' : '高噪步跳过 CFG，增加构图变化'"
+          data-ink-switch="nai-variety-boost"
+        />
+
+        <InkSwitch
+          v-model="profileDraft.naiLegacyUc"
+          label="旧版负面词 (Legacy UC)"
+          :disabled="isV5Model"
+          :description="isV5Model ? '仅 V4.5 支持' : '兼容 V4 旧版负面词解析'"
+          data-ink-switch="nai-legacy-uc"
         />
       </div>
 
@@ -1303,7 +1777,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           v-if="profileDraft.openaiApiMode === 'chat'"
           v-model="profileDraft.openaiStream"
           label="流式接收 (stream)"
-          description="部分 Chat 生图中转站需要开启流式以防网关超时"
+          description="部分 Chat 中转站需开启流式防超时"
           data-ink-switch="openai-stream"
         />
 
@@ -1402,7 +1876,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         <InkButton
           variant="primary"
           size="sm"
-          :disabled="isSaveDisabled"
+          :disabled="isSaveDisabled || coverUploading"
           data-ink-action="save-profile"
           @click="saveProfileDraft"
         >

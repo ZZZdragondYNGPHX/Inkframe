@@ -52,39 +52,40 @@ const currentChatId = computed<string>(() => {
 });
 
 const styleFilterOptions = computed<InkSelectOption<string>[]>(() => {
-  const map = new Map<string, { label: string; thumbnail?: string }>();
+  const map = new Map<string, string>();
   for (const preset of settings.stylePresets) {
-    map.set(preset.id, { label: preset.name, thumbnail: preset.coverImage });
+    map.set(preset.id, preset.name);
   }
   for (const entry of imageHistoryEntries) {
     const id = entry.stylePresetId ?? entry.paramsSnapshot?.stylePresetId;
     if (!id || map.has(id)) continue;
-    map.set(id, {
-      label: entry.stylePresetName ?? entry.paramsSnapshot?.stylePresetName ?? id,
-    });
+    map.set(id, entry.stylePresetName ?? entry.paramsSnapshot?.stylePresetName ?? id);
   }
   return [
     { value: '__all__', label: '全部画风' },
-    ...Array.from(map.entries()).map(([value, info]) => ({
+    ...Array.from(map.entries()).map(([value, label]) => ({
       value,
-      label: info.label,
-      thumbnail: info.thumbnail,
+      label,
     })),
   ];
 });
 
 const profileFilterOptions = computed<InkSelectOption<string>[]>(() => {
-  const map = new Map<string, string>();
+  const map = new Map<string, { label: string; thumbnail?: string }>();
   for (const profile of settings.profiles) {
-    map.set(profile.id, profile.name);
+    map.set(profile.id, { label: profile.name, thumbnail: profile.coverImage });
   }
   for (const entry of imageHistoryEntries) {
     if (!entry.profileId || map.has(entry.profileId)) continue;
-    map.set(entry.profileId, entry.profileName || entry.profileId);
+    map.set(entry.profileId, { label: entry.profileName || entry.profileId });
   }
   return [
     { value: '__all__', label: '全部方案' },
-    ...Array.from(map.entries()).map(([value, label]) => ({ value, label })),
+    ...Array.from(map.entries()).map(([value, info]) => ({
+      value,
+      label: info.label,
+      thumbnail: info.thumbnail,
+    })),
   ];
 });
 
@@ -456,7 +457,7 @@ function formatShortTime(ts: number): string {
       :title="imageHistoryEntries.length === 0 ? '还没有生成记录' : '没有匹配的图片'"
       :description="
         imageHistoryEntries.length === 0
-          ? '生成插图或试画预览后会自动归档到这里。'
+          ? '生图或试画后自动归档到此。'
           : '调整筛选条件或关键词试试。'
       "
     >
@@ -495,7 +496,10 @@ function formatShortTime(ts: number): string {
             <span>原图已移除</span>
           </div>
 
-          <span v-if="entry.source === 'style-preview'" class="ink-gallery-source-badge">
+          <span
+            v-if="entry.source === 'profile-preview' || entry.source === 'style-preview'"
+            class="ink-gallery-source-badge"
+          >
             试画
           </span>
 

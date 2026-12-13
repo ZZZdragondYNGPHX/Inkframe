@@ -473,6 +473,7 @@ const pageProfileOptions = computed<InkSelectOption<string>[]>(() => {
         value: profile.id,
         label: profile.name,
         subtitle: styleName ? `${modelText} · ${styleName}` : modelText,
+        thumbnail: profile.coverImage,
       };
     });
 });

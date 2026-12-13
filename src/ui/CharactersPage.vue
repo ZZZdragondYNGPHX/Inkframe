@@ -469,7 +469,7 @@ onBeforeUnmount(() => {
         v-if="currentList.length === 0"
         icon="user"
         :title="activeScope === 'global' ? '暂无全局角色' : '当前聊天暂无角色覆盖'"
-        :description="activeScope === 'global' ? '添加常驻角色的外貌特征，生图时用 @角色名 自动展开。' : '为当前聊天覆写角色造型或添加专属角色。'"
+        :description="activeScope === 'global' ? '记录常驻角色外貌，生图时以 @角色名 自动展开。' : '为当前聊天覆写或新增专属角色。'"
       >
         <InkButton variant="primary" size="sm" @click="startCreateCharacter">
           <SvgIcon name="plus" :size="14" />
@@ -787,7 +787,7 @@ onBeforeUnmount(() => {
 
       <!-- Optional Default Dynamic -->
       <div class="ink-editor-subblock">
-        <h5 class="ink-editor-subtitle">默认常服（可选，剧情有换装时自动覆盖）</h5>
+        <h5 class="ink-editor-subtitle">默认常服</h5>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkTextarea
             v-model="charDraft.dynamicTags"

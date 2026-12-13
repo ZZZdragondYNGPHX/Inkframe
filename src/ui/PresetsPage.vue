@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import type {
   BackendType,
   LlmPromptPreset,
@@ -15,14 +15,6 @@ import {
   matchesStylePresetForProfile,
 } from '../core/presets';
 import { getPromptProtocolPreview } from '../core/promptContext';
-import { isServerImagePath } from '../st/files';
-import {
-  imageHistoryEntries,
-  imageHistoryLoaded,
-  imageHistoryLoading,
-  loadImageHistory,
-} from '../state/imageHistory';
-import { generateStylePreviewImage } from '../state/pipeline';
 import { containsSecretText } from '../state/secrets';
 import { settings } from '../state/settings';
 import {
@@ -49,7 +41,6 @@ import {
   isStyleModeScope,
   isWorkflowMode,
   persistSettings,
-  uploadLocalImageFile,
 } from './uiState';
 
 const toast = useToast();
@@ -404,7 +395,7 @@ async function handleLlmImportFile(event: Event): Promise<void> {
 }
 
 // ============================================================================
-// Sub-tab 2: Style Presets (Visual Cover Gallery)
+// Sub-tab 2: Style Presets
 // ============================================================================
 
 interface StylePresetDraft {
@@ -413,7 +404,6 @@ interface StylePresetDraft {
   name: string;
   backendType: BackendType;
   modeScope: StyleModeScope;
-  coverImage?: string;
   positivePrefix: string;
   positiveSuffix: string;
   negativePrompt: string;
@@ -433,53 +423,8 @@ const STYLE_BUILTIN_TEMPLATE_OPTIONS: InkSelectOption<string>[] = DEFAULT_STYLE_
     subtitle: `${formatBackendLabel(tpl.backendType)} · ${formatStyleModeScopeLabel(tpl.modeScope)}`,
   }),
 );
-const coverUploadInput = ref<HTMLInputElement | null>(null);
-const coverUploading = ref(false);
-const coverPickerOpen = ref(false);
-const previewGenerating = ref(false);
-const brokenCovers = reactive<Record<string, boolean>>({});
-let previewAbortController: AbortController | null = null;
-let coverActionToken = 0;
-let activeCoverUploadToken = 0;
-
-function bumpCoverActionToken(): number {
-  coverActionToken += 1;
-  return coverActionToken;
-}
-
-function hasValidCover(path: string | undefined): boolean {
-  return Boolean(path && !brokenCovers[path]);
-}
-
-function markCoverBroken(path: string | undefined): void {
-  if (path) brokenCovers[path] = true;
-}
-
-function setDraftCover(path: string | undefined): void {
-  if (!stylePresetDraft.value) return;
-  if (path) delete brokenCovers[path];
-  stylePresetDraft.value.coverImage = path;
-}
-
-function removeDraftCover(): void {
-  bumpCoverActionToken();
-  setDraftCover(undefined);
-}
-
-function cancelPreviewGeneration(): void {
-  if (previewAbortController) {
-    previewAbortController.abort();
-    previewAbortController = null;
-  }
-  previewGenerating.value = false;
-}
 
 function closeStyleEditor(): void {
-  bumpCoverActionToken();
-  activeCoverUploadToken = 0;
-  coverUploading.value = false;
-  cancelPreviewGeneration();
-  coverPickerOpen.value = false;
   selectedStyleTemplateId.value = '';
   stylePresetDraft.value = null;
 }
@@ -497,11 +442,6 @@ function openStyleImport(): void {
 
 function startCreateStylePreset(): void {
   closeStyleImport();
-  bumpCoverActionToken();
-  activeCoverUploadToken = 0;
-  coverUploading.value = false;
-  cancelPreviewGeneration();
-  coverPickerOpen.value = false;
   selectedStyleTemplateId.value = '';
   stylePresetDraft.value = {
     id: createUid('style'),
@@ -522,8 +462,6 @@ function applyStyleBuiltinTemplate(val: string | number): void {
   if (!draft || !draft.isNew) return;
   const tpl = DEFAULT_STYLE_PRESETS.find((item) => item.id === templateId);
   if (!tpl) return;
-  bumpCoverActionToken();
-  cancelPreviewGeneration();
   draft.name = tpl.name;
   draft.backendType = tpl.backendType;
   draft.modeScope = tpl.modeScope;
@@ -535,20 +473,11 @@ function applyStyleBuiltinTemplate(val: string | number): void {
 function handleStyleBackendChange(val: string | number): void {
   const draft = stylePresetDraft.value;
   if (!draft) return;
-  const nextBackend = val as BackendType;
-  if (draft.backendType === nextBackend) return;
-  bumpCoverActionToken();
-  cancelPreviewGeneration();
-  draft.backendType = nextBackend;
+  draft.backendType = val as BackendType;
 }
 
 function startEditStylePreset(preset: StylePreset): void {
   closeStyleImport();
-  bumpCoverActionToken();
-  activeCoverUploadToken = 0;
-  coverUploading.value = false;
-  cancelPreviewGeneration();
-  coverPickerOpen.value = false;
   selectedStyleTemplateId.value = '';
   stylePresetDraft.value = {
     id: preset.id,
@@ -556,7 +485,6 @@ function startEditStylePreset(preset: StylePreset): void {
     name: preset.name,
     backendType: preset.backendType,
     modeScope: preset.modeScope,
-    coverImage: preset.coverImage,
     positivePrefix: preset.positivePrefix,
     positiveSuffix: preset.positiveSuffix,
     negativePrompt: preset.negativePrompt,
@@ -569,9 +497,6 @@ function duplicateStylePreset(preset: StylePreset): void {
     name: `${preset.name}（副本）`,
     backendType: preset.backendType,
     modeScope: preset.modeScope,
-    ...(preset.coverImage && isServerImagePath(preset.coverImage)
-      ? { coverImage: preset.coverImage }
-      : {}),
     positivePrefix: preset.positivePrefix,
     positiveSuffix: preset.positiveSuffix,
     negativePrompt: preset.negativePrompt,
@@ -588,15 +513,12 @@ function duplicateStylePreset(preset: StylePreset): void {
 function saveStylePresetDraft(): void {
   const draft = stylePresetDraft.value;
   if (!draft) return;
-  const coverImage =
-    draft.coverImage && isServerImagePath(draft.coverImage) ? draft.coverImage : undefined;
 
   const next: StylePreset = {
     id: draft.id,
     name: draft.name.trim() || '未命名画风',
     backendType: draft.backendType,
     modeScope: draft.modeScope,
-    ...(coverImage ? { coverImage } : {}),
     positivePrefix: draft.positivePrefix,
     positiveSuffix: draft.positiveSuffix,
     negativePrompt: draft.negativePrompt,
@@ -682,99 +604,22 @@ async function deleteStylePreset(preset: StylePreset): Promise<void> {
   toast.success(`已删除「${preset.name}」`);
 }
 
-async function handleCoverFileChange(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  if (!file || !stylePresetDraft.value) return;
-
-  const expectedId = stylePresetDraft.value.id;
-  const token = bumpCoverActionToken();
-  activeCoverUploadToken = token;
-  coverUploading.value = true;
-  try {
-    const path = await uploadLocalImageFile(file);
-    if (stylePresetDraft.value?.id === expectedId && token === coverActionToken) {
-      setDraftCover(path);
-      toast.success('封面已上传');
-    }
-  } catch (error) {
-    if (stylePresetDraft.value?.id === expectedId && token === coverActionToken) {
-      toast.error(`上传失败：${error instanceof Error ? error.message : String(error)}`);
-    }
-  } finally {
-    if (activeCoverUploadToken === token) {
-      coverUploading.value = false;
-    }
-  }
-}
-
-function toggleCoverPicker(): void {
-  coverPickerOpen.value = !coverPickerOpen.value;
-  if (coverPickerOpen.value && !imageHistoryLoaded.value && !imageHistoryLoading.value) {
-    void loadImageHistory().catch(() => {});
-  }
-}
-
-function pickCoverFromHistory(path: string): void {
-  if (!isServerImagePath(path)) {
-    toast.error('图片路径无效');
-    return;
-  }
-  bumpCoverActionToken();
-  setDraftCover(path);
-  coverPickerOpen.value = false;
-}
-
-async function handleGenerateStylePreview(): Promise<void> {
-  const draft = stylePresetDraft.value;
-  if (!draft || previewGenerating.value) return;
-
-  const expectedId = draft.id;
-  const token = bumpCoverActionToken();
-  const stylePayload: StylePreset = {
-    id: draft.id,
-    name: draft.name.trim() || '画风试画',
-    backendType: draft.backendType,
-    modeScope: draft.modeScope,
-    positivePrefix: draft.positivePrefix,
-    positiveSuffix: draft.positiveSuffix,
-    negativePrompt: draft.negativePrompt,
+function serializeStylePresetForExport(preset: StylePreset): StylePreset {
+  return {
+    id: preset.id,
+    name: preset.name,
+    backendType: preset.backendType,
+    modeScope: preset.modeScope,
+    positivePrefix: preset.positivePrefix,
+    positiveSuffix: preset.positiveSuffix,
+    negativePrompt: preset.negativePrompt,
   };
-
-  const controller = new AbortController();
-  previewAbortController = controller;
-  previewGenerating.value = true;
-  try {
-    const result = await generateStylePreviewImage(stylePayload, {
-      signal: controller.signal,
-    });
-    if (
-      stylePresetDraft.value?.id === expectedId &&
-      token === coverActionToken &&
-      !controller.signal.aborted
-    ) {
-      setDraftCover(result.path);
-      toast.success('试画完成，已设为封面');
-    }
-  } catch (error) {
-    if (controller.signal.aborted) {
-      if (stylePresetDraft.value?.id === expectedId) {
-        toast.info('已取消试画');
-      }
-    } else if (stylePresetDraft.value?.id === expectedId && token === coverActionToken) {
-      toast.error(`试画失败：${error instanceof Error ? error.message : String(error)}`);
-    }
-  } finally {
-    if (previewAbortController === controller) {
-      previewAbortController = null;
-      previewGenerating.value = false;
-    }
-  }
 }
 
 async function exportStylePresets(single?: StylePreset): Promise<void> {
-  const payload = single ? single : settings.stylePresets;
+  const payload = single
+    ? serializeStylePresetForExport(single)
+    : settings.stylePresets.map(serializeStylePresetForExport);
   const json = JSON.stringify(payload, null, 2);
   const filename = single
     ? `inkframe-style-preset-${single.id}.json`
@@ -821,16 +666,11 @@ function parseImportedStylePresets(raw: string): StylePreset[] {
       id = createUid('style');
     }
     existingIds.add(id);
-    const coverImage =
-      typeof obj.coverImage === 'string' && isServerImagePath(obj.coverImage)
-        ? obj.coverImage
-        : undefined;
     return {
       id,
       name: obj.name.trim() || '导入画风',
       backendType: obj.backendType,
       modeScope: obj.modeScope,
-      ...(coverImage ? { coverImage } : {}),
       positivePrefix: obj.positivePrefix,
       positiveSuffix: typeof obj.positiveSuffix === 'string' ? obj.positiveSuffix : '',
       negativePrompt: obj.negativePrompt,
@@ -893,10 +733,6 @@ const isInSubPage = computed(() =>
 onBeforeUnmount(() => {
   llmImportFileToken += 1;
   styleImportFileToken += 1;
-  bumpCoverActionToken();
-  activeCoverUploadToken = 0;
-  coverUploading.value = false;
-  cancelPreviewGeneration();
 });
 </script>
 
@@ -1257,129 +1093,20 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <!-- Cover Preview Section -->
-        <div class="ink-media-field" data-ink-style-cover-editor>
-          <span class="ink-field-label">封面预览</span>
-          <div class="ink-media-editor-row">
-            <div class="ink-media-thumb ink-media-thumb--cover">
-              <img
-                v-if="hasValidCover(stylePresetDraft.coverImage)"
-                :src="stylePresetDraft.coverImage"
-                :alt="stylePresetDraft.name"
-                @error="markCoverBroken(stylePresetDraft.coverImage)"
-              />
-              <div v-else class="ink-media-thumb-empty">
-                <SvgIcon name="palette" :size="20" />
-                <span>暂无预览</span>
-              </div>
-            </div>
-
-            <div class="ink-media-actions">
-              <InkButton
-                variant="secondary"
-                size="sm"
-                :loading="coverUploading"
-                data-ink-action="upload-style-cover"
-                @click="coverUploadInput?.click()"
-              >
-                <SvgIcon name="upload" :size="13" />
-                <span>上传图片</span>
-              </InkButton>
-              <input
-                ref="coverUploadInput"
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                class="ink-sr-file-input"
-                data-ink-input="style-cover-file"
-                @change="handleCoverFileChange"
-              />
-
-              <InkButton
-                variant="secondary"
-                size="sm"
-                data-ink-action="pick-style-cover"
-                @click="toggleCoverPicker"
-              >
-                <SvgIcon name="image" :size="13" />
-                <span>从画廊选择</span>
-              </InkButton>
-
-              <InkButton
-                v-if="!previewGenerating"
-                variant="secondary"
-                size="sm"
-                data-ink-action="preview-style-cover"
-                @click="handleGenerateStylePreview"
-              >
-                <SvgIcon name="sparkles" :size="13" />
-                <span>试画预览</span>
-              </InkButton>
-              <InkButton
-                v-else
-                variant="danger"
-                size="sm"
-                data-ink-action="cancel-style-preview"
-                @click="cancelPreviewGeneration"
-              >
-                <span class="ink-spinner" aria-hidden="true" />
-                <span>取消试画</span>
-              </InkButton>
-
-              <InkButton
-                v-if="stylePresetDraft.coverImage"
-                variant="ghost"
-                size="sm"
-                data-ink-action="remove-style-cover"
-                @click="removeDraftCover"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>移除封面</span>
-              </InkButton>
-            </div>
-          </div>
-
-          <!-- Inline History Picker -->
-          <div
-            v-if="coverPickerOpen"
-            class="ink-history-picker"
-            data-ink-gallery-picker="style-cover"
-          >
-            <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
-            <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
-              画廊暂无可用图片
-            </div>
-            <div v-else class="ink-history-picker-grid">
-              <button
-                v-for="entry in imageHistoryEntries"
-                :key="entry.id"
-                type="button"
-                class="ink-history-picker-item"
-                :class="{
-                  'ink-history-picker-item--selected': stylePresetDraft.coverImage === entry.path,
-                }"
-                :data-ink-picker-entry-id="entry.id"
-                @click="pickCoverFromHistory(entry.path)"
-              >
-                <img :src="entry.path" :alt="entry.stylePresetName || '历史图'" loading="lazy" />
-              </button>
-            </div>
-          </div>
-        </div>
-
         <InkTextarea
           v-model="stylePresetDraft.positivePrefix"
           label="正面前置词"
           :rows="3"
           monospace
-          placeholder="画师串、画质词..."
+          placeholder="画师串、画质词…"
         />
 
         <InkTextarea
           v-model="stylePresetDraft.positiveSuffix"
-          label="正面后置词（可选）"
+          label="正面后置词"
           :rows="2"
           monospace
-          placeholder="补充光影、质感词..."
+          placeholder="可选，补充光影或质感词…"
         />
 
         <InkTextarea
@@ -1387,7 +1114,7 @@ onBeforeUnmount(() => {
           label="负面词"
           :rows="4"
           monospace
-          placeholder="需要排除的画面元素..."
+          placeholder="需排除的元素…"
         />
 
         <template #footer>
@@ -1486,94 +1213,62 @@ onBeforeUnmount(() => {
           </InkButton>
         </InkEmptyState>
 
-        <!-- Visual Style Card Grid (Zero Raw Prompt Strings) -->
-        <div v-else class="ink-style-grid" data-ink-style-grid>
-          <article
+        <!-- Style Preset List (Matches LLM Presets Layout) -->
+        <div v-else class="ink-list" data-ink-style-list>
+          <div
             v-for="preset in settings.stylePresets"
             :key="preset.id"
-            class="ink-style-card"
+            class="ink-list-row"
             :data-ink-style-preset-id="preset.id"
           >
-            <div
-              class="ink-style-cover"
-              role="button"
-              tabindex="0"
-              :aria-label="`编辑画风 ${preset.name}`"
-              @click="startEditStylePreset(preset)"
-              @keydown.enter.prevent="startEditStylePreset(preset)"
-              @keydown.space.prevent="startEditStylePreset(preset)"
-            >
-              <img
-                v-if="hasValidCover(preset.coverImage)"
-                class="ink-style-cover-img"
-                :src="preset.coverImage"
-                :alt="preset.name"
-                loading="lazy"
-                @error="markCoverBroken(preset.coverImage)"
-              />
-              <div v-else class="ink-style-cover-placeholder" data-ink-style-placeholder>
-                <SvgIcon name="palette" :size="24" />
-                <span>暂无预览</span>
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ preset.name }}</span>
+                <span class="ink-badge ink-badge--info" data-ink-badge="style-scope">
+                  {{ formatBackendLabel(preset.backendType) }} · {{ formatStyleModeScopeLabel(preset.modeScope) }}
+                </span>
               </div>
             </div>
 
-            <div class="ink-style-card-foot">
-              <div class="ink-style-card-info">
-                <span class="ink-style-card-name" :title="preset.name">{{ preset.name }}</span>
-                <div class="ink-style-card-badges">
-                  <span class="ink-badge ink-badge--info" data-ink-badge="style-scope">
-                    {{ formatBackendLabel(preset.backendType) }} · {{ formatStyleModeScopeLabel(preset.modeScope) }}
-                  </span>
-                </div>
-              </div>
-              <div class="ink-style-card-actions">
-                <InkButton
-                  variant="ghost"
-                  size="sm"
-                  icon-only
-                  title="编辑"
-                  aria-label="编辑画风"
-                  data-ink-action="edit-style-preset"
-                  @click="startEditStylePreset(preset)"
-                >
-                  <SvgIcon name="edit" :size="13" />
-                </InkButton>
-                <InkButton
-                  variant="ghost"
-                  size="sm"
-                  icon-only
-                  title="复制"
-                  aria-label="复制画风"
-                  data-ink-action="copy-style-preset"
-                  @click="duplicateStylePreset(preset)"
-                >
-                  <SvgIcon name="copy" :size="13" />
-                </InkButton>
-                <InkButton
-                  variant="ghost"
-                  size="sm"
-                  icon-only
-                  title="导出"
-                  aria-label="导出画风"
-                  data-ink-action="export-style-preset"
-                  @click="exportStylePresets(preset)"
-                >
-                  <SvgIcon name="download" :size="13" />
-                </InkButton>
-                <InkButton
-                  variant="ghost"
-                  size="sm"
-                  icon-only
-                  title="删除"
-                  aria-label="删除画风"
-                  data-ink-action="delete-style-preset"
-                  @click="deleteStylePreset(preset)"
-                >
-                  <SvgIcon name="trash" :size="13" />
-                </InkButton>
-              </div>
+            <div class="ink-list-actions">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="copy-style-preset"
+                @click="duplicateStylePreset(preset)"
+              >
+                <SvgIcon name="copy" :size="13" />
+                <span>复制</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="export-style-preset"
+                @click="exportStylePresets(preset)"
+              >
+                <SvgIcon name="download" :size="13" />
+                <span>导出</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-style-preset"
+                @click="startEditStylePreset(preset)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-style-preset"
+                @click="deleteStylePreset(preset)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
             </div>
-          </article>
+          </div>
         </div>
       </template>
     </section>
