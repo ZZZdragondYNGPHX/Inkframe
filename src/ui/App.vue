@@ -47,6 +47,7 @@ const emit = defineEmits<{
   annotationRemove: [id: string];
   annotationClear: [];
   annotationConfirm: [];
+  annotationConfirmComic: [];
   annotationCancel: [];
   annotationClearRangeAnchor: [];
 }>();
@@ -120,6 +121,10 @@ function handleAnnotationClear(): void {
 
 function handleAnnotationConfirm(): void {
   emit('annotationConfirm');
+}
+
+function handleAnnotationConfirmComic(): void {
+  emit('annotationConfirmComic');
 }
 
 function handleAnnotationCancel(): void {
@@ -216,6 +221,7 @@ function handleAnnotationClearRangeAnchor(): void {
         @remove="handleAnnotationRemove"
         @clear="handleAnnotationClear"
         @confirm="handleAnnotationConfirm"
+        @confirm-comic="handleAnnotationConfirmComic"
         @cancel="handleAnnotationCancel"
         @clear-range-anchor="handleAnnotationClearRangeAnchor"
       />

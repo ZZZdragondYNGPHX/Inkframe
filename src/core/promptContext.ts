@@ -23,8 +23,7 @@ export function preparePromptSourceText(text: string, textCleaning?: TextCleanin
   return cleanMessageText(text, textCleaning).cleanedText;
 }
 
-export function buildPromptContext(options: PromptContextOptions): Array<PromptMessage & { content: string }> {
-  const mode = options.mode ?? 'manual';
+export function promptSourceSections(options: PromptContextOptions): string[] {
   const count = Math.max(0, Math.min(5, Math.floor(options.contextPreviousMessages ?? 1)));
   const previous = count ? (options.previousMessages ?? [])
     .filter(message => typeof message === 'string' || isVisibleMessage(message)).slice(-count).map(message => {
@@ -32,20 +31,27 @@ export function buildPromptContext(options: PromptContextOptions): Array<PromptM
     return text.trim() ? (typeof message === 'string' ? text : `${message.name ?? ''}: ${text}`) : '';
   }).filter(Boolean).map((text, index) => `[前文 ${index + 1}] ${text}`).join('\n') : '';
   const roster = (options.characters ?? []).map(card => ({ name: card.name, aliases: card.aliases, briefNote: card.briefNote ?? '', hasDefaultDynamic: Boolean(card.defaultDynamic?.tags?.trim() || card.defaultDynamic?.natural?.trim()) }));
+  const state = options.continuityEnabled && options.continuityState
+    ? formatVisualStateForPrompt(options.continuityState, options.characters) : '';
+  return [
+    previous && `前文（仅供理解，不可选句）：\n${previous}`,
+    `角色名录：\n${JSON.stringify(roster)}`,
+    state && `当前已确立视觉状态（请继承，仅输出本楼新变化）：\n${state}`,
+    `本楼正文：\n${preparePromptSourceText(options.text, options.textCleaning)}`,
+  ];
+}
+
+export function buildPromptContext(options: PromptContextOptions): Array<PromptMessage & { content: string }> {
+  const mode = options.mode ?? 'manual';
   const selection = mode === 'auto'
     ? `从本楼正文选择 0..${Math.max(1, Math.min(5, options.maxSelections ?? 2))} 处值得配图的原句；quote 必须逐字摘录。`
     : (options.selections ?? []).map((quote, index) => `[${index + 1}] ${quote}`).join('\n');
   if (mode === 'manual' && !options.selections?.length) throw new Error('手动模式至少需要一条选句');
   const protocol = getPromptProtocolPreview(mode, { continuityEnabled: options.continuityEnabled });
-  const state = options.continuityEnabled && options.continuityState
-    ? formatVisualStateForPrompt(options.continuityState, options.characters) : '';
   return [
     { role: 'system', content: [options.preset.systemRules, options.preset.extraRules, options.preset.contextTemplate, protocol].map(part => part.trim()).filter(Boolean).join('\n\n') },
     { role: 'user', content: [
-      previous && `前文（仅供理解，不可选句）：\n${previous}`,
-      `角色名录：\n${JSON.stringify(roster)}`,
-      state && `当前已确立视觉状态（请继承，仅输出本楼新变化）：\n${state}`,
-      `本楼正文：\n${preparePromptSourceText(options.text, options.textCleaning)}`,
+      ...promptSourceSections(options),
       `选句任务：\n${selection}`,
     ].filter(Boolean).join('\n\n') },
   ];

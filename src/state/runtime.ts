@@ -6,9 +6,18 @@ import type { PromptProtocolItem } from '../core/promptProtocol';
 export type PendingImage = Pick<GenerateImageResult, 'bytes' | 'mimeType' | 'extension' | 'seed' | 'width' | 'height'>
   & Required<Pick<ImageCandidate, 'quoteSnapshot' | 'lineage' | 'finalPromptSnapshot' | 'paramsSnapshot' | 'profileId' | 'backendType' | 'modelOrWorkflow'>>;
 
+export interface PendingTargetPanel {
+  pageId: string;
+  panelId: string;
+  expectedCandidateId?: string;
+  expectedImagePath?: string;
+}
+
 interface RuntimeEntry extends AnnotationRuntimeEntry {
   pendingImage?: PendingImage;
   pendingCandidate?: ImageCandidate;
+  pendingSelectCandidate?: boolean;
+  pendingTargetPanel?: PendingTargetPanel;
   pendingDraft?: PromptProtocolItem;
   pendingAnchorSync?: { domText?: string };
 }
@@ -21,6 +30,7 @@ export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRunti
   if (old && old.phase !== 'error') return undefined;
   const entry: RuntimeEntry = { key, target: { ...target }, phase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
     ...(options.reusePending ? { pendingImage: old?.pendingImage, pendingCandidate: old?.pendingCandidate,
+      pendingSelectCandidate: old?.pendingSelectCandidate, pendingTargetPanel: old?.pendingTargetPanel,
       pendingDraft: old?.pendingDraft, pendingAnchorSync: old?.pendingAnchorSync, retryPromptSave: old?.retryPromptSave } : {}) };
   runtimeEntries.set(key, entry);
   return entry;
@@ -34,7 +44,7 @@ export function transitionRuntime(target: AnnotationTargetKey, fromToken: string
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingImage' | 'pendingCandidate' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
   const changes = { ...patch };
@@ -50,6 +60,8 @@ export function clearPendingRuntime(target: AnnotationTargetKey): void {
   if (!entry) return;
   entry.pendingImage = undefined;
   entry.pendingCandidate = undefined;
+  entry.pendingSelectCandidate = undefined;
+  entry.pendingTargetPanel = undefined;
   entry.pendingDraft = undefined;
   entry.pendingAnchorSync = undefined;
   entry.retryPromptSave = undefined;

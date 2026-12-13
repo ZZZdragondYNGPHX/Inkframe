@@ -315,6 +315,8 @@ export interface DraftCharacterSlot {
   cardId?: string;
   name: string;
   dynamicOverride?: string;
+  suppressStatic?: boolean;
+  center?: { x: number; y: number };
   /** Explicit dynamic handling: 'empty' suppresses defaultDynamic fallback (e.g. removed coat). */
   dynamicMode?: DynamicResolutionMode;
   negative?: string;
@@ -322,6 +324,7 @@ export interface DraftCharacterSlot {
 
 export interface PromptDraft {
   profileId: string;
+  llmPresetId?: string;
   stylePresetId?: string;
   sizePreset: SizePreset;
   customWidth?: number;
@@ -686,7 +689,7 @@ export interface CandidateLineage {
   critiqueId?: string;
 }
 
-export type StoryboardTemplateId = 'ln-spread' | 'duet-split' | 'hero-inset' | 'four-koma';
+export type StoryboardTemplateId = 'ln-spread' | 'duet-split' | 'hero-inset' | 'comic-triptych' | 'comic-quad' | 'four-koma';
 export type StoryboardReadingOrder = 'ltr' | 'rtl' | 'vertical';
 export type StoryboardBubbleStyle = 'speech' | 'narration' | 'sfx' | 'caption';
 
@@ -708,6 +711,7 @@ export interface StoryboardPanel {
   annotationId?: string;
   candidateId?: string;
   imagePath?: string;
+  imageSize?: ImageDimensions;
   quote?: string;
   crop: {
     cx: number;

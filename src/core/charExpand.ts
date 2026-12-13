@@ -37,22 +37,27 @@ function traitValue(value: { tags?: string; natural?: string } | undefined, mode
 }
 
 export function expandCharacter(card: CharacterCard, dynamicOverride?: string, mode: PromptMode = 'tags',
-  dynamicMode?: DynamicResolutionMode): string {
-  const traits = traitValue(card.staticTraits, mode);
+  dynamicMode?: DynamicResolutionMode, suppressStatic = false): string {
+  const traits = suppressStatic ? '' : traitValue(card.staticTraits, mode);
   if (dynamicMode === 'empty') return traits;
   const dynamic = dynamicOverride?.trim() || traitValue(card.defaultDynamic, mode);
+  if (suppressStatic) return dynamic;
   const { body, textBlock } = splitTrailingTextBlock(dynamic);
-  const head = joinPromptParts(traits, body);
+  const prefix = traits && body.match(/^(In the [^:\r\n]+panel[^:\r\n]*:)\s*/i);
+  const head = prefix ? `${prefix[1]} ${joinPromptParts(traits, body.slice(prefix[0].length))}` : joinPromptParts(traits, body);
   return textBlock ? [head, textBlock].filter(Boolean).join('\n') : head;
 }
 
 export function expandCharacterSlot(slot: DraftCharacterSlot, cards: CharacterCard[], mode: PromptMode, ledgerState?: VisualState): string {
+  if (slot.suppressStatic && slot.dynamicMode === 'empty') return '';
+  if (slot.suppressStatic && slot.dynamicOverride?.trim()) return slot.dynamicOverride.trim();
   const card = findCharacter(cards, slot.name, slot.cardId);
   const resolved = ledgerState && resolveCharacterDynamicFromLedger(ledgerState, card ?? slot.name, mode,
     slot.dynamicOverride, slot.dynamicMode, cards);
   const dynamicMode = resolved?.mode ?? slot.dynamicMode;
   const dynamic = resolved?.mode === 'resolved' ? resolved.text : slot.dynamicOverride;
-  if (card) return expandCharacter(card, dynamic, mode, dynamicMode);
+  if (card) return expandCharacter(card, dynamic, mode, dynamicMode, slot.suppressStatic);
+  if (slot.suppressStatic) return dynamicMode === 'empty' ? '' : dynamic?.trim() ?? '';
   return dynamicMode === 'empty' ? slot.name : dynamic?.trim() || slot.name;
 }
 

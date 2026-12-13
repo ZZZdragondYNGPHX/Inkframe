@@ -1,4 +1,4 @@
-import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, VisualCritique } from '../core/types';
+import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, VisualCritique } from '../core/types';
 
 export const SECRET_KEY_PREFIX = {
   llm: 'llm:',
@@ -85,7 +85,8 @@ export interface FloorActionHandlers {
   onSetSceneAnchor?: (messageId: number, swipeId: string, imagePath: string | undefined) => Promise<void>;
   onStartEditFromCandidate?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
     editInstruction?: string) => Promise<void>;
-  onOpenStoryboard?: (payload: { messageId: number; swipeId: string; annotationId?: string; candidateId?: string }) => void;
+  onOpenStoryboard?: (payload: { messageId: number; swipeId: string; annotationId?: string; candidateId?: string;
+    pageId?: string; initialPage?: StoryboardPage }) => void;
   onOpenContinuity?: (messageId?: number) => void;
   onJumpToMessage?: (messageId: number) => void;
 }

@@ -1,6 +1,7 @@
+import { clampComicOverlay, type ComicPagePlan } from './comicPlan';
 import { isServerImagePath } from '../st/files';
 import type {
-  ImageDimensions, SentenceAnnotation, StoryboardOverlay, StoryboardPage, StoryboardPanel,
+  ImageDimensions, SentenceAnnotation, SizePreset, StoryboardOverlay, StoryboardPage, StoryboardPanel,
   StoryboardReadingOrder, StoryboardTemplateId,
 } from './types';
 
@@ -27,6 +28,17 @@ const templates = {
     { x: .05, y: 60 / 1680, w: .9, h: 960 / 1680 },
     { x: .05, y: 1044 / 1680, w: .44, h: 576 / 1680 },
     { x: .51, y: 1044 / 1680, w: .44, h: 576 / 1680 },
+  ] },
+  'comic-triptych': { width: 1200, height: 1680, margin: 60, rects: [
+    { x: .05, y: 60 / 1680, w: .44, h: 576 / 1680 },
+    { x: .51, y: 60 / 1680, w: .44, h: 576 / 1680 },
+    { x: .05, y: 660 / 1680, w: .9, h: 960 / 1680 },
+  ] },
+  'comic-quad': { width: 1200, height: 1800, margin: 60, rects: [
+    { x: .05, y: 60 / 1800, w: .9, h: 480 / 1800 },
+    { x: .05, y: 564 / 1800, w: .44, h: 576 / 1800 },
+    { x: .51, y: 564 / 1800, w: .44, h: 576 / 1800 },
+    { x: .05, y: 1164 / 1800, w: .9, h: 576 / 1800 },
   ] },
   'four-koma': { width: 960, height: 2400, margin: 48, rects: Array.from({ length: 4 }, (_, i) =>
     ({ x: .05, y: (48 + 582 * i) / 2400, w: .9, h: 558 / 2400 })) },
@@ -95,7 +107,6 @@ function initialOverlays(quote: string | undefined, template: StoryboardTemplate
 }
 
 // Preserve known aspect ratios so a synchronous preview can match the decoded PNG crop.
-interface SizedPanel extends StoryboardPanel { imageSize?: ImageDimensions }
 export function storyboardImageSize(image?: Partial<ImageDimensions>): ImageDimensions | undefined {
   const { width, height } = image ?? {};
   if (width && height && Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0) {
@@ -103,10 +114,32 @@ export function storyboardImageSize(image?: Partial<ImageDimensions>): ImageDime
   }
 }
 
-function makePage(template: StoryboardTemplateId, panels: SizedPanel[], title?: string,
+function makePage(template: StoryboardTemplateId, panels: StoryboardPanel[], title?: string,
   readingOrder: StoryboardReadingOrder = 'ltr'): StoryboardPage {
   const now = Date.now();
   return { id: newId(), template, panels, title: title?.trim() || '分镜页', readingOrder, createdAt: now, updatedAt: now };
+}
+
+export function recommendedPanelSizePreset(template: StoryboardTemplateId, panelIndex: number,
+  readingOrder?: StoryboardReadingOrder): Exclude<SizePreset, 'custom'> {
+  const frame = getStoryboardLayout(template, readingOrder).rects[panelIndex];
+  if (!frame) throw new RangeError('分镜画格索引无效');
+  return frame.w / frame.h >= 1.15 ? 'landscape' : frame.h / frame.w >= 1.15 ? 'portrait' : 'square';
+}
+
+export function createStoryboardFromComicPlan(plan: ComicPagePlan, bindings: ReadonlyArray<{
+  annotationId: string; candidateId?: string; imagePath?: string; imageSize?: ImageDimensions; quote?: string;
+}>): StoryboardPage {
+  if (bindings.length !== plan.panels.length || bindings.length !== templates[plan.template].rects.length) {
+    throw new Error('分镜画格、标注与模板数量不一致');
+  }
+  const panels = plan.panels.map((panel, i) => {
+    const binding = bindings[i]!;
+    return { ...binding, id: newId(), quote: binding.quote ?? panel.quote, imageSize: storyboardImageSize(binding.imageSize),
+      crop: { cx: .5, cy: .5, zoom: 1 },
+      overlays: panel.overlays.map(overlay => ({ ...clampComicOverlay(overlay), id: newId() })) };
+  });
+  return makePage(plan.template, panels, plan.title, plan.readingOrder);
 }
 
 export interface SingleImageStoryboardOptions {
@@ -142,7 +175,7 @@ export function createStoryboardFromSingleImage(options: SingleImageStoryboardOp
 export function createStoryboardFromAnnotations(annotations: readonly SentenceAnnotation[], options: {
   title?: string; template?: StoryboardTemplateId; readingOrder?: StoryboardReadingOrder;
 } = {}): StoryboardPage {
-  const panels: SizedPanel[] = [];
+  const panels: StoryboardPanel[] = [];
   for (const a of annotations) {
     if (a.manuallyHidden || !a.candidates.length) continue;
     const chosen = a.candidates.find(c => c.id === a.selectedCandidateId) ??
@@ -246,7 +279,7 @@ function panelLayers(page: StoryboardPage, options: StoryboardRenderOptions) {
   const palette = options.theme === 'ink' ? palettes.ink : palettes.paper;
   const focus = options.highlightPanelIndex;
   const panels = layout.rects.map(frame => {
-    const panel: SizedPanel = page.panels[frame.index]!;
+    const panel: StoryboardPanel = page.panels[frame.index]!;
     const dim = focus !== undefined && focus >= 0 && focus < page.panels.length && focus !== frame.index;
     const overlays = panel.overlays.filter(o => o.text.trim()).map(o =>
       layoutOverlay(o, frame, page.template === 'ln-spread', palette));
@@ -354,7 +387,7 @@ export interface StoryboardPngOptions extends StoryboardRenderOptions {
 }
 
 export async function renderStoryboardToPng(page: StoryboardPage, options: StoryboardPngOptions = {}) {
-  const snapshot = { ...page, panels: page.panels.map((panel: SizedPanel) => ({
+  const snapshot = { ...page, panels: page.panels.map((panel: StoryboardPanel) => ({
     ...panel, imageSize: storyboardImageSize(panel.imageSize), crop: { ...panel.crop },
     overlays: panel.overlays.map(overlay => ({ ...overlay })),
   })) };

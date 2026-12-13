@@ -1,3 +1,4 @@
+import { clampStageCoord } from './director';
 import type { DraftCharacterSlot, SemanticUnit, SemanticUnitRole, VisualEventOperation, VisualFactCategory, VisualFactScope } from './types';
 
 export interface ContinuityProtocolEvent {
@@ -44,23 +45,32 @@ const eventProperties = {
   evidenceQuote: { type: 'string', description: '逐字摘录本楼发生变化的原文' },
 };
 
+export const promptFields = {
+  basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
+  negative: { type: 'string', description: '本图场景级通用负面补充（Scene UC），如分级底线与全局场景排除项；不复述画风通用画质负面词' },
+  characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: {
+    characterRef: { type: 'string', description: '@角色名；名录角色只引用不复述静态外貌，未入名录的同框互动角色也必须建槽并在 dynamicOverride 写清外观、着装与动作' },
+    dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须完整写清本次保留服装、暴露状态、表情与动作' },
+    negative: { type: 'string', description: '单角色负面补充（Char UC）：因景别/背对/遮挡不可见的部位、互斥词、防串色排除其他角色标志特征、防默认视线与构图漂移' },
+    suppressStatic: { type: 'boolean', description: '局部无脸特写格（如仅拍手/脚/下身/器物，画面无脸无发）设为 true，跳过角色卡静态外貌展开以防污染' },
+    center: { type: 'object', additionalProperties: false, required: ['x', 'y'], properties: {
+      x: { type: 'number', minimum: 0.05, maximum: 0.95 }, y: { type: 'number', minimum: 0.05, maximum: 0.95 },
+    }, description: '多格漫画或需精确定位时，提供主体所在画格/位置的归一化中心坐标' },
+  } } },
+};
+export const continuityEventsSchema = { type: 'array', items: {
+  type: 'object', additionalProperties: false, required: ['operation', 'entity', 'category', 'field'], properties: eventProperties,
+} };
+
 export function getPromptProtocolPreview(mode: 'manual' | 'auto' = 'manual', options?: { continuityEnabled?: boolean }): string {
   const properties = {
     ...(mode === 'manual' ? { index: { type: 'integer', minimum: 1, description: '对应 [1]..[N]，每个编号恰好一次' } } : { quote: { type: 'string', minLength: 1, description: '必须逐字摘录本楼正文原句，不得改写' } }),
-    basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
-    negative: { type: 'string', description: '本图场景级通用负面补充（Scene UC），如分级底线与全局场景排除项；不复述画风通用画质负面词' },
+    ...promptFields,
     semanticUnits: { type: 'array', description: '顺带拆解原句中 2~6 个影响插画的核心视觉语义单元，用原句语言表达；aliases 预展开等价同义、近义表达及指代以容忍改写润色，negated 表示原命题是否否定。', items: { type: 'object', additionalProperties: false, required: ['role', 'text', 'weight'], properties: {
       role: { enum: ['subject', 'action', 'object', 'state', 'setting'] }, text: { type: 'string', minLength: 1 },
       weight: { type: 'number', minimum: 0.1, maximum: 1 }, aliases: { type: 'array', items: { type: 'string' } }, negated: { type: 'boolean' },
     } } },
-    characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: {
-      characterRef: { type: 'string', description: '@角色名；名录角色只引用不复述静态外貌，未入名录的同框互动角色也必须建槽并在 dynamicOverride 写清外观、着装与动作' },
-      dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须完整写清本次保留服装、暴露状态、表情与动作' },
-      negative: { type: 'string', description: '单角色负面补充（Char UC）：因景别/背对/遮挡不可见的部位、互斥词、防串色排除其他角色标志特征、防默认视线与构图漂移' },
-    } } },
-    ...(options?.continuityEnabled ? { continuityEvents: { type: 'array', items: {
-      type: 'object', additionalProperties: false, required: ['operation', 'entity', 'category', 'field'], properties: eventProperties,
-    } } } : {}),
+    ...(options?.continuityEnabled ? { continuityEvents: continuityEventsSchema } : {}),
   };
   const instructions = '严格输出一个 JSON 数组，禁止解释、Markdown 或额外字段。不得生成宽高或画幅。手动模式按全部编号输出，自动模式输出不超过指定上限的原句。'
     + (options?.continuityEnabled ? `\n${continuityRule}\n` : '');
@@ -74,16 +84,16 @@ export function stripThinkBlocks(raw: string): { text: string; thinkContent: str
   return { text: text.trim(), thinkContent: thoughts.join('\n\n') };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-function checkKeys(value: Record<string, unknown>, allowed: string[]): void {
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+export function checkKeys(value: Record<string, unknown>, allowed: string[]): void {
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('提示词 JSON 含未约定字段');
 }
-function optionalString(value: unknown, field: string): string | undefined {
+export function optionalString(value: unknown, field: string): string | undefined {
   if (value !== undefined && typeof value !== 'string') throw new Error(`${field} 必须为字符串`);
   return value as string | undefined;
 }
 
-function parseContinuityEvents(value: unknown): ContinuityProtocolEvent[] {
+export function parseContinuityEvents(value: unknown): ContinuityProtocolEvent[] {
   if (!Array.isArray(value)) throw new Error('continuityEvents 必须为数组');
   return value.map((entry: unknown) => {
     if (!isRecord(entry)) throw new Error('continuityEvents 事件必须为对象');
@@ -127,12 +137,47 @@ function parseSemanticUnits(value: unknown): SemanticUnit[] | undefined {
   });
 }
 
-export function parsePromptResponse(raw: string, options: PromptProtocolOptions | number = { mode: 'manual', selectionCount: 1 }): { items: PromptProtocolItem[]; thinkContent: string; cleanedText: string } {
-  const config = typeof options === 'number' ? { mode: 'manual' as const, selectionCount: options } : options;
+export function parseProtocolJson(raw: string, errorMessage: string) {
   const stripped = stripThinkBlocks(raw);
   const cleanedText = stripped.text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
   let parsed: unknown;
-  try { parsed = JSON.parse(cleanedText); } catch { throw new Error('提示词响应不是有效 JSON 数组'); }
+  try { parsed = JSON.parse(cleanedText); } catch { throw new Error(errorMessage); }
+  return { parsed, cleanedText, thinkContent: stripped.thinkContent };
+}
+
+function parseCharacterSlot(slot: unknown): DraftCharacterSlot {
+  if (!isRecord(slot)) throw new Error('角色槽必须为对象');
+  checkKeys(slot, Object.keys(promptFields.characters.items.properties));
+  if (typeof slot.characterRef !== 'string' || !/^@\S/.test(slot.characterRef.trim())) throw new Error('角色必须使用 @角色名 引用');
+  const character: DraftCharacterSlot = { name: slot.characterRef.trim().slice(1),
+    dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
+  if (slot.suppressStatic !== undefined) {
+    if (typeof slot.suppressStatic !== 'boolean') throw new Error('suppressStatic 必须为布尔值');
+    character.suppressStatic = slot.suppressStatic;
+  }
+  if (slot.center !== undefined) {
+    const center = slot.center;
+    if (!isRecord(center) || Object.keys(center).length !== 2 ||
+        typeof center.x !== 'number' || !Number.isFinite(center.x) || typeof center.y !== 'number' || !Number.isFinite(center.y)) {
+      throw new Error('center 必须是仅含有限数值 x、y 的对象');
+    }
+    character.center = { x: clampStageCoord(center.x), y: clampStageCoord(center.y) };
+  }
+  return character;
+}
+
+export function parsePromptFields(value: Record<string, unknown>): PromptProtocolItem {
+  if (typeof value.basePrompt !== 'string' || !value.basePrompt.trim()) throw new Error('basePrompt 不能为空');
+  if (!Array.isArray(value.characters)) throw new Error('characters 必须为数组');
+  const item: PromptProtocolItem = { basePrompt: value.basePrompt.trim(), nlPrompt: optionalString(value.nlPrompt, 'nlPrompt'),
+    characters: value.characters.map(parseCharacterSlot) };
+  if (value.negative !== undefined) item.negative = optionalString(value.negative, 'negative');
+  return item;
+}
+
+export function parsePromptResponse(raw: string, options: PromptProtocolOptions | number = { mode: 'manual', selectionCount: 1 }): { items: PromptProtocolItem[]; thinkContent: string; cleanedText: string } {
+  const config = typeof options === 'number' ? { mode: 'manual' as const, selectionCount: options } : options;
+  const { parsed, cleanedText, thinkContent } = parseProtocolJson(raw, '提示词响应不是有效 JSON 数组');
   if (!Array.isArray(parsed)) throw new Error('提示词响应必须是 JSON 数组');
   const expected = config.selectionCount ?? 1;
   if (config.mode === 'manual' && parsed.length !== expected) throw new Error('返回数量与选句数量不一致');
@@ -141,16 +186,8 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
   const quotes = new Set<string>();
   const items: PromptProtocolItem[] = parsed.map((value: unknown) => {
     if (!isRecord(value)) throw new Error('提示词条目必须为对象');
-    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', 'basePrompt', 'nlPrompt', 'negative', 'characters', 'semanticUnits', 'continuityEvents']);
-    if (typeof value.basePrompt !== 'string' || !value.basePrompt.trim()) throw new Error('basePrompt 不能为空');
-    if (!Array.isArray(value.characters)) throw new Error('characters 必须为数组');
-    const item: PromptProtocolItem = { basePrompt: value.basePrompt.trim(), nlPrompt: optionalString(value.nlPrompt, 'nlPrompt'), characters: value.characters.map((slot: unknown) => {
-      if (!isRecord(slot)) throw new Error('角色槽必须为对象');
-      checkKeys(slot, ['characterRef', 'dynamicOverride', 'negative']);
-      if (typeof slot.characterRef !== 'string' || !/^@\S/.test(slot.characterRef.trim())) throw new Error('角色必须使用 @角色名 引用');
-      return { name: slot.characterRef.trim().slice(1), dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
-    }) };
-    if (value.negative !== undefined) item.negative = optionalString(value.negative, 'negative');
+    checkKeys(value, [config.mode === 'manual' ? 'index' : 'quote', ...Object.keys(promptFields), 'semanticUnits', 'continuityEvents']);
+    const item = parsePromptFields(value);
     if (value.semanticUnits !== undefined) item.semanticUnits = parseSemanticUnits(value.semanticUnits);
     if (value.continuityEvents !== undefined) item.continuityEvents = parseContinuityEvents(value.continuityEvents);
     if (config.mode === 'manual') {
@@ -165,5 +202,5 @@ export function parsePromptResponse(raw: string, options: PromptProtocolOptions 
     return item;
   });
   if (config.mode === 'manual') items.sort((a, b) => a.index! - b.index!);
-  return { items, thinkContent: stripped.thinkContent, cleanedText };
+  return { items, thinkContent, cleanedText };
 }

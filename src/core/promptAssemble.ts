@@ -55,6 +55,12 @@ function mergeSceneNegative(styleNegative: string, sceneNegative?: string): stri
   return added ? joinPromptParts(styleNegative, added) : styleNegative;
 }
 
+export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters'>): boolean {
+  const { body } = splitTrailingTextBlock(draft.basePrompt);
+  return /\b(?:manga page|irregular panels|[234]koma|panel layout)\b/i.test(body) ||
+    draft.characters.some(slot => /^In the [^:\r\n]+panel/i.test(slot.dynamicOverride?.trim() ?? ''));
+}
+
 export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style: StylePreset,
   globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState }): FinalPromptSnapshot {
   const cards = mergeCharacterCards(globalCharacters, chatCharacters);
@@ -65,7 +71,8 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const slotKey = (slot: DraftCharacterSlot) => findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.name.toLocaleLowerCase();
   const uniqueSlots = draft.characters.filter(slot => {
     const id = JSON.stringify([slotKey(slot), slot.slotId, slot.dynamicOverride?.trim() ?? '',
-      slot.dynamicMode ?? '', slot.negative?.trim() ?? '']);
+      slot.dynamicMode ?? '', slot.negative?.trim() ?? '', slot.suppressStatic ?? false,
+      slot.center ? `${slot.center.x},${slot.center.y}` : '']);
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
@@ -116,12 +123,15 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const scene = sceneDirectives && newSceneDirectives(sceneDirectives, profile.promptMode,
     joinPromptParts(style.positivePrefix, main, suffix));
   const prefixBody = joinPromptParts(style.positivePrefix, main, scene, suffix);
+  const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft)
+    ? splitPromptTerms(style.negativePrompt).filter(term => term.toLowerCase() !== 'multiple views').join(', ')
+    : style.negativePrompt;
   const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, cards, 'natural', uniqueSlots, undefined, ledger);
   return {
     positive: [prefixBody, ...allTextBlocks].filter(Boolean).join('\n'),
     nl,
     negative: medium ? NAI_V5_HEAVY_UC : draft.negativeOverride !== undefined ? draft.negativeOverride
-      : mergeSceneNegative(style.negativePrompt, draft.sceneNegative),
+      : mergeSceneNegative(styleNegative, draft.sceneNegative),
     charCaptions: coords ? slots.map((slot, i) => ({
       positive: expandSlot(slot), negative: slotNegative(slot, i),
       ...(coords.useCoords ? { center: coords.centers[i] } : {}),

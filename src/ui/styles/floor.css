@@ -227,6 +227,15 @@
   gap: 6px;
 }
 
+.ink-ann-bar-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 .ink-ann-bar-cta {
   border-radius: var(--ink-radius-pill);
   padding-left: 16px;

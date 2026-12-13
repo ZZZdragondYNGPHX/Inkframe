@@ -655,9 +655,10 @@ export function exitAnnotationMode(): void {
   });
 }
 
-export async function confirmAnnotationMode(): Promise<void> {
+export async function confirmAnnotationMode(action: 'prompt' | 'comic' = 'prompt'): Promise<void> {
   if (!session || annotationSession.messageId === null) return;
-  const callback = session.callbacks.onConfirm;
+  const callback = action === 'comic' ? session.callbacks.onConfirmComic : session.callbacks.onConfirm;
+  if (!callback) throw new Error('当前标注模式不支持漫画拆镜');
   const payload = {
     chatId: annotationSession.chatId,
     messageId: annotationSession.messageId,

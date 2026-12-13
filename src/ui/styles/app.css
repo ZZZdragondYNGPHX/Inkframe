@@ -2297,6 +2297,13 @@
   flex-wrap: wrap;
 }
 
+.ink-sb-panel-gen-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .ink-sb-crop-grid {
   display: flex;
   flex-direction: column;

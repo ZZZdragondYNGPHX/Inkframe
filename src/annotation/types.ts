@@ -34,6 +34,7 @@ export interface AnnotationModeCallbacks {
     domText: string;
     selections: PendingSelection[];
   }) => void | Promise<void>;
+  onConfirmComic?: AnnotationModeCallbacks['onConfirm'];
   onSelectExisting?: (annotationId: string) => void;
   onNotice?: (message: string) => void;
 }

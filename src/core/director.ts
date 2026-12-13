@@ -140,7 +140,9 @@ export function createDefaultShotSpec(characters: readonly DraftCharacterSlot[],
     used.add(slotId);
     if (old) remapped.set(old.slotId, slotId);
     return {
-      ...defaultCenter(i, characters.length), w: Math.max(0.1, Math.min(0.5, 0.9 / characters.length)), h: 0.7,
+      ...defaultCenter(i, characters.length),
+      ...(slot.center && { x: clampStageCoord(slot.center.x), y: clampStageCoord(slot.center.y) }),
+      w: Math.max(0.1, Math.min(0.5, 0.9 / characters.length)), h: 0.7,
       depth: 'middle', ...old, slotId, name: slot.name, characterId: slot.cardId ?? old?.characterId,
     };
   });

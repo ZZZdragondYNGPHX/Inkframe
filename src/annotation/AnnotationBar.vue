@@ -12,6 +12,7 @@ const emit = defineEmits<{
   remove: [id: string];
   clear: [];
   confirm: [];
+  confirmComic: [];
   cancel: [];
   clearRangeAnchor: [];
 }>();
@@ -111,18 +112,31 @@ const idleHint = computed(() =>
         </InkButton>
       </div>
 
-      <InkButton
-        variant="primary"
-        size="sm"
-        class="ink-ann-bar-cta"
-        :class="{ 'ink-ann-bar-cta--ready': hasSelections }"
-        :disabled="!hasSelections"
-        data-ink-action="confirm"
-        @click="emit('confirm')"
-      >
-        <SvgIcon name="sparkles" :size="14" />
-        <span>生成提示词 ({{ count }})</span>
-      </InkButton>
+      <div class="ink-ann-bar-primary">
+        <InkButton
+          variant="secondary"
+          size="sm"
+          :disabled="!hasSelections"
+          data-ink-action="confirm-comic"
+          @click="emit('confirmComic')"
+        >
+          <SvgIcon name="layout" :size="14" />
+          <span>拆成漫画页</span>
+        </InkButton>
+
+        <InkButton
+          variant="primary"
+          size="sm"
+          class="ink-ann-bar-cta"
+          :class="{ 'ink-ann-bar-cta--ready': hasSelections }"
+          :disabled="!hasSelections"
+          data-ink-action="confirm"
+          @click="emit('confirm')"
+        >
+          <SvgIcon name="sparkles" :size="14" />
+          <span>生成提示词 ({{ count }})</span>
+        </InkButton>
+      </div>
     </div>
   </div>
 </template>

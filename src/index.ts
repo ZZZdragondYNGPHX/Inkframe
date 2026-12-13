@@ -76,6 +76,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         onAnnotationRemove: removePendingSelection,
         onAnnotationClear: clearPendingSelections,
         onAnnotationConfirm: () => void confirmAnnotationMode().catch(error => toast.error(errorMessage(error))),
+        onAnnotationConfirmComic: () => void confirmAnnotationMode('comic').catch(error => toast.error(errorMessage(error))),
         onAnnotationCancel: exitAnnotationMode,
         onAnnotationClearRangeAnchor: () => { annotationSession.rangeAnchorToken = null; },
       });
