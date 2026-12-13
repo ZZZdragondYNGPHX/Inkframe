@@ -5,7 +5,7 @@ import type {
   LlmPromptPreset,
   StylePreset,
 } from '../core/types';
-import { DEFAULT_LLM_PRESETS } from '../core/presets';
+import { DEFAULT_LLM_PRESETS, DEFAULT_STYLE_PRESETS } from '../core/presets';
 import { getPromptProtocolPreview } from '../core/promptContext';
 import { isServerImagePath } from '../st/files';
 import {
@@ -54,8 +54,13 @@ const TARGET_HINT_OPTIONS: InkSelectOption<LlmPresetTargetHint>[] = [
   { value: 'anima', label: 'ComfyUI Anima（混合）' },
   { value: 'moss', label: 'ComfyUI Moss（自然语言）' },
   { value: 'openai', label: 'OpenAI 兼容（Nano Banana / Grok）' },
+  { value: 'comic', label: '漫画拆镜' },
   { value: 'custom', label: '自定义 / 通用' },
 ];
+
+function formatTargetHintBadge(hint: LlmPresetTargetHint): string {
+  return hint === 'comic' ? '漫画' : hint;
+}
 
 // ============================================================================
 // Sub-tab 1: LLM Prompt Presets
@@ -64,7 +69,6 @@ const TARGET_HINT_OPTIONS: InkSelectOption<LlmPresetTargetHint>[] = [
 interface LlmPresetDraft {
   id: string;
   isNew: boolean;
-  builtin?: boolean;
   name: string;
   note: string;
   targetHint: LlmPresetTargetHint;
@@ -74,12 +78,18 @@ interface LlmPresetDraft {
 }
 
 const llmPresetDraft = ref<LlmPresetDraft | null>(null);
+const selectedLlmTemplateId = ref('');
 const protocolPreviewOpen = ref(false);
 const protocolPreviewMode = ref<'manual' | 'auto'>('manual');
 const llmImportOpen = ref(false);
 const llmImportText = ref('');
 const llmImportFileInput = ref<HTMLInputElement | null>(null);
 let llmImportFileToken = 0;
+
+const LLM_BUILTIN_TEMPLATE_OPTIONS: InkSelectOption<string>[] = DEFAULT_LLM_PRESETS.map((tpl) => ({
+  value: tpl.id,
+  label: tpl.name,
+}));
 
 const protocolPreviewText = computed(() =>
   getPromptProtocolPreview(protocolPreviewMode.value),
@@ -93,12 +103,14 @@ function closeLlmImport(): void {
 function openLlmImport(): void {
   llmImportFileToken += 1;
   llmPresetDraft.value = null;
+  selectedLlmTemplateId.value = '';
   protocolPreviewOpen.value = false;
   llmImportOpen.value = true;
 }
 
 function openProtocolPreview(): void {
   llmPresetDraft.value = null;
+  selectedLlmTemplateId.value = '';
   closeLlmImport();
   protocolPreviewOpen.value = true;
 }
@@ -106,6 +118,7 @@ function openProtocolPreview(): void {
 function startCreateLlmPreset(): void {
   closeLlmImport();
   protocolPreviewOpen.value = false;
+  selectedLlmTemplateId.value = '';
   llmPresetDraft.value = {
     id: createUid('llm-preset'),
     isNew: true,
@@ -119,66 +132,28 @@ function startCreateLlmPreset(): void {
   };
 }
 
-function hasBuiltinLlmPreset(id: string): boolean {
-  return DEFAULT_LLM_PRESETS.some((b) => b.id === id);
-}
-
-async function resetLlmPresetToBuiltin(preset: LlmPromptPreset): Promise<void> {
-  const builtin = DEFAULT_LLM_PRESETS.find((b) => b.id === preset.id);
-  if (!builtin) return;
-
-  const accepted = await confirm({
-    title: '重置为最新内置预设',
-    message: `确定用最新内置规则覆盖「${preset.name}」的当前内容吗？`,
-    confirmText: '确认重置',
-    cancelText: '取消',
-  });
-  if (!accepted) return;
-
-  const idx = settings.llmPresets.findIndex((p) => p.id === preset.id);
-  if (idx < 0) return;
-
-  const previous = JSON.parse(JSON.stringify(settings.llmPresets[idx])) as LlmPromptPreset;
-  const replacement = JSON.parse(JSON.stringify(builtin)) as LlmPromptPreset;
-  settings.llmPresets.splice(idx, 1, replacement);
-
-  if (!persistSettings(toast)) {
-    settings.llmPresets.splice(idx, 1, previous);
-    return;
-  }
-
-  if (llmPresetDraft.value?.id === preset.id) {
-    llmPresetDraft.value = {
-      id: replacement.id,
-      isNew: false,
-      builtin: replacement.builtin,
-      name: replacement.name,
-      note: replacement.note ?? '',
-      targetHint: replacement.targetHint,
-      systemRules: replacement.systemRules,
-      extraRules: replacement.extraRules,
-      contextTemplate: replacement.contextTemplate,
-    };
-  }
-
-  toast.success(`已将「${replacement.name}」重置为最新内置预设`);
-}
-
-async function resetDraftLlmPresetToBuiltin(): Promise<void> {
+function applyLlmBuiltinTemplate(val: string | number): void {
+  const templateId = String(val);
+  selectedLlmTemplateId.value = templateId;
   const draft = llmPresetDraft.value;
-  if (!draft || draft.isNew) return;
-  const existing = settings.llmPresets.find((p) => p.id === draft.id);
-  if (!existing) return;
-  await resetLlmPresetToBuiltin(existing);
+  if (!draft || !draft.isNew) return;
+  const tpl = DEFAULT_LLM_PRESETS.find((item) => item.id === templateId);
+  if (!tpl) return;
+  draft.name = tpl.name;
+  draft.targetHint = tpl.targetHint;
+  draft.note = tpl.note ?? '';
+  draft.systemRules = tpl.systemRules;
+  draft.extraRules = tpl.extraRules;
+  draft.contextTemplate = tpl.contextTemplate;
 }
 
 function startEditLlmPreset(preset: LlmPromptPreset): void {
   closeLlmImport();
   protocolPreviewOpen.value = false;
+  selectedLlmTemplateId.value = '';
   llmPresetDraft.value = {
     id: preset.id,
     isNew: false,
-    builtin: preset.builtin,
     name: preset.name,
     note: preset.note ?? '',
     targetHint: preset.targetHint,
@@ -212,7 +187,6 @@ function saveLlmPresetDraft(): void {
     id: draft.id,
     name: draft.name.trim() || '未命名预设',
     ...(trimmedNote ? { note: trimmedNote } : {}),
-    ...(draft.builtin ? { builtin: true } : {}),
     targetHint: draft.targetHint,
     systemRules: draft.systemRules,
     extraRules: draft.extraRules,
@@ -253,7 +227,8 @@ async function deleteLlmPreset(preset: LlmPromptPreset): Promise<void> {
   const idx = settings.llmPresets.findIndex((p) => p.id === preset.id);
   if (idx >= 0) settings.llmPresets.splice(idx, 1);
 
-  const fallbackId = settings.llmPresets[0]?.id ?? '';
+  const fallbackId =
+    settings.llmPresets.find((p) => p.targetHint !== 'comic')?.id ?? '';
   for (const profile of settings.profiles) {
     if (profile.llmPresetId === preset.id) {
       profile.llmPresetId = fallbackId;
@@ -310,6 +285,7 @@ function parseImportedLlmPresets(raw: string): LlmPromptPreset[] {
       rawHint === 'anima' ||
       rawHint === 'moss' ||
       rawHint === 'openai' ||
+      rawHint === 'comic' ||
       rawHint === 'custom'
         ? rawHint
         : 'custom';
@@ -373,7 +349,6 @@ async function handleLlmImportFile(event: Event): Promise<void> {
 interface StylePresetDraft {
   id: string;
   isNew: boolean;
-  builtin?: boolean;
   name: string;
   coverImage?: string;
   positivePrefix: string;
@@ -382,10 +357,18 @@ interface StylePresetDraft {
 }
 
 const stylePresetDraft = ref<StylePresetDraft | null>(null);
+const selectedStyleTemplateId = ref('');
 const styleImportOpen = ref(false);
 const styleImportText = ref('');
 const styleImportFileInput = ref<HTMLInputElement | null>(null);
 let styleImportFileToken = 0;
+
+const STYLE_BUILTIN_TEMPLATE_OPTIONS: InkSelectOption<string>[] = DEFAULT_STYLE_PRESETS.map(
+  (tpl) => ({
+    value: tpl.id,
+    label: tpl.name,
+  }),
+);
 const coverUploadInput = ref<HTMLInputElement | null>(null);
 const coverUploading = ref(false);
 const coverPickerOpen = ref(false);
@@ -433,6 +416,7 @@ function closeStyleEditor(): void {
   coverUploading.value = false;
   cancelPreviewGeneration();
   coverPickerOpen.value = false;
+  selectedStyleTemplateId.value = '';
   stylePresetDraft.value = null;
 }
 
@@ -454,6 +438,7 @@ function startCreateStylePreset(): void {
   coverUploading.value = false;
   cancelPreviewGeneration();
   coverPickerOpen.value = false;
+  selectedStyleTemplateId.value = '';
   stylePresetDraft.value = {
     id: createUid('style'),
     isNew: true,
@@ -464,6 +449,19 @@ function startCreateStylePreset(): void {
   };
 }
 
+function applyStyleBuiltinTemplate(val: string | number): void {
+  const templateId = String(val);
+  selectedStyleTemplateId.value = templateId;
+  const draft = stylePresetDraft.value;
+  if (!draft || !draft.isNew) return;
+  const tpl = DEFAULT_STYLE_PRESETS.find((item) => item.id === templateId);
+  if (!tpl) return;
+  draft.name = tpl.name;
+  draft.positivePrefix = tpl.positivePrefix;
+  draft.positiveSuffix = tpl.positiveSuffix;
+  draft.negativePrompt = tpl.negativePrompt;
+}
+
 function startEditStylePreset(preset: StylePreset): void {
   closeStyleImport();
   bumpCoverActionToken();
@@ -471,10 +469,10 @@ function startEditStylePreset(preset: StylePreset): void {
   coverUploading.value = false;
   cancelPreviewGeneration();
   coverPickerOpen.value = false;
+  selectedStyleTemplateId.value = '';
   stylePresetDraft.value = {
     id: preset.id,
     isNew: false,
-    builtin: preset.builtin,
     name: preset.name,
     coverImage: preset.coverImage,
     positivePrefix: preset.positivePrefix,
@@ -510,7 +508,6 @@ function saveStylePresetDraft(): void {
     id: draft.id,
     name: draft.name.trim() || '未命名画风',
     ...(coverImage ? { coverImage } : {}),
-    ...(draft.builtin ? { builtin: true } : {}),
     positivePrefix: draft.positivePrefix,
     positiveSuffix: draft.positiveSuffix,
     negativePrompt: draft.negativePrompt,
@@ -801,20 +798,15 @@ onBeforeUnmount(() => {
         data-ink-editor="llm-preset"
         @back="llmPresetDraft = null"
       >
-        <template
-          v-if="!llmPresetDraft.isNew && hasBuiltinLlmPreset(llmPresetDraft.id)"
-          #actions
-        >
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="reset-llm-preset"
-            @click="resetDraftLlmPresetToBuiltin"
-          >
-            <SvgIcon name="refresh" :size="13" />
-            <span>重置默认</span>
-          </InkButton>
-        </template>
+        <InkSelect
+          v-if="llmPresetDraft.isNew"
+          :model-value="selectedLlmTemplateId"
+          :options="LLM_BUILTIN_TEMPLATE_OPTIONS"
+          label="导入内置模板"
+          placeholder="选择模板填入…"
+          data-ink-select="llm-builtin-template"
+          @update:model-value="applyLlmBuiltinTemplate"
+        />
 
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkInput
@@ -998,8 +990,7 @@ onBeforeUnmount(() => {
             <div class="ink-list-main">
               <div class="ink-list-title-line">
                 <span class="ink-list-title">{{ preset.name }}</span>
-                <span class="ink-badge ink-badge--info">{{ preset.targetHint }}</span>
-                <span v-if="preset.builtin" class="ink-badge ink-badge--muted">内置</span>
+                <span class="ink-badge ink-badge--info">{{ formatTargetHintBadge(preset.targetHint) }}</span>
               </div>
               <div v-if="preset.note" class="ink-list-meta">
                 <span>{{ preset.note }}</span>
@@ -1007,16 +998,6 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ink-list-actions">
-              <InkButton
-                v-if="hasBuiltinLlmPreset(preset.id)"
-                variant="ghost"
-                size="sm"
-                data-ink-action="reset-llm-preset"
-                @click="resetLlmPresetToBuiltin(preset)"
-              >
-                <SvgIcon name="refresh" :size="13" />
-                <span>重置默认</span>
-              </InkButton>
               <InkButton
                 variant="ghost"
                 size="sm"
@@ -1084,6 +1065,16 @@ onBeforeUnmount(() => {
         data-ink-editor="style-preset"
         @back="closeStyleEditor"
       >
+        <InkSelect
+          v-if="stylePresetDraft.isNew"
+          :model-value="selectedStyleTemplateId"
+          :options="STYLE_BUILTIN_TEMPLATE_OPTIONS"
+          label="导入内置模板"
+          placeholder="选择模板填入…"
+          data-ink-select="style-builtin-template"
+          @update:model-value="applyStyleBuiltinTemplate"
+        />
+
         <InkInput
           v-model="stylePresetDraft.name"
           label="画风名称"
@@ -1348,8 +1339,6 @@ onBeforeUnmount(() => {
                 <SvgIcon name="palette" :size="24" />
                 <span>暂无预览</span>
               </div>
-
-              <span v-if="preset.builtin" class="ink-style-builtin-badge">内置</span>
             </div>
 
             <div class="ink-style-card-foot">

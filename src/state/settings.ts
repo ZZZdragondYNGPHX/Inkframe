@@ -80,7 +80,7 @@ function cleaningRules(value: unknown): RecordValue[] {
 
 const optionalFlags = ['continuityEnabled', 'directorUseCoordsByDefault', 'autoAttachCharacterRefs'] as const;
 
-const optionalSettings = [...optionalFlags, 'comicProfileId'] as const;
+const optionalSettings = [...optionalFlags, 'comicProfileId', 'seededPresetIds'] as const;
 
 let legacyWorkflows = new Map<string, string>();
 
@@ -113,6 +113,11 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
   oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
   for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
   for (const key of optionalFlags) if (value[key] !== undefined) bool(value[key], key);
+  if (source.seededPresetIds !== undefined) {
+    if (!Array.isArray(source.seededPresetIds)) throw new Error('seededPresetIds 必须为数组');
+    for (const id of source.seededPresetIds) text(id, 'seededPresetIds');
+    value.seededPresetIds = [...source.seededPresetIds];
+  }
   if (source.comicProfileId === undefined) delete value.comicProfileId;
   else text(source.comicProfileId, 'comicProfileId');
   for (const key of ['activeLlmConnectionId', 'activeProfileId']) text(value[key], key);
@@ -190,7 +195,7 @@ function parseSettings(input: unknown, checkWorkflow: (json: string, id: string)
   value.llmPresets = rows(value.llmPresets, 'LLM 预设', entry => {
     const row = pick(entry, ['id', 'name', 'note', 'builtin', 'targetHint', 'systemRules', 'extraRules', 'contextTemplate'], 'LLM 预设');
     if (row.note !== undefined) { text(row.note, 'note'); assertNoSecrets(row.note); }
-    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'openai', 'custom'], 'targetHint');
+    oneOf(row.targetHint, ['nai', 'anima', 'moss', 'openai', 'comic', 'custom'], 'targetHint');
     for (const key of ['systemRules', 'extraRules', 'contextTemplate']) text(row[key], key);
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;

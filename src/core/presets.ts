@@ -45,6 +45,34 @@ const contextTemplate = [
   '同次输出顺带拆解原句的加权 `semanticUnits`（含同义 `aliases` 与否定 `negated`），供本地语义锚定使用。',
 ].join('\n');
 
+export const COMIC_STORYBOARD_PLAN_PRESET_ID = 'comic-storyboard-plan';
+export const COMIC_PLAN_SYSTEM_INTRO = [
+  '你是专业漫画分镜导演，负责把一段包含对话与动作过程的长文本拆解为 1 页「2~4 格高质量独立分镜漫画页」。',
+  '# 核心工作模式（极其重要）',
+  '- **每一格都会作为一张独立的高清单图分别生图**，最后由排版引擎自动拼成漫画页并叠加矢量中文对白气泡/旁白/拟声词。',
+  '- 因此，**每一格的 `basePrompt`、`nlPrompt` 与 `characters` 必须严格是纯单图提示词**：严禁出现 `manga page, comic, 2koma, 4koma, border, irregular panels, multiple views, split screen, speech bubble, text, Text:` 等任何多格边框或画内文字描述！',
+  '- **所有对白、旁白与拟声词一律放入本格 `overlays` 数组**（使用原句中文表达），严禁塞进 `basePrompt` 或 `characters[].dynamicOverride`。',
+  '- 当底层生图支持负面词时，在每格 `negative`（Scene UC）自然补充防乱字（如 `speech bubble, text`），遵循四级分级底线与下方生图规范。',
+  '',
+  '# 剧情拆镜与节奏设计（2~4 格）',
+  '- 按信息量选择最合适的版式 `template` 与对应格数 `panels`（格数必须严格匹配模板）：',
+  '  - `duet-split`（2 格）：左右对照、一来一回的简短互动或眼神交锋。',
+  '  - `comic-triptych`（3 格，推荐主力）：上排左右 2 小格（起承：情绪特写 / 动作推进或接触细节）+ 下排通栏大格（转合 Payoff：最具冲击力的完整画面）。',
+  '  - `hero-inset`（3 格）：上排通栏大格（建立环境/核心场景）+ 下排左右 2 小格（后续反应/局部细节）。',
+  '  - `comic-quad`（4 格）：上通栏引入 + 中排左右 2 格交互推进 + 下通栏高潮定格，适合多轮对话与连续动作过程。',
+  '  - `four-koma`（4 格竖条）：线性四拍起承转合，适合连续步骤推进。',
+  '- **跨格连续性铁律**：同一页内所有画格必须严格共享服装（含脱卸/移位递进）、配饰、场景、时间光线与体液/汗水/情绪状态变化；动作按时间顺序自然推进，禁止状态莫名回滚。',
+  '- **镜头多样性与构图克制**：相邻画格必须主动切换景别与机位（如特写表情 → 局部动作/中景 → 宽幅全身/双人定格），避免连续多格同一机位大头照；每格只聚焦 1 个核心物理瞬间，禁止在一格塞入互相打架的复杂体位或镜面反射（`mirror / reflection`）。',
+  '- **局部特写格静默静态卡**：若某一格是无脸局部特写（如仅拍手、脚、下身或局部接触），该格对应角色槽必须设 `suppressStatic: true`（避免角色卡里的脸/发/眼静态词污染局部特写），并在 Char UC 排除 `face, eyes, hair, head`。',
+  '',
+  '# 矢量覆盖层（overlays）摆放规范',
+  '- 每格 `overlays` 控制在 0~2 条（对话紧凑时最多 3 条），单条对白精炼自然（优先保留原文关键台词，单条尽量 ≤28 字），避免大段文字糊满整格。',
+  '- `style` 取值：`speech`（角色对白气泡）、`narration`（旁白框）、`sfx`（短拟声词如「啪」「唔…」）。',
+  '- 坐标 `x, y ∈ [0.12, 0.88]` 避开画面核心主体脸部与焦点部位（常放左上 `0.24, 0.18` 或右上 `0.76, 0.18`，旁白常放顶部或底部 `0.5, 0.86`）；`speech` 类型给出指向说话者方向的 `tailX, tailY ∈ [0.08, 0.92]`。',
+  '',
+  '# 单格提示词底层语法与分级规范（严格遵守）',
+].join('\n');
+
 export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
   {
     id: 'nai-columns', name: 'NAI V5 Full 单图预设', builtin: true, targetHint: 'nai',
@@ -128,6 +156,13 @@ export const DEFAULT_LLM_PRESETS: LlmPromptPreset[] = [
     ].join('\n'),
     extraRules: '', contextTemplate,
   },
+  {
+    id: COMIC_STORYBOARD_PLAN_PRESET_ID, name: '分镜漫画拆镜预设', builtin: true, targetHint: 'comic',
+    note: '漫画模块专用：多段剧情拆 2~4 格分镜与矢量气泡规则（单格画词自动复用漫画方案的底层预设）',
+    systemRules: COMIC_PLAN_SYSTEM_INTRO,
+    extraRules: '',
+    contextTemplate: '阅读前文与本楼正文，将选中剧情拆解为 2~4 格连贯分镜，每格独立写单图提示词并将对白/旁白/拟声词写入 overlays。',
+  },
 ];
 
 export const DEFAULT_STYLE_PRESETS: StylePreset[] = [
@@ -144,7 +179,7 @@ export const DEFAULT_IMAGE_CONNECTIONS: ImageConnection[] = [
   { id: 'nai-official', type: 'nai', name: 'NovelAI 官方', endpoint: 'https://image.novelai.net', autoAppendPath: true, timeoutMs: 120_000 },
 ];
 export const DEFAULT_PROFILES: ModelProfile[] = [
-  { id: 'nai-5', name: 'NAI V5', backendType: 'nai', connectionId: 'nai-official', promptMode: 'tags', llmPresetId: 'nai-columns', defaultStylePresetId: 'default-style', defaultSize: 'portrait', naiParams: { model: 'nai-diffusion-5-full', steps: 23, scale: 5, cfgRescale: 0, sampler: 'k_euler_ancestral', noiseSchedule: 'karras', useCharCaptions: true } },
+  { id: 'nai-5', name: 'NAI V5', backendType: 'nai', connectionId: 'nai-official', promptMode: 'tags', llmPresetId: '', defaultStylePresetId: '', defaultSize: 'portrait', naiParams: { model: 'nai-diffusion-5-full', steps: 23, scale: 5, cfgRescale: 0, sampler: 'k_euler_ancestral', noiseSchedule: 'karras', useCharCaptions: true } },
 ];
 
 export function createDefaultSettings(): InkframeSettings {
@@ -153,8 +188,8 @@ export function createDefaultSettings(): InkframeSettings {
     activeLlmConnectionId: '', activeProfileId: 'nai-5', comicProfileId: 'nai-5',
     contextPreviousMessages: 1, autoSelectOnAssistantMessage: false, autoSelectMaxSentences: 2,
     autoGenerateAfterPrompt: false, imageHistoryLimit: 500, llmConnections: DEFAULT_LLM_CONNECTIONS,
-    imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: DEFAULT_LLM_PRESETS,
-    stylePresets: DEFAULT_STYLE_PRESETS, globalCharacters: [],
+    imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: [],
+    stylePresets: [], globalCharacters: [],
   };
   return JSON.parse(JSON.stringify(defaults));
 }
@@ -169,18 +204,29 @@ export function resolveIllustrationTarget(config: IllustrationConfig, overrides:
     ?? config.profiles.find(item => item.id === config.activeProfileId) ?? config.profiles[0];
   if (!profile) throw new Error('请先选择有效的模型方案');
   const stylePresetId = config.stylePresets.find(item => item.id === overrides.stylePresetId)?.id
-    ?? profile.defaultStylePresetId;
+    ?? config.stylePresets.find(item => item.id === profile.defaultStylePresetId)?.id;
   return { profile, stylePresetId };
 }
 
-export function singlePanelPresetId(id: string): string {
-  return id === 'nai-v5-manga' ? 'nai-columns' : id;
+export function isNativeMangaPreset(preset?: Pick<LlmPromptPreset, 'id' | 'systemRules'>): boolean {
+  if (!preset) return false;
+  return preset.id === 'nai-v5-manga'
+    || /原生多格漫画页|manga,\s*manga page,\s*comic,\s*border,\s*irregular panels/i.test(preset.systemRules);
 }
 
-export function resolveComicTarget(config: ComicConfig, overrides: TargetOverrides = {}) {
+export function singlePanelPresetId(id: string, allPresets?: readonly LlmPromptPreset[]): string {
+  const matched = allPresets?.find(item => item.id === id);
+  if (id === 'nai-v5-manga' || id === COMIC_STORYBOARD_PLAN_PRESET_ID
+    || matched?.targetHint === 'comic' || isNativeMangaPreset(matched)) {
+    return 'nai-columns';
+  }
+  return id;
+}
+
+export function resolveComicTarget(config: ComicConfig & Partial<Pick<InkframeSettings, 'llmPresets'>>, overrides: TargetOverrides = {}) {
   const target = resolveIllustrationTarget(config, {
     profileId: overrides.profileId ?? config.comicProfileId,
     stylePresetId: overrides.stylePresetId,
   });
-  return { ...target, llmPresetId: singlePanelPresetId(target.profile.llmPresetId) };
+  return { ...target, llmPresetId: singlePanelPresetId(target.profile.llmPresetId, config.llmPresets) };
 }

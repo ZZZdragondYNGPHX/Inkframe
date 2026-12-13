@@ -28,7 +28,7 @@ import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/
 import { chatSettings, settings } from '../state/settings';
 import { useToast } from '../ui/components';
 import { createShadowHost, ensureHostStyles, type ShadowHostHandle } from '../ui/shadow';
-import { closeFloorMenuForMessage, ensureMessageActionButtons } from './actionButton';
+import { ensureMessageActionButtons } from './actionButton';
 import ComicPageCard from './ComicPageCard.vue';
 import IllustrationCard, { type SemanticDriftInfo } from './IllustrationCard.vue';
 import {
@@ -283,7 +283,6 @@ function removeStrayCardHosts(
 
 export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrator {
   const messageEntries = new Map<number, MessageMountEntry>();
-  const messageElements = new Map<number, HTMLElement>();
   const toast = useToast();
   let activeChatId: string | null = null;
   const reportAsyncError = (error: unknown): void => {
@@ -316,11 +315,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
 
   function disposeMessage(messageId: number): void {
     const entry = messageEntries.get(messageId);
-    const trackedMesEl = entry?.mesEl ?? messageElements.get(messageId);
-    messageElements.delete(messageId);
-    if (trackedMesEl) {
-      closeFloorMenuForMessage(trackedMesEl);
-    }
     if (!entry) {
       if (activeChatId !== null) {
         closeLightboxIfMatches({ chatId: activeChatId, messageId });
@@ -336,11 +330,9 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
   }
 
   function disposeAll(): void {
-    closeFloorMenuForMessage();
     for (const messageId of [...messageEntries.keys()]) {
       disposeMessage(messageId);
     }
-    messageElements.clear();
     closeLightboxIfMatches({});
     activeChatId = null;
   }
@@ -876,12 +868,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     }
     activeChatId = chatId;
 
-    const prevMesEl = messageElements.get(messageId);
-    if (prevMesEl && prevMesEl !== mesEl) {
-      closeFloorMenuForMessage(prevMesEl);
-    }
-    messageElements.set(messageId, mesEl);
-
     const swipeId = getSwipeId(message);
     const bucket = getMessageBucket(message, swipeId);
     const savedPages = bucket?.storyboards ?? [];
@@ -896,47 +882,26 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       activePanelIdsByPage.set(page.id, panelIds);
     }
 
-    ensureMessageActionButtons(
-      mesEl,
-      messageId,
-      {
-        onAnnotateImage: (id, el) => {
-          try {
-            void Promise.resolve(
-              handlers.onEnterAnnotation(id, el, { mode: 'illustration' }),
-            ).catch(reportAsyncError);
-          } catch (error) {
-            reportAsyncError(error);
-          }
-        },
-        onAutoSelectPrompts: (id) => {
-          void Promise.resolve(handlers.onAutoSelectMessage(id)).catch(reportAsyncError);
-        },
-        onAnnotateComic: (id, el) => {
-          try {
-            void Promise.resolve(
-              handlers.onEnterAnnotation(id, el, { mode: 'comic' }),
-            ).catch(reportAsyncError);
-          } catch (error) {
-            reportAsyncError(error);
-          }
-        },
-        onAutoComicPage: (id) => {
-          void Promise.resolve(handlers.onRunComicPageForMessage(id)).catch(reportAsyncError);
-        },
-        onOpenComicStudio: (id) => {
-          const currentSwipeId = getSwipeId(message);
-          const currentBucket = getMessageBucket(message, currentSwipeId);
-          const firstPage = currentBucket?.storyboards?.[0];
-          handlers.onOpenStoryboard?.({
-            messageId: id,
-            swipeId: currentSwipeId,
-            ...(firstPage ? { pageId: firstPage.id } : {}),
-          });
-        },
+    ensureMessageActionButtons(mesEl, messageId, {
+      onAnnotateImage: (id, el) => {
+        try {
+          void Promise.resolve(
+            handlers.onEnterAnnotation(id, el, { mode: 'illustration' }),
+          ).catch(reportAsyncError);
+        } catch (error) {
+          reportAsyncError(error);
+        }
       },
-      { comicPageCount: savedPages.length },
-    );
+      onAnnotateComic: (id, el) => {
+        try {
+          void Promise.resolve(
+            handlers.onEnterAnnotation(id, el, { mode: 'comic' }),
+          ).catch(reportAsyncError);
+        } catch (error) {
+          reportAsyncError(error);
+        }
+      },
+    });
 
     const mesText = mesEl.querySelector<HTMLElement>('.mes_text') ?? mesEl;
 
@@ -944,7 +909,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     if (existingEntry) {
       if (existingEntry.chatId !== chatId || existingEntry.swipeId !== swipeId) {
         disposeMessage(messageId);
-        messageElements.set(messageId, mesEl);
       } else if (existingEntry.mesEl !== mesEl) {
         teardownMessageCards(existingEntry);
       }

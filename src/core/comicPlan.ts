@@ -1,4 +1,4 @@
-import { DEFAULT_LLM_PRESETS, singlePanelPresetId } from './presets';
+import { COMIC_STORYBOARD_PLAN_PRESET_ID, DEFAULT_LLM_PRESETS, singlePanelPresetId } from './presets';
 import { preparePromptSourceText, promptSourceSections, type PromptContextOptions } from './promptContext';
 import { checkKeys, continuityEventsSchema, isRecord, optionalString, parseContinuityEvents, parsePromptFields,
   parseProtocolJson, promptFields, type ContinuityProtocolEvent, type PromptProtocolItem } from './promptProtocol';
@@ -19,35 +19,17 @@ export interface ComicPagePlan {
   continuityEvents?: ContinuityProtocolEvent[];
 }
 
-export const COMIC_PLAN_SYSTEM_INTRO = [
-  '你是专业漫画分镜导演，负责把一段包含对话与动作过程的长文本拆解为 1 页「2~4 格高质量独立分镜漫画页」。',
-  '# 核心工作模式（极其重要）',
-  '- **每一格都会作为一张独立的高清单图分别生图**，最后由排版引擎自动拼成漫画页并叠加矢量中文对白气泡/旁白/拟声词。',
-  '- 因此，**每一格的 `basePrompt`、`nlPrompt` 与 `characters` 必须严格是纯单图提示词**：严禁出现 `manga page, comic, 2koma, 4koma, border, irregular panels, multiple views, split screen, speech bubble, text, Text:` 等任何多格边框或画内文字描述！',
-  '- **所有对白、旁白与拟声词一律放入本格 `overlays` 数组**（使用原句中文表达），严禁塞进 `basePrompt` 或 `characters[].dynamicOverride`。',
-  '- 当底层生图支持负面词时，在每格 `negative`（Scene UC）自然补充防乱字（如 `speech bubble, text`），遵循四级分级底线与下方生图规范。',
-  '',
-  '# 剧情拆镜与节奏设计（2~4 格）',
-  '- 按信息量选择最合适的版式 `template` 与对应格数 `panels`（格数必须严格匹配模板）：',
-  '  - `duet-split`（2 格）：左右对照、一来一回的简短互动或眼神交锋。',
-  '  - `comic-triptych`（3 格，推荐主力）：上排左右 2 小格（起承：情绪特写 / 动作推进或接触细节）+ 下排通栏大格（转合 Payoff：最具冲击力的完整画面）。',
-  '  - `hero-inset`（3 格）：上排通栏大格（建立环境/核心场景）+ 下排左右 2 小格（后续反应/局部细节）。',
-  '  - `comic-quad`（4 格）：上通栏引入 + 中排左右 2 格交互推进 + 下通栏高潮定格，适合多轮对话与连续动作过程。',
-  '  - `four-koma`（4 格竖条）：线性四拍起承转合，适合连续步骤推进。',
-  '- **跨格连续性铁律**：同一页内所有画格必须严格共享服装（含脱卸/移位递进）、配饰、场景、时间光线与体液/汗水/情绪状态变化；动作按时间顺序自然推进，禁止状态莫名回滚。',
-  '- **镜头多样性与构图克制**：相邻画格必须主动切换景别与机位（如特写表情 → 局部动作/中景 → 宽幅全身/双人定格），避免连续多格同一机位大头照；每格只聚焦 1 个核心物理瞬间，禁止在一格塞入互相打架的复杂体位或镜面反射（`mirror / reflection`）。',
-  '- **局部特写格静默静态卡**：若某一格是无脸局部特写（如仅拍手、脚、下身或局部接触），该格对应角色槽必须设 `suppressStatic: true`（避免角色卡里的脸/发/眼静态词污染局部特写），并在 Char UC 排除 `face, eyes, hair, head`。',
-  '',
-  '# 矢量覆盖层（overlays）摆放规范',
-  '- 每格 `overlays` 控制在 0~2 条（对话紧凑时最多 3 条），单条对白精炼自然（优先保留原文关键台词，单条尽量 ≤28 字），避免大段文字糊满整格。',
-  '- `style` 取值：`speech`（角色对白气泡）、`narration`（旁白框）、`sfx`（短拟声词如「啪」「唔…」）。',
-  '- 坐标 `x, y ∈ [0.12, 0.88]` 避开画面核心主体脸部与焦点部位（常放左上 `0.24, 0.18` 或右上 `0.76, 0.18`，旁白常放顶部或底部 `0.5, 0.86`）；`speech` 类型给出指向说话者方向的 `tailX, tailY ∈ [0.08, 0.92]`。',
-  '',
-  '# 单格提示词底层语法与分级规范（严格遵守）',
-].join('\n');
+export { COMIC_PLAN_SYSTEM_INTRO } from './presets';
+
+export function resolveComicPlanPreset(allPresets?: readonly LlmPromptPreset[]): LlmPromptPreset {
+  return allPresets?.find(item => item.id === COMIC_STORYBOARD_PLAN_PRESET_ID)
+    ?? allPresets?.find(item => item.targetHint === 'comic')
+    ?? DEFAULT_LLM_PRESETS.find(item => item.id === COMIC_STORYBOARD_PLAN_PRESET_ID)!;
+}
 
 export function resolveSinglePanelPreset(preset: LlmPromptPreset, allPresets: readonly LlmPromptPreset[]): LlmPromptPreset {
-  const id = singlePanelPresetId(preset.id);
+  const pool = allPresets.some(item => item.id === preset.id) ? allPresets : [preset, ...allPresets];
+  const id = singlePanelPresetId(preset.id, pool);
   if (id === preset.id) return preset;
   return allPresets.find(item => item.id === id) ?? DEFAULT_LLM_PRESETS.find(item => item.id === id)!;
 }
@@ -85,16 +67,18 @@ export function getComicPlanProtocolPreview(options?: { continuityEnabled?: bool
     + '\nJSON Schema:\n' + JSON.stringify(schema, null, 2);
 }
 
-interface ComicContextOptions extends Omit<PromptContextOptions, 'mode' | 'maxSelections'> {
+export interface ComicPlanContextOptions extends Omit<PromptContextOptions, 'mode' | 'maxSelections'> {
+  comicPlanPreset?: LlmPromptPreset;
   allPresets?: readonly LlmPromptPreset[];
   template?: ComicPlanTemplateId;
   panelCount?: 2 | 3 | 4;
 }
-export function buildComicPlanContext(options: ComicContextOptions) {
+export function buildComicPlanContext(options: ComicPlanContextOptions) {
+  const plan = options.comicPlanPreset ?? resolveComicPlanPreset(options.allPresets);
   const preset = resolveSinglePanelPreset(options.preset, options.allPresets ?? DEFAULT_LLM_PRESETS);
   const selections = options.selections?.map(text => preparePromptSourceText(text, options.textCleaning)).filter(Boolean);
   const count = options.template ? panelCounts[options.template] : options.panelCount;
-  const system = [COMIC_PLAN_SYSTEM_INTRO, preset.systemRules, preset.extraRules, preset.contextTemplate,
+  const system = [plan.systemRules, plan.extraRules, plan.contextTemplate, preset.systemRules, preset.extraRules,
     '本次仅按以下漫画页协议输出。忽略单图规则中的画内台词和语义单元输出要求。', getComicPlanProtocolPreview(options)];
   const user = [...promptSourceSections(options),
     selections?.length ? '选中剧情（按原文顺序合并拆镜）：\n' + selections.map((text, i) => `[${i + 1}] ${text}`).join('\n') : '对本楼正文整体拆镜。',

@@ -11,10 +11,10 @@ import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, create
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
   parseVisionCritiqueResponse } from '../core/critique';
 import { clampStageCoord, createDefaultShotSpec, matchSubjects, resolveEffectiveNaiModel } from '../core/director';
-import { DEFAULT_LLM_PRESETS, resolveComicTarget, resolveIllustrationTarget } from '../core/presets';
+import { DEFAULT_LLM_PRESETS, isNativeMangaPreset, resolveComicTarget, resolveIllustrationTarget } from '../core/presets';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type ContinuityProtocolEvent, type PromptProtocolItem } from '../core/promptProtocol';
-import { buildComicPlanContext, parseComicPlanResponse, type ComicPlanTemplateId } from '../core/comicPlan';
+import { buildComicPlanContext, parseComicPlanResponse, resolveComicPlanPreset, type ComicPlanTemplateId } from '../core/comicPlan';
 import { createStoryboardFromComicPlan, recommendedPanelSizePreset, storyboardImageSize } from '../core/storyboard';
 import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import { assemblePrompt, isMultiPanelDraft, resolveDimensions } from '../core/promptAssemble';
@@ -364,9 +364,12 @@ function generationParams(profile: ModelProfile, style: StylePreset, draft: Prom
 }
 function emptyAnnotation(id: string, anchor: SentenceAnnotation['anchor'], source: SentenceAnnotation['source'],
   { profile, stylePresetId, llmPresetId }: { profile: ModelProfile; stylePresetId?: string; llmPresetId?: string }): SentenceAnnotation {
+  const effectivePresetId = llmPresetId ?? profile.llmPresetId;
+  const effectivePreset = settings.llmPresets.find(item => item.id === effectivePresetId);
+  const isNativeManga = effectivePresetId === 'nai-v5-manga' || isNativeMangaPreset(effectivePreset);
   return { id, source, createdAt: Date.now(), anchor: { ...anchor },
     draft: { profileId: profile.id, stylePresetId, ...(llmPresetId && { llmPresetId }),
-      sizePreset: (llmPresetId ?? profile.llmPresetId) === 'nai-v5-manga' && profile.defaultSize === 'square' ? 'portrait' : profile.defaultSize,
+      sizePreset: isNativeManga && profile.defaultSize === 'square' ? 'portrait' : profile.defaultSize,
       customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight, basePrompt: '', characters: [] },
     candidates: [], selectedCandidateId: null };
 }
@@ -450,12 +453,12 @@ function sameParent(location: Location, parentDigest?: string): boolean {
 }
 
 function promptPreset(profile: ModelProfile, llmPresetId?: string) {
-  const preset = (llmPresetId
-    ? settings.llmPresets.find(item => item.id === llmPresetId)
-      ?? DEFAULT_LLM_PRESETS.find(item => item.id === llmPresetId)
-    : undefined)
+  const preset = (llmPresetId ? settings.llmPresets.find(item => item.id === llmPresetId) : undefined)
+    ?? (llmPresetId === 'nai-columns' ? DEFAULT_LLM_PRESETS.find(item => item.id === llmPresetId) : undefined)
     ?? settings.llmPresets.find(item => item.id === profile.llmPresetId);
-  if (!preset) throw new Error('提示词预设不存在');
+  if (!preset) {
+    throw new Error(settings.llmPresets.length ? '请先在模型方案中绑定提示词预设' : '请先在预设库新建或导入提示词预设');
+  }
   return preset;
 }
 
@@ -754,9 +757,23 @@ export async function runComicPageForSelections(messageId: number, selections: P
   }
   const { message, swipeId, chatId } = location;
   const selected = [...selections].sort((a, b) => a.start - b.start);
-  const comic = resolveComicTarget(settings, options);
-  const profile = { ...comic.profile };
-  const singlePreset = promptPreset(profile, comic.llmPresetId);
+  let comic: ReturnType<typeof resolveComicTarget>;
+  let profile: ModelProfile;
+  let singlePreset: ReturnType<typeof promptPreset>;
+  try {
+    comic = resolveComicTarget(settings, options);
+    profile = { ...comic.profile };
+    singlePreset = promptPreset(profile, comic.llmPresetId);
+  } catch (error) {
+    if (!options.onBatchPromptFailed) throw error;
+    options.onBatchPromptFailed({
+      error, errorMessage: errorInfo(error).errorSummary,
+      chatId, messageId, swipeId, expectedMessageText: location.text, domText: options.domText,
+      selections: selected, mode: 'comic',
+      sessionConfig: { mode: 'comic', profileId: options.profileId, stylePresetId: options.stylePresetId },
+    });
+    return;
+  }
   const quotes = selected.map(item => item.anchor.exact);
   const sourceExcerpt = quotes.join('\n');
   const continuityEnabled = isContinuityEnabled();
@@ -789,6 +806,7 @@ export async function runComicPageForSelections(messageId: number, selections: P
     if (saveTail) await saveTail;
     if (!valid()) return;
     const messages = buildComicPlanContext({ preset: singlePreset, text: location.text, ...branchOptions(),
+      comicPlanPreset: resolveComicPlanPreset(settings.llmPresets),
       selections: quotes, template: options.template, continuityEnabled, continuityState: parent,
       previousMessages: location.context.chat?.slice(0, messageId), contextPreviousMessages: settings.contextPreviousMessages });
     const plan = await requestLoggedLlm(location, [], messages, controller.signal, parseComicPlanResponse, valid);
@@ -1226,7 +1244,9 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
     const secret = getSecret(imageSecretKey(profile.backendType, connection.id));
     const selectedStyle = settings.stylePresets.find(item => item.id === (draft.stylePresetId ?? profile.defaultStylePresetId));
-    if (!selectedStyle) throw new Error('画风预设不存在');
+    if (!selectedStyle) {
+      throw new Error(settings.stylePresets.length ? '请先在模型方案中绑定画风预设' : '请先在预设库新建或导入画风预设');
+    }
     const style: StylePreset = JSON.parse(JSON.stringify(selectedStyle));
     const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
     if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&

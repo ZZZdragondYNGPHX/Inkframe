@@ -150,7 +150,7 @@ export interface ModelProfile {
 // 3. LLM Prompt Presets & Style Presets
 // ============================================================================
 
-export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'openai' | 'custom';
+export type LlmPresetTargetHint = 'nai' | 'anima' | 'moss' | 'openai' | 'comic' | 'custom';
 
 export interface LlmPromptPreset {
   id: string;
@@ -267,6 +267,7 @@ export interface InkframeSettings {
   imageConnections: ImageConnection[];
   profiles: ModelProfile[];
   llmPresets: LlmPromptPreset[];
+  seededPresetIds?: string[];
   stylePresets: StylePreset[];
   globalCharacters: CharacterCard[];
 }

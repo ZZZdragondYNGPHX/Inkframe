@@ -220,13 +220,16 @@ const connectionOptions = computed<InkSelectOption<string>[]>(() => {
     }));
 });
 
-const llmPresetOptions = computed<InkSelectOption<string>[]>(() =>
-  settings.llmPresets.map((preset) => ({
-    value: preset.id,
-    label: preset.name,
-    subtitle: `目标：${preset.targetHint}`,
-  })),
-);
+const llmPresetOptions = computed<InkSelectOption<string>[]>(() => {
+  const currentId = profileDraft.value?.llmPresetId ?? '';
+  return settings.llmPresets
+    .filter((preset) => preset.targetHint !== 'comic' || preset.id === currentId)
+    .map((preset) => ({
+      value: preset.id,
+      label: preset.name,
+      subtitle: `目标：${preset.targetHint === 'comic' ? '漫画拆镜' : preset.targetHint}`,
+    }));
+});
 
 const stylePresetOptions = computed<InkSelectOption<string>[]>(() =>
   settings.stylePresets.map((preset) => ({
@@ -482,7 +485,7 @@ function startCreateProfile(): void {
     backendType: 'nai',
     connectionId: defaultNaiConn?.id ?? '',
     promptMode: 'tags',
-    llmPresetId: settings.llmPresets[0]?.id ?? '',
+    llmPresetId: settings.llmPresets.find((p) => p.targetHint !== 'comic')?.id ?? '',
     defaultStylePresetId: settings.stylePresets[0]?.id ?? '',
     defaultSize: 'portrait',
     defaultCustomWidth: '832',
@@ -899,7 +902,9 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           :model-value="profileDraft.llmPresetId"
           :options="llmPresetOptions"
           label="配套提示词 LLM 预设"
-          placeholder="选择 LLM 预设..."
+          :placeholder="llmPresetOptions.length > 0 ? '选择 LLM 预设...' : '请先新建或导入预设'"
+          empty-text="请先新建或导入预设"
+          data-ink-select="profile-llm-preset"
           @update:model-value="(val) => { if (profileDraft) profileDraft.llmPresetId = String(val); }"
         />
         <InkSelect
