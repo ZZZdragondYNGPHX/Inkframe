@@ -7,6 +7,7 @@ import type {
   SentenceAnnotation,
   ShotSpec,
   StoryboardPage,
+  TextAnchor,
   VisualState,
 } from '../core/types';
 import { resolveAnchor } from '../core/anchor';
@@ -1008,9 +1009,142 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     }
 
     const blocks = getParagraphBlocks(mesText);
-    const domText = extractBlockAwareDomText(mesText).text;
+    const extractedDom = extractBlockAwareDomText(mesText);
+    const domText = extractedDom.text;
+    const domSegments = extractedDom.segments;
     const rawText = message.mes ?? '';
     const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+    const blockIndexMap = new Map<Element, number>(blocks.map((el, idx) => [el, idx]));
+
+    const blockIndexOfNode = (node: Node): number | null => {
+      let cur: Node | null = node;
+      while (cur && cur !== mesText) {
+        if (cur.nodeType === 1) {
+          const idx = blockIndexMap.get(cur as Element);
+          if (idx !== undefined) return idx;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    };
+
+    const domRangeEndBlock = (start: number, end: number): number | null => {
+      if (blocks.length === 0 || domSegments.length === 0) return null;
+      const slice = domText.slice(start, end);
+      const trimmedEnd = end - (slice.match(/[\s\r\n]+$/)?.[0].length ?? 0);
+      const targetOffset = Math.max(start, trimmedEnd - 1);
+      for (let i = domSegments.length - 1; i >= 0; i -= 1) {
+        const seg = domSegments[i]!;
+        if (seg.start <= targetOffset && targetOffset < seg.end) {
+          return blockIndexOfNode(seg.node);
+        }
+      }
+      for (let i = domSegments.length - 1; i >= 0; i -= 1) {
+        const seg = domSegments[i]!;
+        if (seg.start < trimmedEnd && seg.end > start) {
+          return blockIndexOfNode(seg.node);
+        }
+      }
+      return null;
+    };
+
+    const matchLinesToBlock = (rawLines: readonly string[]): number | null => {
+      const lines = rawLines.map((line) => line.trim()).filter(Boolean);
+      const lastLine = lines[lines.length - 1];
+      if (!lastLine || blocks.length === 0) return null;
+      if (lines.length > 1) {
+        const joined = lines.join('\n\n');
+        const first = domText.indexOf(joined);
+        if (first >= 0 && domText.indexOf(joined, first + 1) < 0) {
+          return domRangeEndBlock(first, first + joined.length);
+        }
+      }
+      const candidates: number[] = [];
+      for (let i = 0; i < blocks.length; i += 1) {
+        if ((blocks[i]!.textContent ?? '').includes(lastLine)) {
+          candidates.push(i);
+        }
+      }
+      if (candidates.length === 0) return null;
+      if (candidates.length === 1) return candidates[0]!;
+      if (lines.length > 1) {
+        const prevLines = lines.slice(0, -1);
+        const disambiguated = candidates.filter((idx) => {
+          let cursor = idx;
+          let cursorPos = (blocks[idx]!.textContent ?? '').lastIndexOf(lastLine);
+          for (let li = prevLines.length - 1; li >= 0; li -= 1) {
+            const needle = prevLines[li]!;
+            const curText = blocks[cursor]!.textContent ?? '';
+            const sameBlockIdx = cursorPos > 0 ? curText.lastIndexOf(needle, cursorPos - 1) : -1;
+            if (sameBlockIdx >= 0) {
+              cursorPos = sameBlockIdx;
+              continue;
+            }
+            let found = -1;
+            for (let bi = cursor - 1; bi >= 0; bi -= 1) {
+              const text = (blocks[bi]!.textContent ?? '').trim();
+              if (!text) continue;
+              if (text.includes(needle)) found = bi;
+              break;
+            }
+            if (found < 0) return false;
+            cursor = found;
+            cursorPos = (blocks[found]!.textContent ?? '').lastIndexOf(needle);
+          }
+          return true;
+        });
+        if (disambiguated.length === 1) return disambiguated[0]!;
+      }
+      return null;
+    };
+
+    const resolveAnchorWithBlock = (
+      anchor: TextAnchor,
+    ): { resolution: ReturnType<typeof resolveAnchor>; endBlock: number | null } => {
+      const domRes = resolveAnchor(domText, anchor, { characters });
+      if (domRes.status !== 'orphaned') {
+        return { resolution: domRes, endBlock: domRangeEndBlock(domRes.start, domRes.end) };
+      }
+      if (rawText === domText) {
+        return { resolution: domRes, endBlock: null };
+      }
+      const rawRes = resolveAnchor(rawText, anchor, { characters });
+      if (rawRes.status === 'orphaned') {
+        return { resolution: rawRes, endBlock: null };
+      }
+      // Project raw match back into visible DOM coordinates instead of reusing raw paragraph indices.
+      const normalizedExact = rawRes.matchedText.replace(/\r\n?/g, '\n');
+      const normalizedAnchor: TextAnchor = {
+        ...anchor,
+        exact: normalizedExact,
+        prefix: anchor.prefix.replace(/\r\n?/g, '\n'),
+        suffix: anchor.suffix.replace(/\r\n?/g, '\n'),
+      };
+      const projected = resolveAnchor(domText, normalizedAnchor, { characters });
+      if (projected.status !== 'orphaned') {
+        return { resolution: rawRes, endBlock: domRangeEndBlock(projected.start, projected.end) };
+      }
+      const cleanedMatched = cleanMessageText(rawRes.matchedText, settings.textCleaning).cleanedText;
+      if (cleanedMatched.trim()) {
+        const cleanedProjected = resolveAnchor(
+          domText,
+          { ...normalizedAnchor, exact: cleanedMatched.replace(/\r\n?/g, '\n') },
+          { characters },
+        );
+        if (cleanedProjected.status !== 'orphaned') {
+          return { resolution: rawRes, endBlock: domRangeEndBlock(cleanedProjected.start, cleanedProjected.end) };
+        }
+        const byLine = matchLinesToBlock(cleanedMatched.split(/[\r\n]+/));
+        if (byLine !== null) {
+          return { resolution: rawRes, endBlock: byLine };
+        }
+      }
+      return { resolution: rawRes, endBlock: matchLinesToBlock(normalizedExact.split(/[\r\n]+/)) };
+    };
+
+    const resolveAnchorEndBlock = (anchor: TextAnchor): number | null =>
+      resolveAnchorWithBlock(anchor).endBlock;
+
     const byBlock = new Map<
       number,
       Array<{ annotation: SentenceAnnotation; start: number; driftInfo: SemanticDriftInfo | null }>
@@ -1023,10 +1157,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const orphanedItems: SentenceAnnotation[] = [];
 
     for (const annotation of standaloneAnnotations) {
-      let resolution = resolveAnchor(domText, annotation.anchor, { characters });
-      if (resolution.status === 'orphaned' && rawText !== domText) {
-        resolution = resolveAnchor(rawText, annotation.anchor, { characters });
-      }
+      const { resolution, endBlock } = resolveAnchorWithBlock(annotation.anchor);
       if (resolution.status === 'orphaned') {
         orphanedItems.push(annotation);
       } else {
@@ -1041,12 +1172,11 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 })),
               }
             : null;
-        if (blocks.length > 0) {
-          const blockIdx = Math.max(0, Math.min(resolution.paragraphIndex, blocks.length - 1));
-          let list = byBlock.get(blockIdx);
+        if (endBlock !== null) {
+          let list = byBlock.get(endBlock);
           if (!list) {
             list = [];
-            byBlock.set(blockIdx, list);
+            byBlock.set(endBlock, list);
           }
           list.push({ annotation, start: resolution.start, driftInfo });
         } else {
@@ -1197,14 +1327,20 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
 
       const record = ensureComicRecord(page.id, null, null, page, linked);
       let resolvedBlock: number | null = null;
-      const anchorAnn = linked[0];
-      if (anchorAnn && blocks.length > 0) {
-        let res = resolveAnchor(domText, anchorAnn.anchor, { characters });
-        if (res.status === 'orphaned' && rawText !== domText) {
-          res = resolveAnchor(rawText, anchorAnn.anchor, { characters });
+      if (blocks.length > 0) {
+        for (const anchor of page.sourceAnchors ?? []) {
+          const endBlock = resolveAnchorEndBlock(anchor);
+          if (endBlock !== null && (resolvedBlock === null || endBlock > resolvedBlock)) {
+            resolvedBlock = endBlock;
+          }
         }
-        if (res.status !== 'orphaned') {
-          resolvedBlock = res.paragraphIndex;
+        if (resolvedBlock === null) {
+          for (const ann of linked) {
+            const endBlock = resolveAnchorEndBlock(ann.anchor);
+            if (endBlock !== null && (resolvedBlock === null || endBlock > resolvedBlock)) {
+              resolvedBlock = endBlock;
+            }
+          }
         }
       }
       pushComicPlacement(resolvedBlock, record);
@@ -1213,11 +1349,12 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     if (activePlanningMeta) {
       const record = ensureComicRecord('$comic-page', activePlanningMeta, activePlanningPhase, null, []);
       let resolvedBlock: number | null = null;
-      const needle = activePlanningMeta.paragraphAnchorText?.trim();
-      if (needle && blocks.length > 0) {
-        const matchIdx = blocks.findIndex((block) => (block.textContent ?? '').includes(needle));
-        if (matchIdx >= 0) {
-          resolvedBlock = matchIdx;
+      if (blocks.length > 0) {
+        if (activePlanningMeta.anchor) {
+          resolvedBlock = resolveAnchorEndBlock(activePlanningMeta.anchor);
+        }
+        if (resolvedBlock === null && activePlanningMeta.paragraphAnchorText) {
+          resolvedBlock = matchLinesToBlock(activePlanningMeta.paragraphAnchorText.split(/[\r\n]+/));
         }
       }
       pushComicPlacement(resolvedBlock, record);

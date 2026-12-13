@@ -49,7 +49,7 @@ export const promptFields = {
   basePrompt: { type: 'string', minLength: 1 }, nlPrompt: { type: 'string' },
   negative: { type: 'string', description: '本图场景级通用负面补充（Scene UC），如分级底线与全局场景排除项；不复述画风通用画质负面词' },
   characters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['characterRef'], properties: {
-    characterRef: { type: 'string', description: '@角色名；名录角色只引用不复述静态外貌，未入名录的同框互动角色也必须建槽并在 dynamicOverride 写清外观、着装与动作' },
+    characterRef: { type: 'string', description: '必须以 @ 开头（如 @宇都宫紫苑、@路易 或 @faceless male）；名录角色只引用不复述静态外貌，未入名录的同框互动角色也必须建槽并在 dynamicOverride 写清外观、着装与动作' },
     dynamicOverride: { type: 'string', description: '非空时完全替换默认动态；必须完整写清本次保留服装、暴露状态、表情与动作' },
     negative: { type: 'string', description: '单角色负面补充（Char UC）：因景别/背对/遮挡不可见的部位、互斥词、防串色排除其他角色标志特征、防默认视线与构图漂移' },
     suppressStatic: { type: 'boolean', description: '局部无脸特写格（如仅拍手/脚/下身/器物，画面无脸无发）设为 true，跳过角色卡静态外貌展开以防污染' },
@@ -148,8 +148,9 @@ export function parseProtocolJson(raw: string, errorMessage: string) {
 function parseCharacterSlot(slot: unknown): DraftCharacterSlot {
   if (!isRecord(slot)) throw new Error('角色槽必须为对象');
   checkKeys(slot, Object.keys(promptFields.characters.items.properties));
-  if (typeof slot.characterRef !== 'string' || !/^@\S/.test(slot.characterRef.trim())) throw new Error('角色必须使用 @角色名 引用');
-  const character: DraftCharacterSlot = { name: slot.characterRef.trim().slice(1),
+  const name = typeof slot.characterRef === 'string' ? slot.characterRef.trim().replace(/^@+/, '').trim() : '';
+  if (!name) throw new Error('角色 characterRef 不能为空');
+  const character: DraftCharacterSlot = { name,
     dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };
   if (slot.suppressStatic !== undefined) {
     if (typeof slot.suppressStatic !== 'boolean') throw new Error('suppressStatic 必须为布尔值');

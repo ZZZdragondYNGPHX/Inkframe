@@ -790,7 +790,8 @@ export async function runComicPageForSelections(messageId: number, selections: P
     updateRuntime(target, run.runToken, { pendingComicPlan: {
       excerpt: sourceExcerpt, profileName: profile.name,
       styleName: findBoundStylePreset(settings, profile)?.name,
-      paragraphAnchorText: quotes[0],
+      anchor: { ...selected.at(-1)!.anchor },
+      paragraphAnchorText: quotes.at(-1)!.split(/[\r\n]+/).filter(line => line.trim()).at(-1) ?? quotes.at(-1),
     } });
     notifyFloorRefresh(messageId);
     if (saveTail) await saveTail;

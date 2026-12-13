@@ -12,7 +12,7 @@ export interface SemanticRetention {
   driftDismissed: boolean;
 }
 export type AnchorResolution =
-  | ({ status: 'exact' | 'context' | 'fuzzy'; start: number; end: number; paragraphIndex: number;
+  | ({ status: 'exact' | 'context' | 'fuzzy'; start: number; end: number; paragraphIndex: number; endParagraphIndex: number;
     matchedText: string; confidence: number } & SemanticRetention)
   | { status: 'orphaned' };
 
@@ -22,8 +22,9 @@ function occurrences(text: string, quote: string): number[] {
   for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) found.push(at);
   return found;
 }
+const PARAGRAPH_BREAK_RE = /\r?\n[\t ]*\r?\n/g;
 function paragraphAt(text: string, offset: number): number {
-  return (text.slice(0, offset).match(/\n[\t ]*\n/g) ?? []).length;
+  return (text.slice(0, offset).match(PARAGRAPH_BREAK_RE) ?? []).length;
 }
 export function createAnchor(text: string, start: number, end: number): TextAnchor {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > text.length) throw new Error('选句范围无效');
@@ -254,7 +255,7 @@ function approximateBoundaries(text: string, context: string): Boundary[] {
   }
   return found;
 }
-function paragraphBreakCount(text: string): number { return (text.match(/\n[\t ]*\n/g) ?? []).length; }
+function paragraphBreakCount(text: string): number { return (text.match(PARAGRAPH_BREAK_RE) ?? []).length; }
 function boundaryFit(text: string, anchor: TextAnchor, start: number, end: number): number {
   const sides: number[] = [];
   if (anchor.prefix) sides.push(similarity(anchor.prefix, text.slice(Math.max(0, start - anchor.prefix.length), start)));
@@ -279,9 +280,9 @@ function chooseUnique<T extends Candidate>(candidates: T[], margin: number): T |
 function fuzzyWindows(text: string, anchor: TextAnchor, prepared: ReturnType<typeof prepareSemantics>): Candidate[] {
   const quote = normalized(anchor.exact), chars = new Set(quote), bigrams = new Set<string>();
   for (let i = 1; i < quote.length; i++) bigrams.add(quote.slice(i - 1, i + 1));
-  const parts = [...text.matchAll(/[^。！？!?；;，,.\n]+[。！？!?；;，,.]?/g)];
+  const parts = [...text.matchAll(/[^。！？!?；;，,.\r\n]+[。！？!?；;，,.]?/g)];
   const sizes = [0], charHits = [0], pairHits = [0], paragraphs: number[] = [];
-  const breaks = [...text.matchAll(/\n[\t ]*\n/g)].map(match => match.index);
+  const breaks = [...text.matchAll(PARAGRAPH_BREAK_RE)].map(match => match.index);
   let paragraph = 0;
   for (const part of parts) {
     while (paragraph < breaks.length && breaks[paragraph]! < part.index) paragraph++;
@@ -348,7 +349,9 @@ export function resolveAnchor(text: string, anchor: TextAnchor, options: AnchorO
   const semantics = () => prepared ??= prepareSemantics(anchor, text, options);
   const resolved = (status: 'exact' | 'context' | 'fuzzy', start: number, end: number, confidence: number, matches?: UnitMatch[]): AnchorResolution => {
     const matchedText = text.slice(start, end);
-    return { status, start, end, paragraphIndex: paragraphAt(text, start), matchedText, confidence,
+    const trimmedEnd = end - (matchedText.match(/[\s\r\n]+$/)?.[0].length ?? 0);
+    const endParagraphIndex = paragraphAt(text, Math.max(start, trimmedEnd - 1));
+    return { status, start, end, paragraphIndex: paragraphAt(text, start), endParagraphIndex, matchedText, confidence,
       ...semanticRetention(anchor, matchedText, () => matches ?? unitMatches(semantics(), text, start, end)) };
   };
   const positions = occurrences(text, anchor.exact);

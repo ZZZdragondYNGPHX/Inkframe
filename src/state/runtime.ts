@@ -1,6 +1,6 @@
 import { markRaw, reactive, toRaw } from 'vue';
 import type { GenerateImageResult } from '../backends/types';
-import type { AnnotationRuntimeEntry, AnnotationTargetKey, ImageCandidate } from '../core/types';
+import type { AnnotationRuntimeEntry, AnnotationTargetKey, ImageCandidate, TextAnchor } from '../core/types';
 import type { PromptProtocolItem } from '../core/promptProtocol';
 
 export type PendingImage = Pick<GenerateImageResult, 'bytes' | 'mimeType' | 'extension' | 'seed' | 'width' | 'height'>
@@ -17,6 +17,7 @@ export interface PendingComicPlanMeta {
   excerpt: string;
   profileName: string;
   styleName?: string;
+  anchor?: TextAnchor;
   paragraphAnchorText?: string;
 }
 

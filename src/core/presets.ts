@@ -48,7 +48,7 @@ const illustrationContextTemplate = [
   '同次输出顺带拆解原句的加权 `semanticUnits`（含同义 `aliases` 与否定 `negated`），供本地语义锚定使用。',
 ].join('\n');
 
-const comicContextTemplate = '阅读前文与本楼正文，将选中剧情拆解为 2~4 格连贯分镜，每格独立写单图提示词并将对白/旁白/拟声词写入 overlays。严格继承「当前已确立视觉状态」中的未变事实，名录角色使用 @角色名 引用且不复述静态外貌，未入名录的同框互动角色同样单独建槽写清外观、着装与动作。';
+const comicContextTemplate = '阅读前文与本楼正文，将选中剧情拆解为 2~4 格连贯分镜，每格独立写单图提示词并将对白/旁白/拟声词写入 overlays。严格继承「当前已确立视觉状态」中的未变事实：名录内角色使用 `@角色名` 引用且不复述静态外貌；未入名录的同框互动角色同样必须单独建槽并用 `@角色名` 引用（如 `@路易` 或 `@faceless male`），在 `dynamicOverride` 中写清外观、着装与动作。';
 
 function buildComicDirectorRules(supportsNegative: boolean): string {
   return [
@@ -92,6 +92,7 @@ const naiV5Rules = (mode: WorkflowMode) => [
   '- 多角色互动：`source#action` / `target#action` / `mutual#action` 仅限高频标准短词且严格配对（严禁自造长短语塞进 `#`）。',
   '- 权重克制：优先靠词序与准确词，仅对核心易丢要素用 `1.1::...::` ~ `1.5::...::` 纠偏（极少用 1.6~2.0，严禁超高权重），弱化次要背景用 `0.5::...::` ~ `0.8::...::`。',
   '- 最多 22 个角色；专注单格构图，严禁混入 `2koma / 4koma` 多格分镜。',
+  '- 禁止填写 `nlPrompt`（NAI 后端不使用该字段）。',
 ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + naiUcDivisionRule;
 
 const naiV45Rules = (mode: WorkflowMode) => [
@@ -102,6 +103,7 @@ const naiV45Rules = (mode: WorkflowMode) => [
   '- 权重克制：仅对易丢核心词用 `1.1::...::` ~ `1.5::...::` 纠偏，次要元素用 `0.5::...::` ~ `0.8::...::`。',
   ...(mode === 'illustration' ? ['- 仅支持英文文字渲染；如需文字，在 `basePrompt` 含 `text, english text` 并在最末尾换行用 `Text: ...`（≤118 字符）。'] : []),
   '- 最多 6 个角色。',
+  '- 禁止填写 `nlPrompt`（NAI 后端不使用该字段）。',
 ].join('\n') + '\n\n' + sharedCoreVisualRules + '\n\n' + naiUcDivisionRule;
 
 const naiMangaRules = [
