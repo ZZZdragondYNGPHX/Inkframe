@@ -22,6 +22,7 @@ export interface PendingComicPlanMeta {
 }
 
 interface RuntimeEntry extends AnnotationRuntimeEntry {
+  storyboardPageId?: string;
   pendingComicPlan?: PendingComicPlanMeta;
   pendingImage?: PendingImage;
   pendingCandidate?: ImageCandidate;
@@ -34,11 +35,12 @@ interface RuntimeEntry extends AnnotationRuntimeEntry {
 export const runtimeEntries = reactive(new Map<string, RuntimeEntry>());
 export function runtimeKey(target: AnnotationTargetKey): string { return JSON.stringify([target.chatId, target.messageId, target.swipeId, target.annotationId]); }
 export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRuntimeEntry['phase'], cancel?: () => void,
-  options: { reusePending?: boolean } = {}): RuntimeEntry | undefined {
+  options: { reusePending?: boolean; storyboardPageId?: string } = {}): RuntimeEntry | undefined {
   const key = runtimeKey(target);
   const old = runtimeEntries.get(key);
   if (old && old.phase !== 'error') return undefined;
   const entry: RuntimeEntry = { key, target: { ...target }, phase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
+    storyboardPageId: options.storyboardPageId,
     ...(options.reusePending ? { pendingImage: old?.pendingImage, pendingCandidate: old?.pendingCandidate,
       pendingSelectCandidate: old?.pendingSelectCandidate, pendingTargetPanel: old?.pendingTargetPanel,
       pendingDraft: old?.pendingDraft, pendingAutoGenerate: old?.pendingAutoGenerate, pendingAnchorSync: old?.pendingAnchorSync, retryPromptSave: old?.retryPromptSave } : {}) };
@@ -46,15 +48,17 @@ export function beginRuntime(target: AnnotationTargetKey, phase: AnnotationRunti
   return entry;
 }
 export function isCurrentRun(target: AnnotationTargetKey, runToken: string): boolean { return runtimeEntries.get(runtimeKey(target))?.runToken === runToken; }
-export function transitionRuntime(target: AnnotationTargetKey, fromToken: string, nextPhase: AnnotationRuntimeEntry['phase'], cancel?: () => void): RuntimeEntry | undefined {
+export function transitionRuntime(target: AnnotationTargetKey, fromToken: string, nextPhase: AnnotationRuntimeEntry['phase'], cancel?: () => void,
+  options: { storyboardPageId?: string } = {}): RuntimeEntry | undefined {
   const key = runtimeKey(target), old = runtimeEntries.get(key);
   if (!old || old.runToken !== fromToken) return;
   const entry: RuntimeEntry = { key, target: { ...target }, phase: nextPhase, runToken: crypto.randomUUID(), startedAt: Date.now(), cancel,
+    storyboardPageId: options.storyboardPageId ?? old.storyboardPageId,
     pendingImage: old.pendingImage, pendingCandidate: old.pendingCandidate, pendingDraft: old.pendingDraft, pendingAnchorSync: old.pendingAnchorSync };
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'pendingComicPlan' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAutoGenerate' | 'pendingAnchorSync'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'storyboardPageId' | 'pendingComicPlan' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAutoGenerate' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
   const changes = { ...patch };

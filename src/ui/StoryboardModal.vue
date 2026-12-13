@@ -28,12 +28,16 @@ import { isServerImagePath } from '../st/files';
 import { getMessageBucket, getMessageInkframe, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
 import {
+  cancelAnnotationTask,
+  cancelStoryboardGeneration,
   deleteStoryboardPageForMessage,
   generateImageForAnnotation,
   generateMissingPanelsForStoryboard,
+  generateNextMissingPanelForStoryboard,
   onFloorRefresh,
   runComicPageForMessage,
   saveStoryboardPageForMessage,
+  storyboardBatchAnnotationId,
   updateStoryboardPageConfig,
   uploadStoryboardPngForMessage,
   type MessageTargetGuard,
@@ -126,6 +130,7 @@ let saveOpSeq = 0;
 let uploadOpSeq = 0;
 let comicPageOpSeq = 0;
 let missingOpSeq = 0;
+let nextPanelOpSeq = 0;
 let pageConfigOpSeq = 0;
 let detachFloorRefresh: (() => void) | null = null;
 const syncedBindings = new Map<string, PanelBindingBaseline>();
@@ -146,9 +151,17 @@ const exportingPng = ref(false);
 const uploadingPng = ref(false);
 const generatingComicPage = ref(false);
 const settledComicRunToken = ref<string | null>(null);
-const generatingMissing = ref(false);
+const generatingMissingPages = reactive(new Map<string, number>());
+const generatingNextPanelPages = reactive(new Map<string, number>());
 const updatingPageConfig = ref(false);
 const generatingPanelKeys = reactive(new Set<string>());
+
+const generatingMissing = computed<boolean>(() =>
+  Boolean(draftPage.value && generatingMissingPages.has(draftPage.value.id)),
+);
+const generatingNextPanel = computed<boolean>(() =>
+  Boolean(draftPage.value && generatingNextPanelPages.has(draftPage.value.id)),
+);
 
 function extractPanelBinding(panel: StoryboardPanel): PanelBindingBaseline {
   return {
@@ -178,8 +191,16 @@ function rebuildSyncedBindings(page: StoryboardPage | null): void {
   }
 }
 
-function panelGenKey(sessionToken: number, annotationId: string): string {
-  return `${sessionToken}::${annotationId}`;
+function panelGenKey(sessionToken: number, pageId: string, annotationId: string): string {
+  return `${sessionToken}::${pageId}::${annotationId}`;
+}
+
+function hasGeneratingPanelKeysForPage(sessionToken: number, pageId: string): boolean {
+  const prefix = `${sessionToken}::${pageId}::`;
+  for (const key of generatingPanelKeys) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
 }
 
 function resetTransientOps(): void {
@@ -187,12 +208,14 @@ function resetTransientOps(): void {
   ++uploadOpSeq;
   ++comicPageOpSeq;
   ++missingOpSeq;
+  ++nextPanelOpSeq;
   ++pageConfigOpSeq;
   saving.value = false;
   uploadingPng.value = false;
   generatingComicPage.value = false;
   settledComicRunToken.value = null;
-  generatingMissing.value = false;
+  generatingMissingPages.clear();
+  generatingNextPanelPages.clear();
   updatingPageConfig.value = false;
   generatingPanelKeys.clear();
 }
@@ -243,6 +266,7 @@ function invalidateSession(message: string): void {
   targetInvalidated.value = true;
   activeSession.value = null;
   draftPage.value = null;
+  stashedPanels.value = [];
   guidedMode.value = false;
   resetTransientOps();
   syncedBindings.clear();
@@ -319,6 +343,10 @@ const floorAnnotations = computed<SentenceAnnotation[]>(() => {
   void bucketRevision.value;
   return [...(currentBucket.value?.annotations ?? [])];
 });
+
+const floorAnnotationIdSet = computed<Set<string>>(
+  () => new Set(floorAnnotations.value.map((ann) => ann.id)),
+);
 
 const savedPages = computed<StoryboardPage[]>(() => {
   void bucketRevision.value;
@@ -466,10 +494,47 @@ const hasPageSourceExcerpt = computed<boolean>(() =>
   ),
 );
 
+type RuntimeEntryValue = NonNullable<ReturnType<typeof runtimeEntries.get>>;
+
+function isRuntimeOwnedByPage(entry: RuntimeEntryValue, pageId: string): boolean {
+  if (entry.storyboardPageId !== undefined) {
+    return entry.storyboardPageId === pageId;
+  }
+  return (
+    floorAnnotations.value.find((ann) => ann.id === entry.target.annotationId)?.comicPageId ===
+    pageId
+  );
+}
+
+function isEntryCancellable(entry: RuntimeEntryValue): boolean {
+  if (entry.phase === 'prompting') return true;
+  return (
+    (entry.phase === 'queued' || entry.phase === 'generating') &&
+    !entry.pendingImage &&
+    !entry.pendingCandidate
+  );
+}
+
+function collectMissingAnnotationIds(page: StoryboardPage): string[] {
+  const existingIds = floorAnnotationIdSet.value;
+  return [
+    ...new Set(
+      page.panels
+        .filter((panel) =>
+          Boolean(panel.annotationId && !panel.imagePath && existingIds.has(panel.annotationId)),
+        )
+        .map((panel) => panel.annotationId!),
+    ),
+  ];
+}
+
 const missingPanelCount = computed<number>(() => {
   const page = draftPage.value;
   if (!page) return 0;
-  return page.panels.filter((panel) => Boolean(panel.annotationId && !panel.imagePath)).length;
+  const existingIds = floorAnnotationIdSet.value;
+  return page.panels.filter((panel) =>
+    Boolean(panel.annotationId && !panel.imagePath && existingIds.has(panel.annotationId)),
+  ).length;
 });
 
 const isComicPlanning = computed<boolean>(() => {
@@ -491,22 +556,132 @@ const isComicPlanning = computed<boolean>(() => {
   return true;
 });
 
-const anyPanelGenerating = computed<boolean>(() => {
-  if (generatingMissing.value || generatingPanelKeys.size > 0) return true;
+const nextMissingPanelInfo = computed<{
+  index: number;
+  panelId: string;
+  annotationId: string;
+} | null>(() => {
+  const page = draftPage.value;
+  if (!page) return null;
+  const session = activeSession.value;
+  const existingIds = floorAnnotationIdSet.value;
+  for (let index = 0; index < page.panels.length; index += 1) {
+    const panel = page.panels[index]!;
+    if (!panel.annotationId || panel.imagePath || !existingIds.has(panel.annotationId)) continue;
+    if (session) {
+      const entry = runtimeEntries.get(
+        runtimeKey({
+          chatId: session.chatId,
+          messageId: session.messageId,
+          swipeId: session.swipeId,
+          annotationId: panel.annotationId,
+        }),
+      );
+      if (entry && entry.phase !== 'error') continue;
+    }
+    return { index, panelId: panel.id, annotationId: panel.annotationId };
+  }
+  return null;
+});
+
+const isStoryboardBatchActive = computed<boolean>(() => {
   const session = activeSession.value;
   const page = draftPage.value;
   if (!session || !page) return false;
-  for (const panel of [...page.panels, ...stashedPanels.value]) {
-    if (!panel.annotationId) continue;
-    const entry = runtimeEntries.get(
+  return runtimeEntries.has(
+    runtimeKey({
+      chatId: session.chatId,
+      messageId: session.messageId,
+      swipeId: session.swipeId,
+      annotationId: storyboardBatchAnnotationId(page.id),
+    }),
+  );
+});
+
+function isPageGenerating(pageId: string, panels?: readonly StoryboardPanel[]): boolean {
+  if (generatingMissingPages.has(pageId) || generatingNextPanelPages.has(pageId)) {
+    return true;
+  }
+  const session = activeSession.value;
+  if (!session) return false;
+  if (hasGeneratingPanelKeysForPage(session.sessionToken, pageId)) {
+    return true;
+  }
+  const batchId = storyboardBatchAnnotationId(pageId);
+  if (
+    runtimeEntries.has(
       runtimeKey({
         chatId: session.chatId,
         messageId: session.messageId,
         swipeId: session.swipeId,
-        annotationId: panel.annotationId,
+        annotationId: batchId,
       }),
-    );
-    if (entry && entry.phase !== 'error') {
+    )
+  ) {
+    return true;
+  }
+  for (const entry of runtimeEntries.values()) {
+    if (
+      entry.target.chatId !== session.chatId ||
+      entry.target.messageId !== session.messageId ||
+      entry.target.swipeId !== session.swipeId ||
+      entry.target.annotationId === batchId ||
+      entry.phase === 'error'
+    ) {
+      continue;
+    }
+    if (isRuntimeOwnedByPage(entry, pageId)) {
+      return true;
+    }
+  }
+  if (panels) {
+    for (const panel of panels) {
+      if (!panel.annotationId) continue;
+      const entry = runtimeEntries.get(
+        runtimeKey({
+          chatId: session.chatId,
+          messageId: session.messageId,
+          swipeId: session.swipeId,
+          annotationId: panel.annotationId,
+        }),
+      );
+      if (!entry || entry.phase === 'error') continue;
+      if (
+        entry.storyboardPageId === undefined
+          ? isRuntimeOwnedByPage(entry, pageId) ||
+            !floorAnnotations.value.find((ann) => ann.id === panel.annotationId)?.comicPageId
+          : entry.storyboardPageId === pageId
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const anyPanelGenerating = computed<boolean>(() => {
+  const page = draftPage.value;
+  if (!page) return false;
+  return isPageGenerating(page.id, page.panels);
+});
+
+const hasCancellableGeneration = computed<boolean>(() => {
+  if (isStoryboardBatchActive.value) return true;
+  const session = activeSession.value;
+  const page = draftPage.value;
+  if (!session || !page) return false;
+  const batchId = storyboardBatchAnnotationId(page.id);
+  for (const entry of runtimeEntries.values()) {
+    if (
+      entry.target.chatId !== session.chatId ||
+      entry.target.messageId !== session.messageId ||
+      entry.target.swipeId !== session.swipeId ||
+      entry.target.annotationId === batchId
+    ) {
+      continue;
+    }
+    if (!isEntryCancellable(entry)) continue;
+    if (isRuntimeOwnedByPage(entry, page.id)) {
       return true;
     }
   }
@@ -540,12 +715,26 @@ const activePanelBusyPhase = computed<'prompting' | 'queued' | 'generating' | 's
   return null;
 });
 
+const canCancelActivePanel = computed<boolean>(() => {
+  const page = draftPage.value;
+  const entry = activePanelRuntime.value;
+  const phase = activePanelBusyPhase.value;
+  if (!page || !entry) return false;
+  if (phase !== 'prompting' && phase !== 'queued' && phase !== 'generating') return false;
+  if (entry.storyboardPageId !== undefined) {
+    return entry.storyboardPageId === page.id;
+  }
+  const ann = floorAnnotations.value.find((item) => item.id === entry.target.annotationId);
+  return !ann?.comicPageId || ann.comicPageId === page.id;
+});
+
 const isActivePanelBusy = computed<boolean>(() => {
   if (activePanelBusyPhase.value !== null) return true;
   const session = activeSession.value;
+  const page = draftPage.value;
   const annotationId = activePanel.value?.annotationId;
-  if (!session || !annotationId) return false;
-  return generatingPanelKeys.has(panelGenKey(session.sessionToken, annotationId));
+  if (!session || !page || !annotationId) return false;
+  return generatingPanelKeys.has(panelGenKey(session.sessionToken, page.id, annotationId));
 });
 
 const activePanelNeedsRetrySave = computed<boolean>(() => {
@@ -611,6 +800,15 @@ function syncSavedPanelImagesIntoDraft(): void {
       }
     } else if (savedChanged) {
       hasBlockedConflict = true;
+    }
+  }
+
+  const draftPanelIds = new Set([...page.panels, ...stashedPanels.value].map((p) => p.id));
+  for (const savedPanel of savedPage.panels) {
+    if (draftPanelIds.has(savedPanel.id)) continue;
+    if (syncedBindings.has(savedPanel.id) && !sameBinding(savedPanel, syncedBindings.get(savedPanel.id))) {
+      syncedBindings.set(savedPanel.id, extractPanelBinding(savedPanel));
+      syncedAnyChange = true;
     }
   }
 
@@ -797,6 +995,7 @@ watch(
     } else if (!isOpen) {
       activeSession.value = null;
       draftPage.value = null;
+      stashedPanels.value = [];
       guidedMode.value = false;
       targetInvalidated.value = false;
       resetTransientOps();
@@ -811,6 +1010,7 @@ function handleModalOpenChange(open: boolean): void {
 }
 
 function handleSwitchToSingleImage(): void {
+  if (anyPanelGenerating.value) return;
   const payload = storyboardModalState.payload;
   if (!payload || !activeSession.value) return;
 
@@ -856,6 +1056,7 @@ function handleSwitchToSingleImage(): void {
 }
 
 function handleSwitchToMultiAnnotation(): void {
+  if (anyPanelGenerating.value) return;
   const payload = storyboardModalState.payload;
   if (!payload || !activeSession.value) return;
   const built = createStoryboardFromAnnotations(floorAnnotations.value, {
@@ -941,6 +1142,7 @@ async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {
     saving.value ||
     uploadingPng.value ||
     generatingMissing.value ||
+    generatingNextPanel.value ||
     updatingPageConfig.value
   ) {
     return;
@@ -1051,25 +1253,36 @@ async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {
 }
 
 async function handleGenerateMissingPanels(): Promise<void> {
-  if (generatingMissing.value || isComicPlanning.value || saving.value || uploadingPng.value) return;
+  if (
+    generatingMissing.value ||
+    generatingNextPanel.value ||
+    anyPanelGenerating.value ||
+    isComicPlanning.value ||
+    saving.value ||
+    uploadingPng.value
+  ) {
+    return;
+  }
   const session = activeSession.value;
-  const pageId = draftPage.value?.id;
-  if (!session || !pageId || !isDraftPageSaved.value || missingPanelCount.value === 0) return;
+  const page = draftPage.value;
+  const originPageId = page?.id;
+  if (!session || !page || !originPageId || !isDraftPageSaved.value || missingPanelCount.value === 0) {
+    return;
+  }
   if (!ensureSessionLive()) return;
 
   const startToken = session.sessionToken;
   const opId = ++missingOpSeq;
-  const missingIds = [
-    ...new Set(
-      draftPage.value!.panels
-        .filter((panel) => Boolean(panel.annotationId && !panel.imagePath))
-        .map((panel) => panel.annotationId!),
-    ),
-  ];
+  const missingIds = collectMissingAnnotationIds(page);
   if (missingIds.length === 0) return;
-  generatingMissing.value = true;
+  generatingMissingPages.set(originPageId, opId);
   try {
-    await generateMissingPanelsForStoryboard(session.messageId, session.swipeId, pageId, missingIds);
+    await generateMissingPanelsForStoryboard(
+      session.messageId,
+      session.swipeId,
+      originPageId,
+      missingIds,
+    );
     if (
       !storyboardModalState.open ||
       activeSession.value?.sessionToken !== startToken ||
@@ -1099,20 +1312,127 @@ async function handleGenerateMissingPanels(): Promise<void> {
       toast.error(`补生缺图失败：${error instanceof Error ? error.message : String(error)}`);
     }
   } finally {
-    if (missingOpSeq === opId) {
-      generatingMissing.value = false;
+    if (generatingMissingPages.get(originPageId) === opId) {
+      generatingMissingPages.delete(originPageId);
     }
   }
 }
 
+async function handleGenerateNextMissingPanel(): Promise<void> {
+  if (
+    anyPanelGenerating.value ||
+    isComicPlanning.value ||
+    saving.value ||
+    uploadingPng.value ||
+    !isDraftPageSaved.value ||
+    !nextMissingPanelInfo.value
+  ) {
+    return;
+  }
+  const session = activeSession.value;
+  const page = draftPage.value;
+  const originPageId = page?.id;
+  const info = nextMissingPanelInfo.value;
+  if (!session || !page || !originPageId || !info) return;
+  if (!ensureSessionLive()) return;
+
+  const startToken = session.sessionToken;
+  const opId = ++nextPanelOpSeq;
+  const missingIds = collectMissingAnnotationIds(page);
+  if (missingIds.length === 0) return;
+
+  const targetPanelId = info.panelId;
+  const targetIndex = info.index;
+  activePanelIndex.value = targetIndex;
+  if (guidedMode.value) guidedIndex.value = targetIndex;
+
+  generatingNextPanelPages.set(originPageId, opId);
+  try {
+    const generatedId = await generateNextMissingPanelForStoryboard(
+      session.messageId,
+      session.swipeId,
+      originPageId,
+      missingIds,
+    );
+    if (
+      !storyboardModalState.open ||
+      activeSession.value?.sessionToken !== startToken ||
+      !isSessionStillLive(session)
+    ) {
+      return;
+    }
+    if (generatedId) {
+      if (draftPage.value?.id === originPageId && draftPage.value.panels.length > 0) {
+        const panels = draftPage.value.panels;
+        const matchedIndex =
+          generatedId === info.annotationId
+            ? panels.findIndex((panel) => panel.id === targetPanelId)
+            : panels.findIndex((panel) => panel.annotationId === generatedId);
+        const nextIndex =
+          matchedIndex >= 0
+            ? matchedIndex
+            : Math.max(0, Math.min(targetIndex, panels.length - 1));
+        activePanelIndex.value = nextIndex;
+        if (guidedMode.value) guidedIndex.value = nextIndex;
+      }
+      const entry = runtimeEntries.get(
+        runtimeKey({
+          chatId: session.chatId,
+          messageId: session.messageId,
+          swipeId: session.swipeId,
+          annotationId: generatedId,
+        }),
+      );
+      if (entry?.phase === 'error' && entry.errorMessage) {
+        toast.error(`单格生图失败：${entry.errorMessage}`);
+      }
+    }
+    bucketRevision.value += 1;
+    syncSavedPanelImagesIntoDraft();
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(`单格生图失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (generatingNextPanelPages.get(originPageId) === opId) {
+      generatingNextPanelPages.delete(originPageId);
+    }
+  }
+}
+
+function handleCancelStoryboardGeneration(): void {
+  const session = activeSession.value;
+  const page = draftPage.value;
+  if (!session || !page) return;
+  cancelStoryboardGeneration(session.messageId, session.swipeId, page.id, {
+    chatId: session.chatId,
+  });
+  bucketRevision.value += 1;
+}
+
+function handleCancelActivePanel(): void {
+  const session = activeSession.value;
+  const annotationId = activePanel.value?.annotationId;
+  if (!session || !annotationId || !canCancelActivePanel.value) {
+    return;
+  }
+  cancelAnnotationTask(session.messageId, session.swipeId, annotationId, {
+    expectedStoryboardPageId: draftPage.value?.id,
+  });
+}
+
 async function handleGenerateActivePanel(): Promise<void> {
+  if (isStoryboardBatchActive.value || generatingMissing.value || generatingNextPanel.value) {
+    return;
+  }
   const session = activeSession.value;
   const page = draftPage.value;
   const panel = activePanel.value;
   const annotationId = panel?.annotationId;
   if (!session || !page || !panel || !annotationId || !isDraftPageSaved.value) return;
   const startToken = session.sessionToken;
-  const genKey = panelGenKey(startToken, annotationId);
+  const originPageId = page.id;
+  const genKey = panelGenKey(startToken, originPageId, annotationId);
   if (generatingPanelKeys.has(genKey) || activePanelBusyPhase.value !== null || isComicPlanning.value) {
     return;
   }
@@ -1126,7 +1446,7 @@ async function handleGenerateActivePanel(): Promise<void> {
       selectCandidate: true,
       ...(retrySave ? { retrySave: true } : {}),
       targetPanel: {
-        pageId: page.id,
+        pageId: originPageId,
         panelId: panel.id,
         expectedCandidateId: panel.candidateId,
         expectedImagePath: panel.imagePath,
@@ -1162,7 +1482,15 @@ async function handleGenerateActivePanel(): Promise<void> {
 }
 
 async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
-  if (saving.value || uploadingPng.value || isComicPlanning.value || generatingMissing.value) return;
+  if (
+    saving.value ||
+    uploadingPng.value ||
+    isComicPlanning.value ||
+    anyPanelGenerating.value ||
+    isPageGenerating(page.id, page.panels)
+  ) {
+    return;
+  }
   const session = activeSession.value;
   if (!session || !ensureSessionLive()) return;
   const startToken = session.sessionToken;
@@ -1206,6 +1534,7 @@ async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
           built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${session.messageId} 楼分镜`);
         syncedBindings.clear();
       }
+      stashedPanels.value = [];
       draftRevision.value += 1;
       hasUnsavedDraft.value = false;
       clampIndices();
@@ -1229,6 +1558,7 @@ function handleReadingOrderChange(order: StoryboardReadingOrder): void {
 }
 
 function handleSelectTemplate(templateId: StoryboardTemplateId): void {
+  if (anyPanelGenerating.value) return;
   const page = draftPage.value;
   if (!page) return;
   page.template = templateId;
@@ -1266,6 +1596,7 @@ function handleSelectTemplate(templateId: StoryboardTemplateId): void {
 }
 
 function handleAddPanel(): void {
+  if (anyPanelGenerating.value) return;
   const page = draftPage.value;
   if (!page) return;
   const fallback = floorCandidates.value[page.panels.length] ?? floorCandidates.value[0];
@@ -1289,6 +1620,7 @@ function handleAddPanel(): void {
 }
 
 function handleRemoveActivePanel(): void {
+  if (anyPanelGenerating.value) return;
   const page = draftPage.value;
   if (!page || page.panels.length <= 1) return;
   page.panels.splice(activePanelIndex.value, 1);
@@ -1324,6 +1656,7 @@ function syncPanelQuoteOverlays(
 }
 
 function handlePanelImageChange(value: string | number): void {
+  if (anyPanelGenerating.value) return;
   const panel = activePanel.value;
   if (!panel) return;
   const key = String(value);
@@ -1669,7 +2002,7 @@ async function handleUploadPngToHost(): Promise<void> {
               variant="secondary"
               size="sm"
               :loading="isComicPlanning"
-              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || generatingMissing || updatingPageConfig"
+              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || generatingMissing || generatingNextPanel || updatingPageConfig"
               data-ink-action="ai-comic-page"
               @click="handleGenerateComicPage()"
             >
@@ -1677,11 +2010,33 @@ async function handleUploadPngToHost(): Promise<void> {
               <span>AI 拆镜</span>
             </InkButton>
             <InkButton
+              v-if="hasCancellableGeneration"
+              variant="secondary"
+              size="sm"
+              data-ink-action="cancel-storyboard-generation"
+              @click="handleCancelStoryboardGeneration"
+            >
+              <SvgIcon name="x-circle" :size="13" />
+              <span>停止生图</span>
+            </InkButton>
+            <InkButton
+              v-if="isDraftPageSaved && missingPanelCount > 0 && nextMissingPanelInfo"
+              variant="secondary"
+              size="sm"
+              :loading="generatingNextPanel"
+              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || isComicPlanning || anyPanelGenerating"
+              data-ink-action="generate-next-panel"
+              @click="handleGenerateNextMissingPanel"
+            >
+              <SvgIcon name="sparkles" :size="13" />
+              <span>生第 {{ nextMissingPanelInfo.index + 1 }} 格</span>
+            </InkButton>
+            <InkButton
               v-if="isDraftPageSaved && missingPanelCount > 0"
               variant="secondary"
               size="sm"
               :loading="generatingMissing"
-              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || isComicPlanning"
+              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || isComicPlanning || generatingNextPanel || anyPanelGenerating"
               data-ink-action="generate-missing-panels"
               @click="handleGenerateMissingPanels"
             >
@@ -1691,7 +2046,7 @@ async function handleUploadPngToHost(): Promise<void> {
             <InkButton
               variant="secondary"
               size="sm"
-              :disabled="floorCandidates.length === 0"
+              :disabled="floorCandidates.length === 0 || anyPanelGenerating"
               data-ink-action="sb-mode-single"
               @click="handleSwitchToSingleImage"
             >
@@ -1701,7 +2056,7 @@ async function handleUploadPngToHost(): Promise<void> {
             <InkButton
               variant="secondary"
               size="sm"
-              :disabled="floorCandidates.length === 0"
+              :disabled="floorCandidates.length === 0 || anyPanelGenerating"
               data-ink-action="sb-mode-multi"
               @click="handleSwitchToMultiAnnotation"
             >
@@ -1829,7 +2184,14 @@ async function handleUploadPngToHost(): Promise<void> {
                   class="ink-sb-saved-pill-del"
                   aria-label="删除此分镜页"
                   title="删除此分镜页"
-                  :disabled="saving || uploadingPng || isComicPlanning || generatingMissing || targetInvalidated"
+                  :disabled="
+                    saving ||
+                    uploadingPng ||
+                    isComicPlanning ||
+                    anyPanelGenerating ||
+                    isPageGenerating(page.id, page.panels) ||
+                    targetInvalidated
+                  "
                   data-ink-action="sb-delete-saved"
                   @click="handleDeleteSavedPage(page)"
                 >
@@ -1859,6 +2221,7 @@ async function handleUploadPngToHost(): Promise<void> {
                   type="button"
                   class="ink-filter-pill"
                   :class="{ 'ink-filter-pill--active': draftPage.template === tpl.id }"
+                  :disabled="anyPanelGenerating"
                   :data-ink-sb-template="tpl.id"
                   @click="handleSelectTemplate(tpl.id)"
                 >
@@ -1900,6 +2263,7 @@ async function handleUploadPngToHost(): Promise<void> {
                   saving ||
                   uploadingPng ||
                   generatingMissing ||
+                  generatingNextPanel ||
                   updatingPageConfig
                 "
                 data-ink-action="resplit-comic-page"
@@ -1948,6 +2312,7 @@ async function handleUploadPngToHost(): Promise<void> {
                 <InkButton
                   variant="ghost"
                   size="sm"
+                  :disabled="anyPanelGenerating"
                   data-ink-action="sb-add-panel"
                   @click="handleAddPanel"
                 >
@@ -1958,6 +2323,7 @@ async function handleUploadPngToHost(): Promise<void> {
                   v-if="draftPage.panels.length > 1"
                   variant="ghost"
                   size="sm"
+                  :disabled="anyPanelGenerating"
                   data-ink-action="sb-remove-panel"
                   @click="handleRemoveActivePanel"
                 >
@@ -1992,6 +2358,7 @@ async function handleUploadPngToHost(): Promise<void> {
                 :options="panelImageSelectOptions"
                 label="当前格画面（可替换本楼候选）"
                 size="sm"
+                :disabled="anyPanelGenerating"
                 data-ink-select="sb-panel-image"
                 @update:model-value="handlePanelImageChange"
               />
@@ -2001,13 +2368,31 @@ async function handleUploadPngToHost(): Promise<void> {
                   variant="secondary"
                   size="sm"
                   :loading="isActivePanelBusy"
-                  :disabled="!activeSession || targetInvalidated || isComicPlanning || !isDraftPageSaved"
+                  :disabled="
+                    !activeSession ||
+                    targetInvalidated ||
+                    isComicPlanning ||
+                    !isDraftPageSaved ||
+                    isStoryboardBatchActive ||
+                    generatingMissing ||
+                    generatingNextPanel
+                  "
                   :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
                   data-ink-action="generate-active-panel"
                   @click="handleGenerateActivePanel"
                 >
                   <SvgIcon :name="activePanel.imagePath ? 'refresh' : 'sparkles'" :size="13" />
                   <span>{{ activePanelGenerateLabel }}</span>
+                </InkButton>
+                <InkButton
+                  v-if="canCancelActivePanel"
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="cancel-active-panel"
+                  @click="handleCancelActivePanel"
+                >
+                  <SvgIcon name="x-circle" :size="13" />
+                  <span>取消</span>
                 </InkButton>
               </div>
 

@@ -54,7 +54,7 @@ const { confirm } = useConfirm();
 const NAI_MODEL_LABELS: Record<NaiModelId, { label: string; subtitle: string }> = {
   'nai-diffusion-5-full': {
     label: 'NAI V5 Full',
-    subtitle: 'nai-diffusion-5-full · V5 完整版（karras）',
+    subtitle: 'nai-diffusion-5-full · V5 完整版',
   },
   'nai-diffusion-5-full-medium': {
     label: 'NAI V5 Full · 性能版 (Medium)',
@@ -62,7 +62,7 @@ const NAI_MODEL_LABELS: Record<NaiModelId, { label: string; subtitle: string }> 
   },
   'nai-diffusion-5-curated': {
     label: 'NAI V5 Curated',
-    subtitle: 'nai-diffusion-5-curated · V5 精选版（karras）',
+    subtitle: 'nai-diffusion-5-curated · V5 精选版',
   },
   'nai-diffusion-4-5-full': {
     label: 'NAI V4.5 Full',
@@ -91,9 +91,9 @@ const NAI_SAMPLER_OPTIONS: InkSelectOption<NaiSampler>[] = [
 ];
 
 const NAI_SCHEDULE_OPTIONS: InkSelectOption<NaiNoiseSchedule>[] = [
-  { value: 'karras', label: 'Karras (V5 固定)' },
-  { value: 'exponential', label: 'Exponential (仅 V4.5)' },
-  { value: 'polyexponential', label: 'Polyexponential (仅 V4.5)' },
+  { value: 'karras', label: 'Karras (推荐)' },
+  { value: 'exponential', label: 'Exponential' },
+  { value: 'polyexponential', label: 'Polyexponential' },
 ];
 
 const PROMPT_MODE_OPTIONS: InkSelectOption<PromptMode>[] = [
@@ -217,9 +217,6 @@ const fetchedOpenAiModelOptions = computed<InkSelectOption<string>[]>(() =>
   fetchedOpenAiModels.value.map((model) => ({ value: model, label: model })),
 );
 
-const isV5Model = computed(() =>
-  Boolean(profileDraft.value?.naiModel.startsWith('nai-diffusion-5-')),
-);
 const isV5MediumModel = computed(
   () => profileDraft.value?.naiModel === 'nai-diffusion-5-full-medium',
 );
@@ -381,14 +378,10 @@ function sizeSummary(profile: ModelProfile): string {
 
 function applyNaiModelLocks(draft: ProfileDraft, model: NaiModelId): void {
   draft.naiModel = model;
-  if (model.startsWith('nai-diffusion-5-')) {
-    draft.naiNoiseSchedule = 'karras';
-  }
   if (model === 'nai-diffusion-5-full-medium') {
     draft.naiSteps = '14';
     draft.naiSampler = 'k_euler_ancestral';
     draft.naiCfgRescale = '0';
-    draft.naiNoiseSchedule = 'karras';
   }
 }
 
@@ -649,7 +642,6 @@ function saveProfileDraft(): void {
   };
 
   const isMedium = draft.naiModel === 'nai-diffusion-5-full-medium';
-  const isV5 = draft.naiModel.startsWith('nai-diffusion-5-');
 
   const trimmedQuality = draft.openaiQuality.trim();
   const trimmedExtraBody = draft.openaiExtraBodyJson.trim();
@@ -678,7 +670,7 @@ function saveProfileDraft(): void {
             scale: parseBoundedNumber(draft.naiScale, 5, 0, 100),
             cfgRescale: isMedium ? 0 : parseBoundedNumber(draft.naiCfgRescale, 0, 0, 1),
             sampler: isMedium ? 'k_euler_ancestral' : draft.naiSampler,
-            noiseSchedule: isV5 ? 'karras' : draft.naiNoiseSchedule,
+            noiseSchedule: draft.naiNoiseSchedule,
             useCharCaptions: draft.naiUseCharCaptions,
             ...(draft.naiVarietyBoost !== undefined ? { varietyBoost: draft.naiVarietyBoost } : {}),
             ...(draft.naiSeed !== undefined ? { seed: draft.naiSeed } : {}),
@@ -1117,7 +1109,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         >
           <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
           <div class="ink-callout-body">
-            <span>性能版已锁定 14 步、Euler Ancestral、Karras 与官方 Heavy UC。</span>
+            <span>性能版已锁定 14 步、Euler Ancestral 与官方 Heavy UC。</span>
           </div>
         </div>
 
@@ -1169,8 +1161,7 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
             :model-value="profileDraft.naiNoiseSchedule"
             :options="NAI_SCHEDULE_OPTIONS"
             label="噪声调度 (Noise Schedule)"
-            :disabled="isV5Model"
-            :hint="isV5Model ? 'V5 模型固定使用 karras 防止 400 报错' : 'V4.5 可选'"
+            hint="V4.5 / V5 均可选，默认推荐 Karras"
             data-ink-select="nai-schedule"
             @update:model-value="(val) => { if (profileDraft) profileDraft.naiNoiseSchedule = val as NaiNoiseSchedule; }"
           />

@@ -25,13 +25,20 @@ const TEMPLATE_LABELS: Record<StoryboardTemplateId, string> = {
   'four-koma': '四格条漫',
 };
 
+type PanelRuntimeEntry = AnnotationRuntimeEntry & {
+  storyboardPageId?: string;
+  pendingImage?: unknown;
+  pendingCandidate?: unknown;
+};
+
 const props = withDefaults(
   defineProps<{
     planningMeta?: PendingComicPlanMeta | null;
     planningPhase?: 'prompting' | 'saving' | null;
     page?: StoryboardPage | null;
     panelAnnotations?: SentenceAnnotation[];
-    panelRuntimes?: Readonly<Record<string, AnnotationRuntimeEntry | undefined>>;
+    panelRuntimes?: Readonly<Record<string, PanelRuntimeEntry | undefined>>;
+    batchActive?: boolean;
     profiles?: ModelProfile[];
     stylePresets?: StylePreset[];
     onSavePanelDraft?: (annotationId: string, patch: Partial<PromptDraft>) => Promise<void> | void;
@@ -42,6 +49,7 @@ const props = withDefaults(
     page: null,
     panelAnnotations: () => [],
     panelRuntimes: () => ({}),
+    batchActive: false,
     profiles: () => [],
     stylePresets: () => [],
     onSavePanelDraft: undefined,
@@ -51,6 +59,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   'cancel-planning': [];
   'open-studio': [];
+  'generate-next-panel': [];
+  'cancel-storyboard': [];
   'generate-missing': [];
   'generate-panel': [annotationId: string, options?: { retrySave?: boolean }];
   'rerun-panel-prompt': [annotationId: string];
@@ -135,23 +145,83 @@ const donePanels = computed(
 );
 const missingCount = computed(
   () =>
-    props.page?.panels.filter((panel) => Boolean(panel.annotationId && !panel.imagePath)).length ??
-    0,
+    props.page?.panels.filter((panel) =>
+      Boolean(panel.annotationId && !panel.imagePath && annotationById.value.has(panel.annotationId)),
+    ).length ?? 0,
 );
 
 function busyPhaseFor(
   annotationId: string,
 ): 'prompting' | 'queued' | 'generating' | 'saving' | null {
-  const phase = props.panelRuntimes[annotationId]?.phase;
-  if (phase === 'prompting' || phase === 'queued' || phase === 'generating' || phase === 'saving') {
+  const entry = props.panelRuntimes[annotationId];
+  if (!entry) return null;
+  const phase = entry.phase;
+  if (phase === 'saving') return 'saving';
+  if (phase === 'prompting') return 'prompting';
+  if (phase === 'queued' || phase === 'generating') {
+    if (entry.pendingImage || entry.pendingCandidate) return 'saving';
     return phase;
   }
   return null;
 }
 
-const anyPanelBusy = computed(() =>
-  props.panelAnnotations.some((ann) => busyPhaseFor(ann.id) !== null),
+function isRuntimeRetrySave(runtime?: PanelRuntimeEntry): boolean {
+  return Boolean(
+    runtime?.phase === 'error' &&
+      (runtime.failedPhase === 'saving' || runtime.pendingImage || runtime.pendingCandidate),
+  );
+}
+
+function isOwnedRuntime(entry: PanelRuntimeEntry, annotation: SentenceAnnotation): boolean {
+  const pageId = props.page?.id;
+  if (!pageId) return false;
+  if (entry.storyboardPageId !== undefined) {
+    return entry.storyboardPageId === pageId;
+  }
+  return annotation.comicPageId === pageId;
+}
+
+const anyPanelBusy = computed(
+  () =>
+    props.batchActive ||
+    props.panelAnnotations.some((ann) => {
+      const entry = props.panelRuntimes[ann.id];
+      return Boolean(entry && isOwnedRuntime(entry, ann) && busyPhaseFor(ann.id) !== null);
+    }),
 );
+
+const hasCancellableBusy = computed(
+  () =>
+    props.batchActive ||
+    props.panelAnnotations.some((ann) => {
+      const entry = props.panelRuntimes[ann.id];
+      if (!entry || !isOwnedRuntime(entry, ann)) return false;
+      const p = busyPhaseFor(ann.id);
+      return p === 'prompting' || p === 'queued' || p === 'generating';
+    }),
+);
+
+const nextMissingPanel = computed<{
+  panelIndex: number;
+  annotationId: string;
+  retrySave: boolean;
+} | null>(() => {
+  const panels = props.page?.panels;
+  if (!panels) return null;
+  for (let panelIndex = 0; panelIndex < panels.length; panelIndex += 1) {
+    const panel = panels[panelIndex]!;
+    if (!panel.annotationId || panel.imagePath) continue;
+    if (!annotationById.value.has(panel.annotationId)) continue;
+    const runtime = props.panelRuntimes[panel.annotationId];
+    if (runtime && runtime.phase !== 'error') continue;
+    return {
+      panelIndex,
+      annotationId: panel.annotationId,
+      retrySave: isRuntimeRetrySave(runtime),
+    };
+  }
+  return null;
+});
 
 const progressState = computed<'busy' | 'done' | 'pending'>(() => {
   if (anyPanelBusy.value) return 'busy';
@@ -204,8 +274,9 @@ interface PanelRowItem {
   annotation: SentenceAnnotation;
   quote: string;
   hasImage: boolean;
-  runtime?: AnnotationRuntimeEntry;
+  runtime?: PanelRuntimeEntry;
   busyPhase: 'prompting' | 'queued' | 'generating' | 'saving' | null;
+  isForeignBusy: boolean;
 }
 
 const panelRows = computed<PanelRowItem[]>(() => {
@@ -217,24 +288,28 @@ const panelRows = computed<PanelRowItem[]>(() => {
     const ann = annotationById.value.get(panel.annotationId);
     if (!ann || seen.has(ann.id)) return;
     seen.add(ann.id);
+    const runtime = props.panelRuntimes[ann.id];
+    const busyPhase = busyPhaseFor(ann.id);
     rows.push({
       panelId: panel.id,
       panelIndex: idx,
       annotation: ann,
       quote: panel.quote || ann.anchor.exact,
       hasImage: Boolean(panel.imagePath),
-      runtime: props.panelRuntimes[ann.id],
-      busyPhase: busyPhaseFor(ann.id),
+      runtime,
+      busyPhase,
+      isForeignBusy: busyPhase !== null && Boolean(runtime && !isOwnedRuntime(runtime, ann)),
     });
   });
   return rows;
 });
 
 function isPanelRetrySave(item: PanelRowItem): boolean {
-  return item.runtime?.phase === 'error' && item.runtime.failedPhase === 'saving';
+  return isRuntimeRetrySave(item.runtime);
 }
 
 function panelStatusLabel(item: PanelRowItem): string {
+  if (item.isForeignBusy) return '他页生图中…';
   if (item.busyPhase === 'prompting') return '写词中…';
   if (item.busyPhase === 'queued') {
     const pos = item.runtime?.queuePosition;
@@ -275,6 +350,7 @@ async function handleSavePanelPrompt(annotation: SentenceAnnotation): Promise<vo
 }
 
 function handleGeneratePanelClick(item: PanelRowItem): void {
+  if (props.batchActive) return;
   if (isPanelRetrySave(item)) {
     emit('generate-panel', item.annotation.id, { retrySave: true });
     return;
@@ -404,18 +480,56 @@ async function handleDeletePage(): Promise<void> {
           <span>打开工坊</span>
         </InkButton>
 
-        <InkButton
-          v-if="missingCount > 0"
-          variant="secondary"
-          size="sm"
-          :loading="anyPanelBusy"
-          :disabled="anyPanelBusy"
-          data-ink-action="generate-missing"
-          @click="emit('generate-missing')"
-        >
-          <SvgIcon name="sparkles" :size="13" />
-          <span>{{ generateMissingLabel }}</span>
-        </InkButton>
+        <template v-if="anyPanelBusy">
+          <InkButton
+            v-if="hasCancellableBusy"
+            variant="secondary"
+            size="sm"
+            data-ink-action="cancel-storyboard"
+            @click="emit('cancel-storyboard')"
+          >
+            <SvgIcon name="x-circle" :size="13" />
+            <span>停止</span>
+          </InkButton>
+
+          <InkButton
+            v-else
+            variant="secondary"
+            size="sm"
+            loading
+            disabled
+            data-ink-action="saving-storyboard"
+          >
+            <span>保存中…</span>
+          </InkButton>
+        </template>
+
+        <template v-else-if="missingCount > 0">
+          <InkButton
+            v-if="nextMissingPanel"
+            variant="secondary"
+            size="sm"
+            data-ink-action="generate-next-panel"
+            @click="emit('generate-next-panel')"
+          >
+            <SvgIcon :name="nextMissingPanel.retrySave ? 'refresh' : 'sparkles'" :size="13" />
+            <span>{{
+              nextMissingPanel.retrySave
+                ? `重试格 ${nextMissingPanel.panelIndex + 1}`
+                : `生第 ${nextMissingPanel.panelIndex + 1} 格`
+            }}</span>
+          </InkButton>
+
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="generate-missing"
+            @click="emit('generate-missing')"
+          >
+            <SvgIcon name="sparkles" :size="13" />
+            <span>{{ generateMissingLabel }}</span>
+          </InkButton>
+        </template>
 
         <InkButton
           v-if="panelRows.length > 0"
@@ -513,7 +627,17 @@ async function handleDeletePage(): Promise<void> {
           </InkButton>
 
           <InkButton
-            v-if="item.busyPhase === 'saving'"
+            v-if="item.isForeignBusy"
+            variant="secondary"
+            size="sm"
+            disabled
+            data-ink-action="panel-foreign-busy"
+          >
+            <span>他页生图中…</span>
+          </InkButton>
+
+          <InkButton
+            v-else-if="item.busyPhase === 'saving'"
             variant="secondary"
             size="sm"
             loading
@@ -538,6 +662,7 @@ async function handleDeletePage(): Promise<void> {
             v-else
             variant="secondary"
             size="sm"
+            :disabled="props.batchActive"
             data-ink-action="panel-generate"
             @click="handleGeneratePanelClick(item)"
           >

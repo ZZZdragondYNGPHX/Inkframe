@@ -1,6 +1,5 @@
 import { computed, createApp, defineComponent, h, reactive, type App } from 'vue';
 import type {
-  AnnotationRuntimeEntry,
   AnnotationTargetKey,
   CritiqueFinding,
   PromptDraft,
@@ -19,10 +18,13 @@ import { getMessageBucket, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
 import {
   branchImpacts,
+  cancelStoryboardGeneration,
   deleteStoryboardPageForMessage,
   generateMissingPanelsForStoryboard,
+  generateNextMissingPanelForStoryboard,
   getVisualStateForMessage,
   isContinuityEnabled,
+  storyboardBatchAnnotationId,
 } from '../state/pipeline';
 import type { FloorActionHandlers } from '../state/pipelineContract';
 import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/runtime';
@@ -749,7 +751,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       name: 'InkframeFloorComicCardWrapper',
       setup() {
         return () => {
-          const panelRuntimes: Record<string, AnnotationRuntimeEntry | undefined> = {};
+          const panelRuntimes: Record<string, ReturnType<typeof runtimeEntries.get>> = {};
           for (const ann of cardState.panelAnnotations) {
             panelRuntimes[ann.id] = runtimeEntries.get(
               runtimeKey({
@@ -779,12 +781,25 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 : cardState.planningPhase
             : null;
 
+          const batchActive = Boolean(
+            cardState.page &&
+              runtimeEntries.has(
+                runtimeKey({
+                  chatId: cardState.chatId,
+                  messageId: cardState.messageId,
+                  swipeId: cardState.swipeId,
+                  annotationId: storyboardBatchAnnotationId(cardState.page.id),
+                }),
+              ),
+          );
+
           return h(ComicPageCard, {
             planningMeta: cardState.planningMeta,
             planningPhase: livePlanningPhase,
             page: cardState.page,
             panelAnnotations: cardState.panelAnnotations,
             panelRuntimes,
+            batchActive,
             profiles: settings.profiles,
             stylePresets: settings.stylePresets,
             onSavePanelDraft: (annotationId: string, patch: Partial<PromptDraft>) =>
@@ -799,6 +814,25 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 swipeId: cardState.swipeId,
                 pageId: cardState.page.id,
               });
+            },
+            onGenerateNextPanel: () => {
+              if (!cardState.page) return;
+              void Promise.resolve(
+                generateNextMissingPanelForStoryboard(
+                  cardState.messageId,
+                  cardState.swipeId,
+                  cardState.page.id,
+                ),
+              ).catch(reportAsyncError);
+            },
+            onCancelStoryboard: () => {
+              if (!cardState.page) return;
+              cancelStoryboardGeneration(
+                cardState.messageId,
+                cardState.swipeId,
+                cardState.page.id,
+                { chatId: cardState.chatId },
+              );
             },
             onGenerateMissing: () => {
               if (!cardState.page) return;
@@ -816,7 +850,9 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                   cardState.messageId,
                   cardState.swipeId,
                   annotationId,
-                  options,
+                  cardState.page
+                    ? { ...(options ?? {}), storyboardPageId: cardState.page.id }
+                    : options,
                 ),
               ).catch(reportAsyncError);
             },
@@ -826,7 +862,12 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
               ).catch(reportAsyncError);
             },
             onCancelPanel: (annotationId: string) => {
-              handlers.onCancelTask(cardState.messageId, cardState.swipeId, annotationId);
+              handlers.onCancelTask(
+                cardState.messageId,
+                cardState.swipeId,
+                annotationId,
+                cardState.page ? { expectedStoryboardPageId: cardState.page.id } : undefined,
+              );
             },
             onDeletePage: () => {
               if (!cardState.page) return;

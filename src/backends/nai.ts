@@ -58,7 +58,7 @@ export function buildNaiPayload(request: GenerateImageRequest) {
     params_version: v5 ? 4 : 3, width: request.dimensions.width, height: request.dimensions.height,
     seed, extra_noise_seed: seed, n_samples: 1, steps: medium ? 14 : params.steps, scale: params.scale,
     sampler: medium ? 'k_euler_ancestral' : params.sampler, cfg_rescale: medium ? 0 : params.cfgRescale,
-    noise_schedule: v5 ? 'karras' : params.noiseSchedule, ...(v5 ? { straight_alpha: true } : {}),
+    noise_schedule: params.noiseSchedule, ...(v5 ? { straight_alpha: true } : {}),
     legacy: false, legacy_v3_extend: false, dynamic_thresholding: false,
     deliberate_euler_ancestral_bug: false, prefer_brownian: true,
     sm: false, sm_dyn: false, add_original_image: true, controlnet_strength: 1,

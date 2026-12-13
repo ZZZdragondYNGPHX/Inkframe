@@ -56,7 +56,7 @@ export interface FloorActionHandlers {
     messageId: number,
     swipeId: string,
     annotationId: string,
-    options?: RetrySaveOptions,
+    options?: RetrySaveOptions & { storyboardPageId?: string },
   ) => void | Promise<void>;
   onRerunPrompt: (
     messageId: number,
@@ -66,7 +66,12 @@ export interface FloorActionHandlers {
   ) => void | Promise<void>;
   onSyncAndRerunPrompt?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
   onDismissDrift?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
-  onCancelTask: (messageId: number, swipeId: string, annotationId: string) => void;
+  onCancelTask: (
+    messageId: number,
+    swipeId: string,
+    annotationId: string,
+    options?: { expectedStoryboardPageId?: string },
+  ) => void;
   onUpdateDraft: (
     messageId: number,
     swipeId: string,

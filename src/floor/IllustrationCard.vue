@@ -54,10 +54,15 @@ import { formatBackendLabel, formatWorkflowModeLabel } from '../ui/uiState';
 import DirectorStage from './DirectorStage.vue';
 import CritiquePanel from './CritiquePanel.vue';
 
+type CardRuntimeEntry = AnnotationRuntimeEntry & {
+  pendingImage?: unknown;
+  pendingCandidate?: unknown;
+};
+
 const props = withDefaults(
   defineProps<{
     annotation: SentenceAnnotation;
-    runtime?: AnnotationRuntimeEntry;
+    runtime?: CardRuntimeEntry;
     isOrphaned?: boolean;
     driftInfo?: SemanticDriftInfo | null;
     impact?: AnnotationImpact | null;
@@ -298,9 +303,14 @@ const isRetryPromptSave = computed<boolean>(
     props.runtime?.retryPromptSave === true,
 );
 
-const busyPhase = computed<'prompting' | 'queued' | 'generating' | null>(() => {
-  const phase = props.runtime?.phase;
-  if (phase === 'prompting' || phase === 'queued' || phase === 'generating') {
+const busyPhase = computed<'prompting' | 'queued' | 'generating' | 'saving' | null>(() => {
+  const entry = props.runtime;
+  if (!entry) return null;
+  const phase = entry.phase;
+  if (phase === 'saving') return 'saving';
+  if (phase === 'prompting') return 'prompting';
+  if (phase === 'queued' || phase === 'generating') {
+    if (entry.pendingImage || entry.pendingCandidate) return 'saving';
     return phase;
   }
   return null;
@@ -316,6 +326,7 @@ const busyLabel = computed(() => {
     return pos !== undefined && pos > 0 ? `排队第 ${pos} 位` : '排队中…';
   }
   if (busyPhase.value === 'generating') return '绘图中…';
+  if (busyPhase.value === 'saving') return '保存中…';
   return '';
 });
 
@@ -775,6 +786,7 @@ function updateCharacterField(
 
       <div class="ink-card-skeleton-footer">
         <InkButton
+          v-if="busyPhase !== 'saving'"
           variant="secondary"
           size="sm"
           data-ink-action="cancel"
@@ -815,6 +827,7 @@ function updateCharacterField(
           <span class="ink-spinner" aria-hidden="true" />
           <span>{{ busyLabel }}</span>
           <InkButton
+            v-if="busyPhase !== 'saving'"
             variant="ghost"
             size="sm"
             data-ink-action="cancel"

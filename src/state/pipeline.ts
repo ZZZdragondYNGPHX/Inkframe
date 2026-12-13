@@ -353,7 +353,7 @@ function generationParams(profile: ModelProfile, style: StylePreset, draft: Prom
     const model = snapshot.modelOrWorkflow.replace(/-inpainting$/, '') as typeof profile.naiParams.model;
     const medium = model === 'nai-diffusion-5-full-medium';
     snapshot.naiParams = { model, steps: medium ? 14 : steps, scale, cfgRescale: medium ? 0 : cfgRescale,
-      sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule: model.startsWith('nai-diffusion-5-') ? 'karras' : noiseSchedule,
+      sampler: medium ? 'k_euler_ancestral' : sampler, noiseSchedule,
       useCharCaptions, varietyBoost };
   }
   if (profile.backendType === 'openai' && profile.openaiParams) {
@@ -880,18 +880,52 @@ export async function runComicPageForSelections(messageId: number, selections: P
   }
 }
 
-async function generateMissingPanels(location: Location, page: StoryboardPage, trigger: 'auto' | 'manual',
-  annotationIds?: readonly string[]) {
+export const storyboardBatchAnnotationId = (pageId: string) => `$comic-batch:${pageId}`;
+
+function missingPanelIds(location: Location, page: StoryboardPage, annotationIds?: readonly string[]) {
   const allowed = annotationIds && new Set(annotationIds);
   const ids = new Set<string>();
   for (const panel of page.panels) {
-    if (panel.annotationId && !panel.imagePath && (!allowed || allowed.has(panel.annotationId))) ids.add(panel.annotationId);
+    if (panel.annotationId && !panel.imagePath && (!allowed || allowed.has(panel.annotationId)) &&
+        Boolean(annotationAt(location, panel.annotationId))) ids.add(panel.annotationId);
   }
-  await Promise.all([...ids].map(id => {
-    const entry = runtimeEntries.get(runtimeKey(targetFor(location, id)));
-    const retrySave = entry?.phase === 'error' && !!(entry.pendingImage || entry.pendingCandidate);
-    return generateImageForAnnotation(location.messageId, location.swipeId, id, { trigger, retrySave });
-  }));
+  return ids;
+}
+
+function panelGenerationTask(location: Location, id: string) {
+  const key = runtimeKey(targetFor(location, id));
+  const entry = runtimeEntries.get(key);
+  if (entry && entry.phase !== 'error') return;
+  return { key, retrySave: !!(entry?.pendingImage || entry?.pendingCandidate) };
+}
+
+async function generateMissingPanels(location: Location, page: StoryboardPage, trigger: 'auto' | 'manual',
+  annotationIds?: readonly string[]) {
+  const batchTarget = targetFor(location, storyboardBatchAnnotationId(page.id));
+  const controller = new AbortController();
+  const batchRun = beginRuntime(batchTarget, 'generating', () => controller.abort());
+  if (!batchRun) return;
+  const active = () => !controller.signal.aborted && current(location) && isCurrentRun(batchTarget, batchRun.runToken);
+  try {
+    for (const id of missingPanelIds(location, page, annotationIds)) {
+      if (!active()) break;
+      const livePage = storyboardAt(location, page.id);
+      if (!livePage) break;
+      const panel = livePage.panels.find(item => item.annotationId === id && !item.imagePath);
+      if (!panel) continue;
+      const task = panelGenerationTask(location, id);
+      if (!task) continue;
+      const before = annotationAt(location, id)?.candidates.length;
+      if (before === undefined) continue;
+      await generateImageForAnnotation(location.messageId, location.swipeId, id, { trigger, retrySave: task.retrySave,
+        storyboardPageId: page.id, batchRunToken: batchRun.runToken });
+      if (!active() || runtimeEntries.get(task.key)?.phase === 'error') break;
+      const filled = storyboardAt(location, page.id)?.panels.some(item => item.id === panel.id && item.annotationId === id && item.imagePath);
+      if (!filled && (annotationAt(location, id)?.candidates.length ?? 0) <= before) break;
+    }
+  } finally {
+    if (finishRuntime(batchTarget, batchRun.runToken)) notifyFloorRefresh(location.messageId);
+  }
 }
 
 export async function generateMissingPanelsForStoryboard(messageId: number, swipeId: string, pageId: string,
@@ -900,6 +934,37 @@ export async function generateMissingPanelsForStoryboard(messageId: number, swip
   const page = storyboardAt(location, pageId);
   if (!page) throw new Error('分镜页不存在');
   await generateMissingPanels(location, page, 'manual', annotationIds);
+}
+
+export async function generateNextMissingPanelForStoryboard(messageId: number, swipeId: string, pageId: string,
+  annotationIds?: readonly string[]): Promise<string | undefined> {
+  const location = requireLocation(messageId, swipeId);
+  const page = storyboardAt(location, pageId);
+  if (!page) throw new Error('分镜页不存在');
+  if (runtimeEntries.has(runtimeKey(targetFor(location, storyboardBatchAnnotationId(page.id))))) return;
+  for (const id of missingPanelIds(location, page, annotationIds)) {
+    const task = panelGenerationTask(location, id);
+    if (!task) continue;
+    await generateImageForAnnotation(messageId, swipeId, id, { trigger: 'manual', retrySave: task.retrySave, storyboardPageId: page.id });
+    return id;
+  }
+}
+
+export function cancelStoryboardGeneration(messageId: number, swipeId: string, pageId: string,
+  options: { chatId?: string; annotationIds?: readonly string[] } = {}): void {
+  const chatId = options.chatId ?? getChatId();
+  const batchId = storyboardBatchAnnotationId(pageId);
+  cancelRuntime({ chatId, messageId, swipeId, annotationId: batchId });
+  const context = tryGetStContext();
+  const message = context && getChatId(context) === chatId ? context.chat?.[messageId] : undefined;
+  const annotations = message && getMessageBucket(message, swipeId)?.annotations;
+  for (const { target, phase, storyboardPageId } of [...runtimeEntries.values()]) {
+    if (target.chatId !== chatId || target.messageId !== messageId || target.swipeId !== swipeId ||
+        target.annotationId === batchId || phase === 'saving' || phase === 'error') continue;
+    const ownerPageId = storyboardPageId ?? annotations?.find(item => item.id === target.annotationId)?.comicPageId;
+    if (ownerPageId === pageId) cancelTargetTasks(target);
+  }
+  notifyFloorRefresh(messageId);
 }
 
 export async function rerunPromptForAnnotation(messageId: number, swipeId: string, annotationId: string, options: { retrySave?: boolean } = {}): Promise<void> {
@@ -1093,7 +1158,8 @@ function resolveOperation(refs: VisualReference[], profile: ModelProfile): Candi
 }
 
 export async function generateImageForAnnotation(messageId: number, swipeId: string, annotationId: string,
-  options: { trigger?: 'manual' | 'auto'; expectedRunToken?: string; retrySave?: boolean; selectCandidate?: boolean; targetPanel?: PendingTargetPanel } = {}): Promise<void> {
+  options: { trigger?: 'manual' | 'auto'; expectedRunToken?: string; retrySave?: boolean; selectCandidate?: boolean;
+    targetPanel?: PendingTargetPanel; storyboardPageId?: string; batchRunToken?: string } = {}): Promise<void> {
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
   if (options.retrySave) {
@@ -1102,15 +1168,21 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     if (!annotation || (!pending?.pendingCandidate && !pending?.pendingImage)) throw new Error('待保存结果已失效，请确认后手动重新生成');
   }
   if (!location || !annotation) return;
-  const target = targetFor(location, annotationId), controller = new AbortController();
-  if (options.trigger === 'auto' && !autoGenerate()) {
+  const target = targetFor(location, annotationId);
+  if (options.expectedRunToken && runtimeEntries.get(runtimeKey(target))?.phase !== 'prompting') return;
+  const ownerPageId = options.storyboardPageId ?? options.targetPanel?.pageId ?? annotation.comicPageId;
+  const batchEntry = ownerPageId !== undefined
+    ? runtimeEntries.get(runtimeKey(targetFor(location, storyboardBatchAnnotationId(ownerPageId)))) : undefined;
+  if ((batchEntry && batchEntry.phase !== 'error' && options.batchRunToken !== batchEntry.runToken) ||
+      (options.trigger === 'auto' && !autoGenerate())) {
     if (options.expectedRunToken) finishRuntime(target, options.expectedRunToken);
     return;
   }
-  if (options.expectedRunToken && runtimeEntries.get(runtimeKey(target))?.phase !== 'prompting') return;
+  const controller = new AbortController();
   const run = options.expectedRunToken
-    ? transitionRuntime(target, options.expectedRunToken, 'queued', () => controller.abort())
-    : beginRuntime(target, 'queued', () => controller.abort(), { reusePending: options.retrySave });
+    ? transitionRuntime(target, options.expectedRunToken, 'queued', () => controller.abort(), { storyboardPageId: ownerPageId })
+    : beginRuntime(target, options.retrySave ? 'saving' : 'queued', () => controller.abort(),
+      { reusePending: options.retrySave, storyboardPageId: ownerPageId });
   if (!run) return;
   const selectOnSave = options.selectCandidate ?? run.pendingSelectCandidate;
   const targetPanel = options.targetPanel ?? run.pendingTargetPanel;
@@ -1194,7 +1266,8 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
   const uploadAndSave = async (image: PendingImage) => {
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
     failedPhase = 'saving';
-    updateRuntime(target, run.runToken, { pendingImage: image, pendingSelectCandidate: selectOnSave, pendingTargetPanel: targetPanel });
+    updateRuntime(target, run.runToken, { phase: 'saving', pendingImage: image, pendingSelectCandidate: selectOnSave, pendingTargetPanel: targetPanel });
+    notifyFloorRefresh(messageId);
     const path = await uploadImage(image, { signal: controller.signal });
     if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
     const { bytes, mimeType, extension, ...snapshot } = image;
@@ -1638,6 +1711,7 @@ export async function deleteStoryboardPageForMessage(messageId: number, swipeId:
   const expected = guard?.expectedUpdatedAt;
   const previous = storyboardAt(location, pageId, expected);
   if (!previous) return;
+  cancelRuntime(targetFor(location, storyboardBatchAnnotationId(pageId)));
   const deletePanels = (options?.deletePanels ?? guard?.deletePanels) === true;
   const removed: { annotation: SentenceAnnotation; index: number }[] = [];
   const detached: SentenceAnnotation[] = [];
@@ -1693,9 +1767,19 @@ function cancelTargetTasks(key: AnnotationTargetKey): void {
         target.annotationId.startsWith(`$critique:${annotationId}:`)) cancelRuntime(target);
   }
 }
-export function cancelAnnotationTask(messageId: number, swipeId: string, annotationId: string): void {
+export function cancelAnnotationTask(messageId: number, swipeId: string, annotationId: string,
+  options?: { expectedStoryboardPageId?: string }): void {
   const target = { chatId: getChatId(), messageId, swipeId, annotationId };
-  if (annotationId === '$comic-page' && runtimeEntries.get(runtimeKey(target))?.phase === 'saving') return;
+  if (options?.expectedStoryboardPageId !== undefined) {
+    const entry = runtimeEntries.get(runtimeKey(target));
+    if (!entry || entry.phase === 'saving') return;
+    let ownerPageId = entry.storyboardPageId;
+    if (ownerPageId === undefined) {
+      const location = locate(messageId, { swipeId });
+      ownerPageId = location && annotationAt(location, annotationId)?.comicPageId;
+    }
+    if (ownerPageId !== options.expectedStoryboardPageId) return;
+  } else if (annotationId === '$comic-page' && runtimeEntries.get(runtimeKey(target))?.phase === 'saving') return;
   cancelTargetTasks(target);
   notifyFloorRefresh(messageId);
 }
