@@ -21,10 +21,12 @@ import {
 import type { InkTabItem } from './components';
 import BookReaderModal from './BookReaderModal.vue';
 import CharactersPage from './CharactersPage.vue';
+import ComicPageViewerModal from './ComicPageViewerModal.vue';
 import ConnectionsPage from './ConnectionsPage.vue';
 import ContinuityPage from './ContinuityPage.vue';
 import DebugLogPage from './DebugLogPage.vue';
 import GalleryPage from './GalleryPage.vue';
+import IllustrationStudioModal from './IllustrationStudioModal.vue';
 import PresetsPage from './PresetsPage.vue';
 import ProfilesPage from './ProfilesPage.vue';
 import SettingsPage from './SettingsPage.vue';
@@ -245,7 +247,9 @@ function handleAnnotationSelectProfile(profileId: string): void {
 
     <!-- Global Overlays -->
     <Lightbox />
+    <IllustrationStudioModal />
     <StoryboardModal />
+    <ComicPageViewerModal />
     <BookReaderModal />
     <InkConfirm />
     <InkToast />

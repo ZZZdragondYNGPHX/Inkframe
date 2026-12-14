@@ -1,17 +1,13 @@
-import { computed, createApp, defineComponent, h, reactive, type App } from 'vue';
+import { createApp, defineComponent, h, reactive, type App } from 'vue';
 import type {
   AnnotationTargetKey,
-  CritiqueFinding,
-  PromptDraft,
   SentenceAnnotation,
   ShotSpec,
   StoryboardPage,
   TextAnchor,
-  VisualState,
 } from '../core/types';
 import { resolveAnchor } from '../core/anchor';
 import { mergeCharacterCards } from '../core/charExpand';
-import { resolveVisibleAnchor } from '../core/continuity';
 import { extractBlockAwareDomText } from '../core/domText';
 import { cleanMessageText } from '../core/textCleaner';
 import { getMessageBucket, getSwipeId } from '../st/storage';
@@ -22,8 +18,7 @@ import {
   deleteStoryboardPageForMessage,
   generateMissingPanelsForStoryboard,
   generateNextMissingPanelForStoryboard,
-  getVisualStateForMessage,
-  isContinuityEnabled,
+  isComicPlanAnnotationId,
   storyboardBatchAnnotationId,
 } from '../state/pipeline';
 import type { FloorActionHandlers } from '../state/pipelineContract';
@@ -31,6 +26,10 @@ import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/
 import { chatSettings, settings } from '../state/settings';
 import { useToast } from '../ui/components';
 import { createShadowHost, ensureHostStyles, type ShadowHostHandle } from '../ui/shadow';
+import type {
+  IllustrationStudioAdvancedSection,
+  IllustrationStudioTabId,
+} from '../ui/studioState';
 import { ensureMessageActionButtons } from './actionButton';
 import ComicPageCard from './ComicPageCard.vue';
 import IllustrationCard, { type SemanticDriftInfo } from './IllustrationCard.vue';
@@ -51,11 +50,6 @@ interface ReactiveCardState {
   annotation: SentenceAnnotation;
   isOrphaned: boolean;
   driftInfo: SemanticDriftInfo | null;
-  previousShot?: ShotSpec;
-  critiqueBusy: boolean;
-  cutOffset: number;
-  previewOpen: boolean;
-  ledgerRevision: number;
   chatId: string;
   messageId: number;
   swipeId: string;
@@ -69,9 +63,11 @@ interface MountedCardRecord {
   flashTimer: ReturnType<typeof setTimeout> | null;
 }
 
+type ComicPlanningPhase = 'queued' | 'prompting' | 'saving' | null;
+
 interface ReactiveComicCardState {
   planningMeta: PendingComicPlanMeta | null;
-  planningPhase: 'prompting' | 'saving' | null;
+  planningPhase: ComicPlanningPhase;
   page: StoryboardPage | null;
   panelAnnotations: SentenceAnnotation[];
   chatId: string;
@@ -284,6 +280,15 @@ function removeStrayCardHosts(
   }
 }
 
+function toComicPlanningPhase(
+  entry: ReturnType<typeof runtimeEntries.get>,
+): ComicPlanningPhase {
+  if (!entry || entry.phase === 'error') return null;
+  if (entry.phase === 'saving') return 'saving';
+  if (entry.phase === 'queued') return 'queued';
+  return 'prompting';
+}
+
 export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrator {
   const messageEntries = new Map<number, MessageMountEntry>();
   const toast = useToast();
@@ -340,6 +345,30 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     activeChatId = null;
   }
 
+  function openAnnotationLightbox(
+    annotation: SentenceAnnotation,
+    target: AnnotationTargetKey,
+    candidateId?: string | null,
+  ): void {
+    const wasOpen = lightboxState.open;
+    const prevAnnotation = lightboxState.annotation;
+    (
+      handlers.onOpenLightbox as (
+        annotation: SentenceAnnotation,
+        candidateId?: string | null,
+        target?: AnnotationTargetKey,
+      ) => void
+    )(annotation, candidateId, target);
+    if (
+      lightboxState.open &&
+      lightboxState.target === null &&
+      (!wasOpen || lightboxState.annotation !== prevAnnotation) &&
+      lightboxState.annotation?.id === target.annotationId
+    ) {
+      lightboxState.target = target;
+    }
+  }
+
   function mountCard(
     doc: Document,
     chatId: string,
@@ -348,8 +377,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     annotation: SentenceAnnotation,
     isOrphaned: boolean,
     driftInfo: SemanticDriftInfo | null,
-    cutOffset: number,
-    previousShot?: ShotSpec,
   ): MountedCardRecord {
     const hostHandle = createShadowHost({
       className: 'ink-card-host',
@@ -362,11 +389,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       annotation: cloneAnnotation(annotation),
       isOrphaned,
       driftInfo,
-      previousShot: previousShot ? cloneShot(previousShot) : undefined,
-      critiqueBusy: false,
-      cutOffset,
-      previewOpen: false,
-      ledgerRevision: 0,
       chatId,
       messageId,
       swipeId,
@@ -375,46 +397,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const CardWrapper = defineComponent({
       name: 'InkframeFloorCardWrapper',
       setup() {
-        const cardLedgerState = computed<VisualState | undefined>(() => {
-          void cardState.ledgerRevision;
-          void cardState.cutOffset;
-          void branchImpacts.size;
-          void settings.continuityEnabled;
-          void chatSettings.continuityOverride;
-          void settings.globalCharacters;
-          void chatSettings.characters;
-          if (!cardState.previewOpen || !isContinuityEnabled()) return undefined;
-          return getVisualStateForMessage(
-            cardState.messageId,
-            cardState.cutOffset,
-            cardState.annotation.id,
-          );
-        });
-
-        const runCritiqueLocked = <T>(
-          task: () => T | Promise<T>,
-          onSuccess?: (result: T) => void,
-        ): void => {
-          if (cardState.critiqueBusy) return;
-          cardState.critiqueBusy = true;
-          let promise: Promise<T>;
-          try {
-            promise = Promise.resolve(task());
-          } catch (error) {
-            cardState.critiqueBusy = false;
-            reportAsyncError(error);
-            return;
-          }
-          void promise
-            .then((result) => {
-              onSuccess?.(result);
-            })
-            .catch(reportAsyncError)
-            .finally(() => {
-              cardState.critiqueBusy = false;
-            });
-        };
-
         return () => {
           const key = runtimeKey({
             chatId: cardState.chatId,
@@ -422,16 +404,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             swipeId: cardState.swipeId,
             annotationId: cardState.annotation.id,
           });
-          const activeProfile =
-            settings.profiles.find((p) => p.id === cardState.annotation.draft.profileId) ??
-            settings.profiles[0];
-          const activeConnection = activeProfile
-            ? settings.imageConnections.find(
-                (conn) =>
-                  conn.id === activeProfile.connectionId &&
-                  conn.type === activeProfile.backendType,
-              )
-            : undefined;
           const impact = branchImpacts.get(cardState.annotation.id) ?? null;
 
           return h(IllustrationCard, {
@@ -440,18 +412,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             isOrphaned: cardState.isOrphaned,
             driftInfo: cardState.driftInfo,
             impact,
-            previousShot: cardState.previousShot,
-            ledgerState: cardLedgerState.value,
-            connection: activeConnection,
-            critiqueBusy: cardState.critiqueBusy,
             profiles: settings.profiles,
             stylePresets: settings.stylePresets,
-            llmPresets: settings.llmPresets,
-            globalCharacters: settings.globalCharacters,
-            chatCharacters: chatSettings.characters,
-            onPreviewChange: (open: boolean) => {
-              cardState.previewOpen = open;
-            },
             onGenerate: (options?: { retrySave?: boolean }) => {
               void Promise.resolve(
                 handlers.onGenerateImage(
@@ -515,16 +477,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 cardState.annotation.id,
               );
             },
-            onUpdateDraft: (patch: Partial<PromptDraft>) => {
-              void Promise.resolve(
-                handlers.onUpdateDraft(
-                  cardState.messageId,
-                  cardState.swipeId,
-                  cardState.annotation.id,
-                  patch,
-                ),
-              ).catch(reportAsyncError);
-            },
             onDelete: () => {
               closeLightboxIfMatches({
                 chatId: cardState.chatId,
@@ -551,126 +503,29 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
               ).catch(reportAsyncError);
             },
             onOpenLightbox: (candidateId?: string | null) => {
-              const target: AnnotationTargetKey = {
+              openAnnotationLightbox(
+                cardState.annotation,
+                {
+                  chatId: cardState.chatId,
+                  messageId: cardState.messageId,
+                  swipeId: cardState.swipeId,
+                  annotationId: cardState.annotation.id,
+                },
+                candidateId,
+              );
+            },
+            onOpenStudio: (options?: {
+              initialTab?: IllustrationStudioTabId;
+              openSection?: IllustrationStudioAdvancedSection;
+            }) => {
+              handlers.onOpenIllustrationStudio?.({
                 chatId: cardState.chatId,
                 messageId: cardState.messageId,
                 swipeId: cardState.swipeId,
                 annotationId: cardState.annotation.id,
-              };
-              const wasOpen = lightboxState.open;
-              const prevAnnotation = lightboxState.annotation;
-              (
-                handlers.onOpenLightbox as (
-                  annotation: SentenceAnnotation,
-                  candidateId?: string | null,
-                  target?: AnnotationTargetKey,
-                ) => void
-              )(cardState.annotation, candidateId, target);
-              if (
-                lightboxState.open &&
-                lightboxState.target === null &&
-                (!wasOpen || lightboxState.annotation !== prevAnnotation) &&
-                lightboxState.annotation?.id === target.annotationId
-              ) {
-                lightboxState.target = target;
-              }
-            },
-            onRunVisionCritique: (candidateId: string) => {
-              const fn = handlers.onRunVisionCritique;
-              if (!fn) return;
-              runCritiqueLocked(() =>
-                fn(cardState.messageId, cardState.swipeId, cardState.annotation.id, candidateId),
-              );
-            },
-            onSaveManualCritique: (candidateId: string, findings: CritiqueFinding[]) => {
-              const fn = handlers.onSaveManualCritique;
-              if (!fn) return;
-              runCritiqueLocked(
-                () =>
-                  fn(
-                    cardState.messageId,
-                    cardState.swipeId,
-                    cardState.annotation.id,
-                    candidateId,
-                    findings,
-                  ),
-                () => {
-                  toast.success('已保存质检核查');
-                },
-              );
-            },
-            onApplyCritiqueRepair: (candidateId: string, options: { useBaseImage: boolean }) => {
-              const fn = handlers.onApplyCritiqueRepair;
-              if (!fn) return;
-              runCritiqueLocked(
-                () =>
-                  fn(
-                    cardState.messageId,
-                    cardState.swipeId,
-                    cardState.annotation.id,
-                    candidateId,
-                    options,
-                  ),
-                (result) => {
-                  if (result?.summary) {
-                    toast.success(`已写入修复草稿：${result.summary}`);
-                  }
-                },
-              );
-            },
-            onSaveAndApplyCritiqueRepair: (
-              candidateId: string,
-              findings: CritiqueFinding[],
-              options: { useBaseImage: boolean },
-            ) => {
-              const fn = handlers.onSaveAndApplyCritiqueRepair;
-              if (fn) {
-                runCritiqueLocked(
-                  () =>
-                    fn(
-                      cardState.messageId,
-                      cardState.swipeId,
-                      cardState.annotation.id,
-                      candidateId,
-                      findings,
-                      options,
-                    ),
-                  (result) => {
-                    if (result?.summary) {
-                      toast.success(`已写入修复草稿：${result.summary}`);
-                    }
-                  },
-                );
-                return;
-              }
-              const saveFn = handlers.onSaveManualCritique;
-              const repairFn = handlers.onApplyCritiqueRepair;
-              if (!saveFn || !repairFn) return;
-              runCritiqueLocked(
-                () =>
-                  Promise.resolve(
-                    saveFn(
-                      cardState.messageId,
-                      cardState.swipeId,
-                      cardState.annotation.id,
-                      candidateId,
-                      findings,
-                    ),
-                  ).then(() =>
-                    repairFn(
-                      cardState.messageId,
-                      cardState.swipeId,
-                      cardState.annotation.id,
-                      candidateId,
-                      options,
-                    ),
-                  ),
-                (result) => {
-                  if (result?.summary) {
-                    toast.success(`已写入修复草稿：${result.summary}`);
-                  }
-                },
-              );
+                ...(options?.initialTab ? { initialTab: options.initialTab } : {}),
+                ...(options?.openSection ? { openSection: options.openSection } : {}),
+              });
             },
             onSetSceneAnchor: (imagePath: string) => {
               const fn = handlers.onSetSceneAnchor;
@@ -683,10 +538,27 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             },
             onStartEditCandidate: (candidateId: string) => {
               const fn = handlers.onStartEditFromCandidate;
-              if (!fn) return;
+              const openDirectorStudio = () => {
+                handlers.onOpenIllustrationStudio?.({
+                  chatId: cardState.chatId,
+                  messageId: cardState.messageId,
+                  swipeId: cardState.swipeId,
+                  annotationId: cardState.annotation.id,
+                  initialTab: 'advanced',
+                  openSection: 'director',
+                });
+              };
+              if (!fn) {
+                openDirectorStudio();
+                return;
+              }
               void Promise.resolve(
                 fn(cardState.messageId, cardState.swipeId, cardState.annotation.id, candidateId),
-              ).catch(reportAsyncError);
+              )
+                .then(() => {
+                  openDirectorStudio();
+                })
+                .catch(reportAsyncError);
             },
             onOpenStoryboard: (candidateId?: string) => {
               handlers.onOpenStoryboard?.({
@@ -726,7 +598,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     messageId: number,
     swipeId: string,
     planningMeta: PendingComicPlanMeta | null,
-    planningPhase: 'prompting' | 'saving' | null,
+    planningPhase: ComicPlanningPhase,
     page: StoryboardPage | null,
     panelAnnotations: SentenceAnnotation[],
   ): MountedComicCardRecord {
@@ -769,16 +641,12 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                   chatId: cardState.chatId,
                   messageId: cardState.messageId,
                   swipeId: cardState.swipeId,
-                  annotationId: '$comic-page',
+                  annotationId: cardKey,
                 }),
               )
             : undefined;
-          const livePlanningPhase: 'prompting' | 'saving' | null = cardState.planningMeta
-            ? liveComicEntry?.phase === 'saving'
-              ? 'saving'
-              : liveComicEntry && liveComicEntry.phase !== 'error'
-                ? 'prompting'
-                : cardState.planningPhase
+          const livePlanningPhase: ComicPlanningPhase = cardState.planningMeta
+            ? toComicPlanningPhase(liveComicEntry) ?? cardState.planningPhase
             : null;
 
           const batchActive = Boolean(
@@ -802,10 +670,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
             batchActive,
             profiles: settings.profiles,
             stylePresets: settings.stylePresets,
-            onSavePanelDraft: (annotationId: string, patch: Partial<PromptDraft>) =>
-              handlers.onUpdateDraft(cardState.messageId, cardState.swipeId, annotationId, patch),
             onCancelPlanning: () => {
-              handlers.onCancelTask(cardState.messageId, cardState.swipeId, '$comic-page');
+              handlers.onCancelTask(cardState.messageId, cardState.swipeId, cardKey);
             },
             onOpenStudio: () => {
               if (!cardState.page) return;
@@ -814,6 +680,29 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                 swipeId: cardState.swipeId,
                 pageId: cardState.page.id,
               });
+            },
+            onViewFullscreen: () => {
+              if (!cardState.page) return;
+              handlers.onOpenComicViewer?.({
+                chatId: cardState.chatId,
+                messageId: cardState.messageId,
+                swipeId: cardState.swipeId,
+                pageId: cardState.page.id,
+              });
+            },
+            onOpenPanelLightbox: (annotationId: string, candidateId?: string | null) => {
+              const ann = cardState.panelAnnotations.find((item) => item.id === annotationId);
+              if (!ann) return;
+              openAnnotationLightbox(
+                cloneAnnotation(ann),
+                {
+                  chatId: cardState.chatId,
+                  messageId: cardState.messageId,
+                  swipeId: cardState.swipeId,
+                  annotationId: ann.id,
+                },
+                candidateId,
+              );
             },
             onGenerateNextPanel: () => {
               if (!cardState.page) return;
@@ -843,31 +732,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                   cardState.page.id,
                 ),
               ).catch(reportAsyncError);
-            },
-            onGeneratePanel: (annotationId: string, options?: { retrySave?: boolean }) => {
-              void Promise.resolve(
-                handlers.onGenerateImage(
-                  cardState.messageId,
-                  cardState.swipeId,
-                  annotationId,
-                  cardState.page
-                    ? { ...(options ?? {}), storyboardPageId: cardState.page.id }
-                    : options,
-                ),
-              ).catch(reportAsyncError);
-            },
-            onRerunPanelPrompt: (annotationId: string) => {
-              void Promise.resolve(
-                handlers.onRerunPrompt(cardState.messageId, cardState.swipeId, annotationId),
-              ).catch(reportAsyncError);
-            },
-            onCancelPanel: (annotationId: string) => {
-              handlers.onCancelTask(
-                cardState.messageId,
-                cardState.swipeId,
-                annotationId,
-                cardState.page ? { expectedStoryboardPageId: cardState.page.id } : undefined,
-              );
             },
             onDeletePage: () => {
               if (!cardState.page) return;
@@ -913,7 +777,28 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
 
     const swipeId = getSwipeId(message);
     const bucket = getMessageBucket(message, swipeId);
-    const savedPages = bucket?.storyboards ?? [];
+    const activeComicPlanEntries = [...runtimeEntries.values()]
+      .filter(
+        (rt) =>
+          rt.target.chatId === chatId &&
+          rt.target.messageId === messageId &&
+          rt.target.swipeId === swipeId &&
+          isComicPlanAnnotationId(rt.target.annotationId) &&
+          rt.phase !== 'error',
+      )
+      .sort(
+        (a, b) =>
+          a.startedAt - b.startedAt ||
+          (a.queuePosition ?? 0) - (b.queuePosition ?? 0) ||
+          a.target.annotationId.localeCompare(b.target.annotationId),
+      );
+    const savingPageIds = new Set<string>();
+    for (const planEntry of activeComicPlanEntries) {
+      if (planEntry.phase === 'saving' && planEntry.savingStoryboardPageId) {
+        savingPageIds.add(planEntry.savingStoryboardPageId);
+      }
+    }
+    const savedPages = (bucket?.storyboards ?? []).filter((page) => !savingPageIds.has(page.id));
     const activePanelIdsByPage = new Map<string, Set<string>>();
     for (const page of savedPages) {
       const panelIds = new Set<string>();
@@ -957,39 +842,21 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       }
     }
 
-    const comicPlanEntry = runtimeEntries.get(
-      runtimeKey({
-        chatId,
-        messageId,
-        swipeId,
-        annotationId: '$comic-page',
-      }),
-    );
-    const activePlanningPhase: 'prompting' | 'saving' | null =
-      comicPlanEntry && comicPlanEntry.phase !== 'error'
-        ? comicPlanEntry.phase === 'saving'
-          ? 'saving'
-          : 'prompting'
-        : null;
-    const activePlanningMeta: PendingComicPlanMeta | null =
-      comicPlanEntry && comicPlanEntry.phase !== 'error'
-        ? comicPlanEntry.pendingComicPlan ?? {
-            excerpt: '',
-            profileName:
-              settings.profiles.find(
-                (p) => p.id === settings.comicProfileId && p.mode === 'comic',
-              )?.name ??
-              settings.profiles.find((p) => p.mode === 'comic')?.name ??
-              '',
-          }
-        : null;
-
     const allAnnotations = bucket?.annotations ?? [];
     const standaloneAnnotations = allAnnotations.filter(
-      (ann) => !(ann.comicPageId && activePanelIdsByPage.get(ann.comicPageId)?.has(ann.id)),
+      (ann) =>
+        !(
+          ann.comicPageId &&
+          (activePanelIdsByPage.get(ann.comicPageId)?.has(ann.id) ||
+            savingPageIds.has(ann.comicPageId))
+        ),
     );
 
-    if (standaloneAnnotations.length === 0 && savedPages.length === 0 && !activePlanningMeta) {
+    if (
+      standaloneAnnotations.length === 0 &&
+      savedPages.length === 0 &&
+      activeComicPlanEntries.length === 0
+    ) {
       const staleEntry = messageEntries.get(messageId);
       if (staleEntry) {
         teardownMessageCards(staleEntry);
@@ -1039,8 +906,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     }
 
     const desiredComicKeys = new Set<string>(savedPages.map((page) => page.id));
-    if (activePlanningMeta) {
-      desiredComicKeys.add('$comic-page');
+    for (const planEntry of activeComicPlanEntries) {
+      desiredComicKeys.add(planEntry.target.annotationId);
     }
     for (const [key, record] of [...entry.comicCards.entries()]) {
       if (!desiredComicKeys.has(key)) {
@@ -1236,34 +1103,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     }
     fallbackAnchored.sort(sortByStart);
 
-    // Precompute each annotation's preceding shot on this floor in reading order
-    const previousShotById = new Map<string, ShotSpec | undefined>();
-    let lastShot: ShotSpec | undefined = undefined;
-    for (let blockIdx = 0; blockIdx < blocks.length; blockIdx += 1) {
-      const items = byBlock.get(blockIdx);
-      if (!items) continue;
-      for (const item of items) {
-        previousShotById.set(item.annotation.id, lastShot ? cloneShot(lastShot) : undefined);
-        if (item.annotation.draft.shot) lastShot = item.annotation.draft.shot;
-      }
-    }
-    for (const item of fallbackAnchored) {
-      previousShotById.set(item.annotation.id, lastShot ? cloneShot(lastShot) : undefined);
-      if (item.annotation.draft.shot) lastShot = item.annotation.draft.shot;
-    }
-    for (const annotation of orphanedItems) {
-      previousShotById.set(annotation.id, lastShot ? cloneShot(lastShot) : undefined);
-      if (annotation.draft.shot) lastShot = annotation.draft.shot;
-    }
-
-    const cleanForCut = cleanMessageText(rawText, settings.textCleaning);
-    const computeCutOffset = (annotation: SentenceAnnotation): number => {
-      const range = resolveVisibleAnchor(cleanForCut, annotation.anchor, characters);
-      if (!range) return 0;
-      const last = cleanForCut.sourceOffsets[range.end - 1];
-      return last !== undefined && last >= 0 ? last + 1 : 0;
-    };
-
     const ensureRecord = (
       annotation: SentenceAnnotation,
       isOrphaned: boolean,
@@ -1276,17 +1115,12 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         annotationId: annotation.id,
       };
       syncLightboxAnnotation(target, cloneAnnotation(annotation));
-      const previousShot = previousShotById.get(annotation.id);
-      const cutOffset = computeCutOffset(annotation);
 
       const existing = entry!.cards.get(annotation.id);
       if (existing) {
         existing.state.annotation = cloneAnnotation(annotation);
         existing.state.isOrphaned = isOrphaned;
         existing.state.driftInfo = driftInfo;
-        existing.state.previousShot = previousShot;
-        existing.state.cutOffset = cutOffset;
-        existing.state.ledgerRevision += 1;
         return existing;
       }
       const created = mountCard(
@@ -1297,8 +1131,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         annotation,
         isOrphaned,
         driftInfo,
-        cutOffset,
-        previousShot,
       );
       entry!.cards.set(annotation.id, created);
       return created;
@@ -1307,7 +1139,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const ensureComicRecord = (
       cardKey: string,
       planningMeta: PendingComicPlanMeta | null,
-      planningPhase: 'prompting' | 'saving' | null,
+      planningPhase: ComicPlanningPhase,
       page: StoryboardPage | null,
       panelAnnotations: SentenceAnnotation[],
     ): MountedComicCardRecord => {
@@ -1363,6 +1195,10 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         if (found) {
           linked.push(found);
           seenLinked.add(found.id);
+          syncLightboxAnnotation(
+            { chatId, messageId, swipeId, annotationId: found.id },
+            cloneAnnotation(found),
+          );
         }
       }
 
@@ -1387,15 +1223,26 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       pushComicPlacement(resolvedBlock, record);
     }
 
-    if (activePlanningMeta) {
-      const record = ensureComicRecord('$comic-page', activePlanningMeta, activePlanningPhase, null, []);
+    for (const planEntry of activeComicPlanEntries) {
+      const planCardKey = planEntry.target.annotationId;
+      const planPhase = toComicPlanningPhase(planEntry);
+      const planMeta: PendingComicPlanMeta = planEntry.pendingComicPlan ?? {
+        excerpt: '',
+        profileName:
+          settings.profiles.find(
+            (p) => p.id === settings.comicProfileId && p.mode === 'comic',
+          )?.name ??
+          settings.profiles.find((p) => p.mode === 'comic')?.name ??
+          '',
+      };
+      const record = ensureComicRecord(planCardKey, planMeta, planPhase, null, []);
       let resolvedBlock: number | null = null;
       if (blocks.length > 0) {
-        if (activePlanningMeta.anchor) {
-          resolvedBlock = resolveAnchorEndBlock(activePlanningMeta.anchor);
+        if (planMeta.anchor) {
+          resolvedBlock = resolveAnchorEndBlock(planMeta.anchor);
         }
-        if (resolvedBlock === null && activePlanningMeta.paragraphAnchorText) {
-          resolvedBlock = matchLinesToBlock(activePlanningMeta.paragraphAnchorText.split(/[\r\n]+/));
+        if (resolvedBlock === null && planMeta.paragraphAnchorText) {
+          resolvedBlock = matchLinesToBlock(planMeta.paragraphAnchorText.split(/[\r\n]+/));
         }
       }
       pushComicPlacement(resolvedBlock, record);

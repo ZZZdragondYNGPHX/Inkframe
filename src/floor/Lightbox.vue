@@ -30,7 +30,7 @@ import {
   useToast,
   type InkSelectOption,
 } from '../ui/components';
-import { openStoryboardModal } from '../ui/studioState';
+import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import {
   closeSettings,
   copyTextToClipboard,
@@ -610,33 +610,59 @@ async function confirmBindCharRef(): Promise<void> {
   await confirmBindCharField('referenceImage');
 }
 
-function handleOpenStoryboard(): void {
+async function handleOpenStoryboard(): Promise<void> {
   const item = currentItem.value;
   if (!item) return;
-  if (isHistoryMode.value) {
-    const entry = currentHistoryEntry.value;
-    if (!entry || entry.messageId === undefined || !canLocateFloor.value) return;
-    closeLightbox();
-    closeSettings();
-    openStoryboardModal({
-      chatId: entry.chatId,
-      messageId: entry.messageId,
-      swipeId: entry.swipeId ?? '0',
-      annotationId: entry.annotationId,
-      candidateId: entry.id,
+
+  const targetPayload = isHistoryMode.value
+    ? (() => {
+        const entry = currentHistoryEntry.value;
+        if (!entry || entry.messageId === undefined || !canLocateFloor.value) return null;
+        return {
+          isHistory: true as const,
+          chatId: entry.chatId,
+          messageId: entry.messageId,
+          swipeId: entry.swipeId ?? '0',
+          annotationId: entry.annotationId,
+          candidateId: entry.id,
+        };
+      })()
+    : (() => {
+        const annotation = lightboxState.annotation;
+        if (!annotation) return null;
+        const target = lightboxState.target;
+        return {
+          isHistory: false as const,
+          chatId: target?.chatId,
+          messageId: target?.messageId ?? 0,
+          swipeId: target?.swipeId ?? '0',
+          annotationId: target?.annotationId ?? annotation.id,
+          candidateId: item.id,
+        };
+      })();
+
+  if (!targetPayload) return;
+
+  if (storyboardModalState.open && storyboardModalState.hasUnsavedDraft) {
+    const accepted = await confirm({
+      title: '切换漫画工坊',
+      message: '漫画工坊有未保存修改，切换为一图多格将覆盖当前草稿，是否继续？',
+      confirmText: '继续切换',
+      cancelText: '取消',
     });
-    return;
+    if (!accepted || !lightboxState.open) return;
   }
-  const annotation = lightboxState.annotation;
-  if (!annotation) return;
-  const target = lightboxState.target;
+
   closeLightbox();
+  if (targetPayload.isHistory) {
+    closeSettings();
+  }
   openStoryboardModal({
-    chatId: target?.chatId,
-    messageId: target?.messageId ?? 0,
-    swipeId: target?.swipeId ?? '0',
-    annotationId: target?.annotationId ?? annotation.id,
-    candidateId: item.id,
+    chatId: targetPayload.chatId,
+    messageId: targetPayload.messageId,
+    swipeId: targetPayload.swipeId,
+    annotationId: targetPayload.annotationId,
+    candidateId: targetPayload.candidateId,
   });
 }
 

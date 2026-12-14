@@ -11,7 +11,8 @@ import {
 } from './annotation/mode';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
-import { branchImpacts, createFloorActionHandlers, handleSwipeDeleted, hashMessageText, notifyFloorRefresh, onFloorRefresh, refreshBranchImpacts, runAutoSelectForMessage } from './state/pipeline';
+import { branchImpacts, createFloorActionHandlers, handleSwipeDeleted, hashMessageText, notifyFloorRefresh, onFloorRefresh,
+  refreshBranchImpacts, runAutoSelectForMessage, type BatchPromptFailure } from './state/pipeline';
 import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime';
 import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings, settingsResetOnLoad } from './state/settings';
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
@@ -25,7 +26,8 @@ import App from './ui/App.vue';
 import { resetConfirmState } from './ui/components/confirmState';
 import { clearToasts, useToast } from './ui/components/toastState';
 import { createShadowHost, ensureHostStyles, removeHostStyles, setThemeMode, startAutoThemeSync } from './ui/shadow';
-import { closeBookReaderModal, closeStoryboardModal, jumpToChatMessage, openStoryboardModal } from './ui/studioState';
+import { closeBookReaderModal, closeComicViewerModal, closeIllustrationStudioModal, closeStoryboardModal,
+  jumpToChatMessage, openComicViewerModal, openIllustrationStudioModal, openStoryboardModal } from './ui/studioState';
 import { appCss, closeSettings, openSettings, toggleSettings } from './ui/uiState';
 
 let cleanups: Array<() => void> | undefined;
@@ -103,21 +105,40 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       owned.push(() => { if (ball) { ball.onclick = null; ball.remove(); } });
     }
 
+    const pendingFailedBatches: BatchPromptFailure[] = [];
+    function restoreFailedBatch(failure: BatchPromptFailure): boolean {
+      if (annotationSession.active || !failure.selections.length || getChatId(context) !== failure.chatId) return false;
+      const message = context.chat?.[failure.messageId];
+      if (!message || getSwipeId(message) !== failure.swipeId || message.mes !== failure.expectedMessageText) return false;
+      const element = document.querySelector<HTMLElement>(`#chat .mes[mesid="${failure.messageId}"]`);
+      if (!element?.querySelector('.mes_text')) return false;
+      handlers.onEnterAnnotation(failure.messageId, element, {
+        ...failure.sessionConfig, mode: failure.mode ?? failure.sessionConfig?.mode, initialSelections: failure.selections,
+      });
+      return annotationSession.active;
+    }
+    function drainPendingFailedBatches(): void {
+      while (!annotationSession.active && pendingFailedBatches.length) {
+        const next = pendingFailedBatches.shift()!;
+        if (restoreFailedBatch(next)) return;
+      }
+    }
     const handlers = createFloorActionHandlers({
       onOpenLightbox: openLightbox,
       onBatchPromptFailed: failure => {
         const prefix = failure.mode === 'comic' ? '漫画拆镜失败' : '提示词生成失败';
+        if (annotationSession.active && failure.selections.length) {
+          toast.error(`${prefix}：${failure.errorMessage}（当前标注结束后将自动恢复未完成选区）`);
+          pendingFailedBatches.push(failure);
+          return;
+        }
         toast.error(`${prefix}：${failure.errorMessage}`);
-        if (annotationSession.active || !failure.selections.length || getChatId(context) !== failure.chatId) return;
-        const message = context.chat?.[failure.messageId];
-        if (!message || getSwipeId(message) !== failure.swipeId || message.mes !== failure.expectedMessageText) return;
-        const element = document.querySelector<HTMLElement>(`#chat .mes[mesid="${failure.messageId}"]`);
-        if (element?.querySelector('.mes_text')) handlers.onEnterAnnotation(failure.messageId, element, {
-          ...failure.sessionConfig, mode: failure.mode ?? failure.sessionConfig?.mode, initialSelections: failure.selections,
-        });
+        restoreFailedBatch(failure);
       },
       onSelectExisting: (_id, annotationId) => { hydrator.scrollToAnnotation(annotationId); },
       onNotice: message => { toast.info(message); },
+      onOpenIllustrationStudio: payload => openIllustrationStudioModal(payload),
+      onOpenComicViewer: payload => openComicViewerModal(payload),
       onOpenStoryboard: payload => openStoryboardModal(payload),
       onOpenContinuity: () => openSettings('continuity'),
       onJumpToMessage: messageId => {
@@ -127,6 +148,13 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         }
       },
     });
+    owned.push(watch(() => annotationSession.active, active => {
+      if (active || !pendingFailedBatches.length) return;
+      // Wait for confirm/exit to finish. Chat changes and disposal can still invalidate queued batches.
+      queueMicrotask(() => {
+        drainPendingFailedBatches();
+      });
+    }, { flush: 'sync' }), () => { pendingFailedBatches.length = 0; });
     const hydrator = createFloorHydrator(handlers);
     const floors = new Map<number, HTMLElement>();
     function hydrateFloor(id?: number): void {
@@ -203,6 +231,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     owned.push(subscribeStEvents({
       CHAT_CHANGED: () => {
+        pendingFailedBatches.length = 0;
         exitAnnotationMode(); cancelAllRuntime();
         // ST getContext() returns a snapshot; chatMetadata is replaced on chat changes.
         context = tryGetStContext() ?? context;
@@ -215,6 +244,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       CHARACTER_MESSAGE_RENDERED: refreshMessage,
       USER_MESSAGE_RENDERED: refreshMessage,
       MESSAGE_DELETED: () => {
+        pendingFailedBatches.length = 0;
         // SillyTavern emits the new chat.length after deleting ANY message (including middle floors),
         // which shifts all subsequent indices; cancel all in-flight tasks for this chat & exit annotation mode.
         exitAnnotationMode();
@@ -282,6 +312,8 @@ export function disposeInkframe(): void {
   for (const cleanup of cleanups?.splice(0).reverse() ?? []) cleanup();
   cleanups = undefined;
   closeSettings();
+  closeIllustrationStudioModal();
+  closeComicViewerModal();
   closeStoryboardModal();
   closeBookReaderModal();
   branchImpacts.clear();

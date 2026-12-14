@@ -23,6 +23,7 @@ export interface PendingComicPlanMeta {
 
 interface RuntimeEntry extends AnnotationRuntimeEntry {
   storyboardPageId?: string;
+  savingStoryboardPageId?: string;
   pendingComicPlan?: PendingComicPlanMeta;
   pendingImage?: PendingImage;
   pendingCandidate?: ImageCandidate;
@@ -58,7 +59,7 @@ export function transitionRuntime(target: AnnotationTargetKey, fromToken: string
   runtimeEntries.set(key, entry);
   return entry;
 }
-export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'storyboardPageId' | 'pendingComicPlan' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAutoGenerate' | 'pendingAnchorSync'>>): boolean {
+export function updateRuntime(target: AnnotationTargetKey, runToken: string, patch: Partial<Pick<RuntimeEntry, 'phase' | 'failedPhase' | 'retryPromptSave' | 'queuePosition' | 'errorMessage' | 'cancel' | 'storyboardPageId' | 'savingStoryboardPageId' | 'pendingComicPlan' | 'pendingImage' | 'pendingCandidate' | 'pendingSelectCandidate' | 'pendingTargetPanel' | 'pendingDraft' | 'pendingAutoGenerate' | 'pendingAnchorSync'>>): boolean {
   const entry = runtimeEntries.get(runtimeKey(target));
   if (!entry || entry.runToken !== runToken) return false;
   const changes = { ...patch };
@@ -72,6 +73,7 @@ export function clearPendingRuntime(target: AnnotationTargetKey): void {
   const key = runtimeKey(target);
   const entry = runtimeEntries.get(key);
   if (!entry) return;
+  entry.savingStoryboardPageId = undefined;
   entry.pendingComicPlan = undefined;
   entry.pendingImage = undefined;
   entry.pendingCandidate = undefined;

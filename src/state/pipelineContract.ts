@@ -1,6 +1,7 @@
 import type { EnterAnnotationOptions } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
 import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, VisualCritique } from '../core/types';
+import type { ComicViewerPayload, IllustrationStudioPayload } from '../ui/studioState';
 
 export const SECRET_KEY_PREFIX = {
   llm: 'llm:',
@@ -62,7 +63,7 @@ export interface FloorActionHandlers {
     messageId: number,
     swipeId: string,
     annotationId: string,
-    options?: RetrySaveOptions,
+    options?: RetrySaveOptions & { storyboardPageId?: string },
   ) => void | Promise<void>;
   onSyncAndRerunPrompt?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
   onDismissDrift?: (messageId: number, swipeId: string, annotationId: string, options?: { domText?: string }) => void | Promise<void>;
@@ -96,6 +97,8 @@ export interface FloorActionHandlers {
   onSetSceneAnchor?: (messageId: number, swipeId: string, imagePath: string | undefined) => Promise<void>;
   onStartEditFromCandidate?: (messageId: number, swipeId: string, annotationId: string, candidateId: string,
     editInstruction?: string) => Promise<void>;
+  onOpenIllustrationStudio?: (payload: IllustrationStudioPayload) => void;
+  onOpenComicViewer?: (payload: ComicViewerPayload) => void;
   onOpenStoryboard?: (payload: { messageId: number; swipeId: string; annotationId?: string; candidateId?: string;
     pageId?: string; initialPage?: StoryboardPage }) => void;
   onOpenContinuity?: (messageId?: number) => void;

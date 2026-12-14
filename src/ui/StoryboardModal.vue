@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue';
+import { mergeCharacterCards } from '../core/charExpand';
+import { resolveVisibleAnchor } from '../core/continuity';
 import {
   findBoundStylePreset,
   isProfileCompatibleWithLock,
@@ -12,38 +14,55 @@ import {
   renderStoryboardToPng,
   storyboardImageSize,
 } from '../core/storyboard';
+import { cleanMessageText } from '../core/textCleaner';
 import type {
+  AnnotationTargetKey,
   BackendType,
+  CritiqueFinding,
+  ImageCandidate,
   ImageDimensions,
+  PromptDraft,
   SentenceAnnotation,
+  ShotSpec,
   StoryboardBubbleStyle,
   StoryboardOverlay,
   StoryboardPage,
   StoryboardPanel,
   StoryboardReadingOrder,
   StoryboardTemplateId,
+  VisualState,
 } from '../core/types';
+import { openLightbox } from '../floor/lightboxState';
 import { getChatId, tryGetStContext } from '../st/context';
 import { isServerImagePath } from '../st/files';
 import { getMessageBucket, getMessageInkframe, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
 import {
+  applyCritiqueRepairPlan,
   cancelAnnotationTask,
   cancelStoryboardGeneration,
   deleteStoryboardPageForMessage,
   generateImageForAnnotation,
   generateMissingPanelsForStoryboard,
   generateNextMissingPanelForStoryboard,
+  getVisualStateForMessage,
+  isComicPlanAnnotationId,
+  isContinuityEnabled,
   onFloorRefresh,
+  rerunPromptForAnnotation,
   runComicPageForMessage,
+  runVisionCritiqueForCandidate,
+  saveAndApplyCritiqueRepair,
+  saveManualCritique,
   saveStoryboardPageForMessage,
   storyboardBatchAnnotationId,
+  updateAnnotationDraft,
   updateStoryboardPageConfig,
   uploadStoryboardPngForMessage,
   type MessageTargetGuard,
 } from '../state/pipeline';
 import { runtimeEntries, runtimeKey } from '../state/runtime';
-import { activeChatIdRef, settings } from '../state/settings';
+import { activeChatIdRef, chatSettings, settings } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -56,8 +75,10 @@ import {
   useToast,
   type InkSelectOption,
 } from './components';
+import DraftPromptEditor from './DraftPromptEditor.vue';
 import {
   closeStoryboardModal,
+  setStoryboardHasUnsavedDraft,
   storyboardModalState,
   type StoryboardModalPayload,
 } from './studioState';
@@ -125,13 +146,19 @@ interface PanelBindingBaseline {
   imagePath?: string;
 }
 
+type StoryboardEditorTab = 'prompt' | 'panel' | 'page';
+type StoryboardStageZoom = 'fit' | 'wide';
+
 let sessionSeq = 0;
+let panelSelectionSeq = 0;
 let saveOpSeq = 0;
 let uploadOpSeq = 0;
 let comicPageOpSeq = 0;
 let missingOpSeq = 0;
 let nextPanelOpSeq = 0;
 let pageConfigOpSeq = 0;
+let critiqueOpSeq = 0;
+let deletingPageTarget: { sessionToken: number; pageId: string } | null = null;
 let detachFloorRefresh: (() => void) | null = null;
 const syncedBindings = new Map<string, PanelBindingBaseline>();
 
@@ -140,10 +167,13 @@ const activeSession = ref<StoryboardSession | null>(null);
 const targetInvalidated = ref(false);
 const draftRevision = ref(0);
 const hasUnsavedDraft = ref(false);
+const openedFromSaved = ref(false);
 const draftPage = ref<StoryboardPage | null>(null);
 const stashedPanels = ref<StoryboardPanel[]>([]);
 const activePanelIndex = ref(0);
+const activeEditorTab = ref<StoryboardEditorTab>('prompt');
 const stageTheme = ref<'paper' | 'ink'>('paper');
+const stageZoom = ref<StoryboardStageZoom>('fit');
 const guidedMode = ref(false);
 const guidedIndex = ref(0);
 const saving = ref(false);
@@ -155,6 +185,17 @@ const generatingMissingPages = reactive(new Map<string, number>());
 const generatingNextPanelPages = reactive(new Map<string, number>());
 const updatingPageConfig = ref(false);
 const generatingPanelKeys = reactive(new Set<string>());
+const rerunningPanelKeys = reactive(new Set<string>());
+const critiqueBusy = ref(false);
+const activePanelPreviewOpen = ref(false);
+
+watch(
+  hasUnsavedDraft,
+  (dirty) => {
+    setStoryboardHasUnsavedDraft(dirty);
+  },
+  { immediate: true, flush: 'sync' },
+);
 
 const generatingMissing = computed<boolean>(() =>
   Boolean(draftPage.value && generatingMissingPages.has(draftPage.value.id)),
@@ -210,6 +251,7 @@ function resetTransientOps(): void {
   ++missingOpSeq;
   ++nextPanelOpSeq;
   ++pageConfigOpSeq;
+  ++critiqueOpSeq;
   saving.value = false;
   uploadingPng.value = false;
   generatingComicPage.value = false;
@@ -218,6 +260,10 @@ function resetTransientOps(): void {
   generatingNextPanelPages.clear();
   updatingPageConfig.value = false;
   generatingPanelKeys.clear();
+  rerunningPanelKeys.clear();
+  critiqueBusy.value = false;
+  activePanelPreviewOpen.value = false;
+  deletingPageTarget = null;
 }
 
 function markDraftDirty(): void {
@@ -266,6 +312,8 @@ function invalidateSession(message: string): void {
   targetInvalidated.value = true;
   activeSession.value = null;
   draftPage.value = null;
+  openedFromSaved.value = false;
+  hasUnsavedDraft.value = false;
   stashedPanels.value = [];
   guidedMode.value = false;
   resetTransientOps();
@@ -282,6 +330,19 @@ onMounted(() => {
       return;
     }
     bucketRevision.value += 1;
+    const isSelfDeletingCurrentPage =
+      deletingPageTarget !== null &&
+      deletingPageTarget.sessionToken === activeSession.value.sessionToken &&
+      deletingPageTarget.pageId === draftPage.value?.id;
+    if (
+      openedFromSaved.value &&
+      draftPage.value &&
+      !isDraftPageSaved.value &&
+      !isSelfDeletingCurrentPage
+    ) {
+      invalidateSession('当前分镜页已不存在或已回滚，分镜工坊已自动关闭');
+      return;
+    }
     syncSavedPanelImagesIntoDraft();
   });
 });
@@ -341,16 +402,38 @@ const currentBucket = computed(() => {
 
 const floorAnnotations = computed<SentenceAnnotation[]>(() => {
   void bucketRevision.value;
-  return [...(currentBucket.value?.annotations ?? [])];
+  return (currentBucket.value?.annotations ?? []).map(
+    (ann) => JSON.parse(JSON.stringify(ann)) as SentenceAnnotation,
+  );
 });
 
 const floorAnnotationIdSet = computed<Set<string>>(
   () => new Set(floorAnnotations.value.map((ann) => ann.id)),
 );
 
+const savingStoryboardPageIds = computed<Set<string>>(() => {
+  const session = activeSession.value;
+  const ids = new Set<string>();
+  if (!session) return ids;
+  for (const entry of runtimeEntries.values()) {
+    if (
+      entry.target.chatId === session.chatId &&
+      entry.target.messageId === session.messageId &&
+      entry.target.swipeId === session.swipeId &&
+      isComicPlanAnnotationId(entry.target.annotationId) &&
+      entry.phase === 'saving' &&
+      entry.savingStoryboardPageId
+    ) {
+      ids.add(entry.savingStoryboardPageId);
+    }
+  }
+  return ids;
+});
+
 const savedPages = computed<StoryboardPage[]>(() => {
   void bucketRevision.value;
-  return [...(currentBucket.value?.storyboards ?? [])];
+  const savingIds = savingStoryboardPageIds.value;
+  return (currentBucket.value?.storyboards ?? []).filter((page) => !savingIds.has(page.id));
 });
 
 const floorCandidates = computed<FloorCandidateOption[]>(() => {
@@ -508,7 +591,7 @@ function isRuntimeOwnedByPage(entry: RuntimeEntryValue, pageId: string): boolean
 }
 
 function isEntryCancellable(entry: RuntimeEntryValue): boolean {
-  if (entry.phase === 'prompting') return true;
+  if (entry.phase === 'prompting') return !entry.pendingDraft;
   return (
     (entry.phase === 'queued' || entry.phase === 'generating') &&
     !entry.pendingImage &&
@@ -542,19 +625,22 @@ const isComicPlanning = computed<boolean>(() => {
   if (generatingComicPage.value) return true;
   const session = activeSession.value;
   if (!session) return false;
-  const entry = runtimeEntries.get(
-    runtimeKey({
-      chatId: session.chatId,
-      messageId: session.messageId,
-      swipeId: session.swipeId,
-      annotationId: '$comic-page',
-    }),
-  );
-  if (!entry || entry.phase === 'error') return false;
-  if (settledComicRunToken.value && entry.runToken === settledComicRunToken.value) {
-    return false;
+  for (const entry of runtimeEntries.values()) {
+    if (
+      entry.target.chatId !== session.chatId ||
+      entry.target.messageId !== session.messageId ||
+      entry.target.swipeId !== session.swipeId ||
+      !isComicPlanAnnotationId(entry.target.annotationId) ||
+      entry.phase === 'error'
+    ) {
+      continue;
+    }
+    if (settledComicRunToken.value && entry.runToken === settledComicRunToken.value) {
+      continue;
+    }
+    return true;
   }
-  return true;
+  return false;
 });
 
 const nextMissingPanelInfo = computed<{
@@ -708,7 +794,7 @@ const activePanelBusyPhase = computed<'prompting' | 'queued' | 'generating' | 's
   if (!entry) return null;
   const phase = entry.phase as string;
   if (phase === 'saving') return 'saving';
-  if (phase === 'prompting') return 'prompting';
+  if (phase === 'prompting') return entry.pendingDraft ? 'saving' : 'prompting';
   if (phase === 'queued' || phase === 'generating') {
     if (entry.pendingImage || entry.pendingCandidate) return 'saving';
     return phase;
@@ -726,7 +812,7 @@ const canCancelActivePanel = computed<boolean>(() => {
     return entry.storyboardPageId === page.id;
   }
   const ann = floorAnnotations.value.find((item) => item.id === entry.target.annotationId);
-  return !ann?.comicPageId || ann.comicPageId === page.id;
+  return ann?.comicPageId === page.id;
 });
 
 const isActivePanelBusy = computed<boolean>(() => {
@@ -747,6 +833,141 @@ const activePanelNeedsRetrySave = computed<boolean>(() => {
   );
 });
 
+const activePanelAnnotation = computed<SentenceAnnotation | null>(() => {
+  const annId = activePanel.value?.annotationId;
+  if (!annId) return null;
+  return floorAnnotations.value.find((item) => item.id === annId) ?? null;
+});
+
+const activePanelCandidate = computed<ImageCandidate | null>(() => {
+  const panel = activePanel.value;
+  const ann = activePanelAnnotation.value;
+  if (!panel || !ann || ann.candidates.length === 0) return null;
+  if (panel.candidateId) {
+    const byId = ann.candidates.find((cand) => cand.id === panel.candidateId);
+    if (byId) return byId;
+  }
+  if (panel.imagePath) {
+    const byPath = ann.candidates.find((cand) => cand.path === panel.imagePath);
+    if (byPath) return byPath;
+  }
+  if (ann.selectedCandidateId) {
+    return ann.candidates.find((cand) => cand.id === ann.selectedCandidateId) ?? null;
+  }
+  return null;
+});
+
+const canOpenActivePanelLightbox = computed<boolean>(() =>
+  Boolean(activePanel.value?.imagePath && activePanelAnnotation.value && activePanelCandidate.value),
+);
+
+const activePanelConnection = computed(() => {
+  const ann = activePanelAnnotation.value;
+  if (!ann) return undefined;
+  const profile = settings.profiles.find((p) => p.id === ann.draft.profileId);
+  if (!profile) return undefined;
+  return settings.imageConnections.find(
+    (conn) => conn.id === profile.connectionId && conn.type === profile.backendType,
+  );
+});
+
+const activePanelPreviousShot = computed<ShotSpec | undefined>(() => {
+  const page = draftPage.value;
+  if (!page || activePanelIndex.value <= 0) return undefined;
+  for (let i = activePanelIndex.value - 1; i >= 0; i -= 1) {
+    const annId = page.panels[i]?.annotationId;
+    if (!annId) continue;
+    const ann = floorAnnotations.value.find((item) => item.id === annId);
+    if (ann?.draft.shot) return ann.draft.shot;
+  }
+  return undefined;
+});
+
+const activePanelLedgerState = computed<VisualState | undefined>(() => {
+  void bucketRevision.value;
+  void settings.continuityEnabled;
+  void chatSettings.continuityOverride;
+  void settings.globalCharacters;
+  void chatSettings.characters;
+  const session = activeSession.value;
+  const ann = activePanelAnnotation.value;
+  if (!activePanelPreviewOpen.value || !isContinuityEnabled() || !session || !ann) {
+    return undefined;
+  }
+  const rawText = session.messageRef.mes ?? '';
+  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const cleaned = cleanMessageText(rawText, settings.textCleaning);
+  const range = resolveVisibleAnchor(cleaned, ann.anchor, characters);
+  let cutOffset = 0;
+  if (range) {
+    const last = cleaned.sourceOffsets[range.end - 1];
+    if (last !== undefined && last >= 0) cutOffset = last + 1;
+  }
+  return getVisualStateForMessage(session.messageId, cutOffset, ann.id);
+});
+
+const activePanelQuote = computed<string>(
+  () => activePanel.value?.quote || activePanelAnnotation.value?.anchor.exact || '',
+);
+
+const activePanelIsForeignBusy = computed<boolean>(() => {
+  const page = draftPage.value;
+  const entry = activePanelRuntime.value;
+  if (!page || !entry || activePanelBusyPhase.value === null) return false;
+  return !isRuntimeOwnedByPage(entry, page.id);
+});
+
+const isRerunningActivePanelPrompt = computed<boolean>(() => {
+  const session = activeSession.value;
+  const page = draftPage.value;
+  const annId = activePanel.value?.annotationId;
+  if (!session || !page || !annId) return false;
+  return rerunningPanelKeys.has(panelGenKey(session.sessionToken, page.id, annId));
+});
+
+const activePanelNeedsRetryPromptSave = computed<boolean>(() => {
+  const entry = activePanelRuntime.value;
+  return Boolean(
+    entry &&
+      entry.phase === 'error' &&
+      entry.failedPhase === 'prompting' &&
+      entry.retryPromptSave === true,
+  );
+});
+
+const activePanelStatus = computed<{
+  label: string;
+  state: 'busy' | 'done' | 'error' | 'pending';
+}>(() => {
+  if (activePanelIsForeignBusy.value) {
+    return { label: '他页生图中…', state: 'busy' };
+  }
+  const phase = activePanelBusyPhase.value;
+  if (phase === 'prompting' || isRerunningActivePanelPrompt.value) {
+    return { label: '写词中…', state: 'busy' };
+  }
+  if (phase === 'queued') {
+    const pos = activePanelRuntime.value?.queuePosition;
+    return {
+      label: typeof pos === 'number' && pos > 0 ? `排队 #${pos}` : '排队中…',
+      state: 'busy',
+    };
+  }
+  if (phase === 'generating' || isActivePanelBusy.value) {
+    return { label: '生图中…', state: 'busy' };
+  }
+  if (phase === 'saving') {
+    return { label: '保存中…', state: 'busy' };
+  }
+  if (activePanelRuntime.value?.phase === 'error') {
+    return { label: '失败', state: 'error' };
+  }
+  if (activePanel.value?.imagePath) {
+    return { label: '已出图', state: 'done' };
+  }
+  return { label: '待生图', state: 'pending' };
+});
+
 const activePanelGenerateLabel = computed<string>(() => {
   const phase = activePanelBusyPhase.value;
   if (phase === 'prompting') return '写词中…';
@@ -759,6 +980,12 @@ const activePanelGenerateLabel = computed<string>(() => {
   if (isActivePanelBusy.value) return '生图中…';
   if (activePanelNeedsRetrySave.value) return '重试保存';
   return activePanel.value?.imagePath ? '重抽本格' : '生成本格';
+});
+
+watch(activeEditorTab, (tab) => {
+  if (tab !== 'prompt') {
+    activePanelPreviewOpen.value = false;
+  }
 });
 
 function syncSavedPanelImagesIntoDraft(): void {
@@ -860,6 +1087,17 @@ function makeFallbackEmptyPage(title: string): StoryboardPage {
   };
 }
 
+function selectPanelIndex(idx: number): void {
+  const len = draftPage.value?.panels.length ?? 0;
+  if (len === 0) return;
+  const clamped = Math.max(0, Math.min(idx, len - 1));
+  panelSelectionSeq += 1;
+  activePanelIndex.value = clamped;
+  if (guidedMode.value) {
+    guidedIndex.value = clamped;
+  }
+}
+
 function clampIndices(): void {
   const len = draftPage.value?.panels.length ?? 0;
   if (len === 0) {
@@ -871,16 +1109,30 @@ function clampIndices(): void {
   guidedIndex.value = Math.max(0, Math.min(guidedIndex.value, len - 1));
 }
 
+function resolveDefaultEditorTab(
+  page: StoryboardPage | null,
+  preferPanel = false,
+): StoryboardEditorTab {
+  if (preferPanel || !page) return 'panel';
+  const hasLinkedDraft = page.panels.some((panel) =>
+    Boolean(panel.annotationId && floorAnnotationIdSet.value.has(panel.annotationId)),
+  );
+  return hasLinkedDraft ? 'prompt' : 'panel';
+}
+
 function initializeFromPayload(payload: StoryboardModalPayload): void {
   bucketRevision.value += 1;
   targetInvalidated.value = false;
   draftRevision.value = 0;
   hasUnsavedDraft.value = false;
+  openedFromSaved.value = false;
   resetTransientOps();
   exportingPng.value = false;
   syncedBindings.clear();
   stashedPanels.value = [];
+  panelSelectionSeq += 1;
   activePanelIndex.value = 0;
+  stageZoom.value = 'fit';
   guidedMode.value = false;
   guidedIndex.value = 0;
 
@@ -920,11 +1172,14 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
   if (payload.initialPage) {
     draftPage.value = clonePage(payload.initialPage);
     clampIndices();
+    activeEditorTab.value = resolveDefaultEditorTab(draftPage.value);
     const saved = savedPages.value.find((p) => p.id === draftPage.value?.id);
     if (saved) {
+      openedFromSaved.value = true;
       rebuildSyncedBindings(draftPage.value);
       syncSavedPanelImagesIntoDraft();
     } else {
+      openedFromSaved.value = false;
       syncedBindings.clear();
     }
     return;
@@ -934,7 +1189,9 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
     const found = savedPages.value.find((p) => p.id === payload.pageId);
     if (found) {
       draftPage.value = clonePage(found);
+      openedFromSaved.value = true;
       clampIndices();
+      activeEditorTab.value = resolveDefaultEditorTab(draftPage.value);
       rebuildSyncedBindings(found);
       return;
     }
@@ -966,7 +1223,9 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
         title: `第 ${payload.messageId} 楼 · 一图多格`,
       }),
     );
+    openedFromSaved.value = false;
     clampIndices();
+    activeEditorTab.value = resolveDefaultEditorTab(draftPage.value, true);
     syncedBindings.clear();
     return;
   }
@@ -974,7 +1233,9 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
   if (savedPages.value.length > 0) {
     const firstSaved = savedPages.value[0]!;
     draftPage.value = clonePage(firstSaved);
+    openedFromSaved.value = true;
     clampIndices();
+    activeEditorTab.value = resolveDefaultEditorTab(draftPage.value);
     rebuildSyncedBindings(firstSaved);
     return;
   }
@@ -985,6 +1246,7 @@ function initializeFromPayload(payload: StoryboardModalPayload): void {
   draftPage.value =
     built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${payload.messageId} 楼分镜`);
   clampIndices();
+  activeEditorTab.value = resolveDefaultEditorTab(draftPage.value);
   syncedBindings.clear();
 }
 
@@ -996,7 +1258,10 @@ watch(
     } else if (!isOpen) {
       activeSession.value = null;
       draftPage.value = null;
+      openedFromSaved.value = false;
+      hasUnsavedDraft.value = false;
       stashedPanels.value = [];
+      stageZoom.value = 'fit';
       guidedMode.value = false;
       targetInvalidated.value = false;
       resetTransientOps();
@@ -1048,9 +1313,11 @@ function handleSwitchToSingleImage(): void {
     title: draftPage.value?.title?.trim() || `第 ${payload.messageId} 楼 · 一图多格`,
   });
   draftPage.value = clonePage(next);
+  openedFromSaved.value = false;
   markDraftDirty();
   syncedBindings.clear();
   stashedPanels.value = [];
+  panelSelectionSeq += 1;
   activePanelIndex.value = 0;
   guidedIndex.value = 0;
   toast.success('已切换为一图多格');
@@ -1069,9 +1336,11 @@ function handleSwitchToMultiAnnotation(): void {
     return;
   }
   draftPage.value = clonePage(built);
+  openedFromSaved.value = false;
   markDraftDirty();
   syncedBindings.clear();
   stashedPanels.value = [];
+  panelSelectionSeq += 1;
   activePanelIndex.value = 0;
   guidedIndex.value = 0;
   toast.success(`已按本楼 ${built.panels.length} 镜排布成页`);
@@ -1079,10 +1348,12 @@ function handleSwitchToMultiAnnotation(): void {
 
 function handleLoadSavedPage(page: StoryboardPage): void {
   draftPage.value = clonePage(page);
+  openedFromSaved.value = true;
   draftRevision.value += 1;
   hasUnsavedDraft.value = false;
   rebuildSyncedBindings(page);
   stashedPanels.value = [];
+  panelSelectionSeq += 1;
   activePanelIndex.value = 0;
   guidedIndex.value = 0;
 }
@@ -1229,9 +1500,11 @@ async function handleGenerateComicPage(options: { usePageExcerpt?: boolean } = {
           draftRevision.value === originRevision;
         if (stillOnOriginUnmodified) {
           draftPage.value = clonePage(createdPage);
+          openedFromSaved.value = true;
           draftRevision.value = 0;
           hasUnsavedDraft.value = false;
           stashedPanels.value = [];
+          panelSelectionSeq += 1;
           activePanelIndex.value = 0;
           guidedIndex.value = 0;
           clampIndices();
@@ -1344,8 +1617,8 @@ async function handleGenerateNextMissingPanel(): Promise<void> {
 
   const targetPanelId = info.panelId;
   const targetIndex = info.index;
-  activePanelIndex.value = targetIndex;
-  if (guidedMode.value) guidedIndex.value = targetIndex;
+  selectPanelIndex(targetIndex);
+  const startPanelSeq = panelSelectionSeq;
 
   generatingNextPanelPages.set(originPageId, opId);
   try {
@@ -1363,7 +1636,11 @@ async function handleGenerateNextMissingPanel(): Promise<void> {
       return;
     }
     if (generatedId) {
-      if (draftPage.value?.id === originPageId && draftPage.value.panels.length > 0) {
+      if (
+        panelSelectionSeq === startPanelSeq &&
+        draftPage.value?.id === originPageId &&
+        draftPage.value.panels.length > 0
+      ) {
         const panels = draftPage.value.panels;
         const matchedIndex =
           generatedId === info.annotationId
@@ -1411,6 +1688,192 @@ function handleCancelStoryboardGeneration(): void {
   bucketRevision.value += 1;
 }
 
+function handleOpenActivePanelLightbox(): void {
+  const session = activeSession.value;
+  const ann = activePanelAnnotation.value;
+  const panel = activePanel.value;
+  const cand = activePanelCandidate.value;
+  if (!session || !ann || !panel?.imagePath || !cand || !ensureSessionLive()) return;
+  const target: AnnotationTargetKey = {
+    chatId: session.chatId,
+    messageId: session.messageId,
+    swipeId: session.swipeId,
+    annotationId: ann.id,
+  };
+  openLightbox(
+    JSON.parse(JSON.stringify(ann)) as SentenceAnnotation,
+    panel.candidateId || cand.id,
+    target,
+  );
+}
+
+function handleActivePanelPreviewChange(open: boolean): void {
+  activePanelPreviewOpen.value = open;
+}
+
+async function handleUpdateActivePanelDraft(patch: Partial<PromptDraft>): Promise<void> {
+  const session = activeSession.value;
+  const ann = activePanelAnnotation.value;
+  if (!session || !ann || !ensureSessionLive()) return;
+  const startToken = session.sessionToken;
+  try {
+    await updateAnnotationDraft(session.messageId, session.swipeId, ann.id, patch);
+    if (activeSession.value?.sessionToken !== startToken) return;
+    bucketRevision.value += 1;
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      bucketRevision.value += 1;
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+async function handleRerunActivePanelPrompt(): Promise<void> {
+  if (
+    isActivePanelBusy.value ||
+    isRerunningActivePanelPrompt.value ||
+    isComicPlanning.value ||
+    isStoryboardBatchActive.value ||
+    generatingMissing.value ||
+    generatingNextPanel.value
+  ) {
+    return;
+  }
+  const session = activeSession.value;
+  const page = draftPage.value;
+  const ann = activePanelAnnotation.value;
+  if (!session || !page || !ann || !ensureSessionLive()) return;
+
+  const startToken = session.sessionToken;
+  const rerunKey = panelGenKey(startToken, page.id, ann.id);
+  if (rerunningPanelKeys.has(rerunKey)) return;
+
+  const retrySave = activePanelNeedsRetryPromptSave.value;
+  rerunningPanelKeys.add(rerunKey);
+  try {
+    await rerunPromptForAnnotation(
+      session.messageId,
+      session.swipeId,
+      ann.id,
+      {
+        ...(retrySave ? { retrySave: true } : {}),
+        storyboardPageId: page.id,
+      },
+    );
+    if (activeSession.value?.sessionToken !== startToken || !isSessionStillLive(session)) {
+      return;
+    }
+    const entry = runtimeEntries.get(
+      runtimeKey({
+        chatId: session.chatId,
+        messageId: session.messageId,
+        swipeId: session.swipeId,
+        annotationId: ann.id,
+      }),
+    );
+    if (entry?.phase === 'error' && entry.errorMessage) {
+      toast.error(`重写提示词失败：${entry.errorMessage}`);
+    }
+    bucketRevision.value += 1;
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(`重写提示词失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    rerunningPanelKeys.delete(rerunKey);
+  }
+}
+
+async function runActivePanelCritiqueTask<T>(
+  task: (session: StoryboardSession, annotationId: string) => Promise<T>,
+  onSuccess?: (result: T) => void,
+): Promise<void> {
+  if (critiqueBusy.value) return;
+  const session = activeSession.value;
+  const ann = activePanelAnnotation.value;
+  if (!session || !ann || !ensureSessionLive()) return;
+  const startToken = session.sessionToken;
+  const opId = ++critiqueOpSeq;
+  critiqueBusy.value = true;
+  try {
+    const result = await task(session, ann.id);
+    if (activeSession.value?.sessionToken !== startToken) return;
+    bucketRevision.value += 1;
+    onSuccess?.(result);
+  } catch (error) {
+    if (activeSession.value?.sessionToken === startToken) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  } finally {
+    if (critiqueOpSeq === opId) {
+      critiqueBusy.value = false;
+    }
+  }
+}
+
+function handleRunActivePanelVisionCritique(candidateId: string): void {
+  void runActivePanelCritiqueTask((session, annotationId) =>
+    runVisionCritiqueForCandidate(session.messageId, session.swipeId, annotationId, candidateId),
+  );
+}
+
+function handleSaveActivePanelManualCritique(
+  candidateId: string,
+  findings: CritiqueFinding[],
+): void {
+  void runActivePanelCritiqueTask(
+    (session, annotationId) =>
+      saveManualCritique(session.messageId, session.swipeId, annotationId, candidateId, findings),
+    () => {
+      toast.success('已保存质检核查');
+    },
+  );
+}
+
+function handleApplyActivePanelCritiqueRepair(
+  candidateId: string,
+  options: { useBaseImage: boolean },
+): void {
+  void runActivePanelCritiqueTask(
+    (session, annotationId) =>
+      applyCritiqueRepairPlan(
+        session.messageId,
+        session.swipeId,
+        annotationId,
+        candidateId,
+        options,
+      ),
+    (result) => {
+      if (result?.summary) {
+        toast.success(`已写入修复草稿：${result.summary}`);
+      }
+    },
+  );
+}
+
+function handleSaveAndApplyActivePanelCritiqueRepair(
+  candidateId: string,
+  findings: CritiqueFinding[],
+  options: { useBaseImage: boolean },
+): void {
+  void runActivePanelCritiqueTask(
+    (session, annotationId) =>
+      saveAndApplyCritiqueRepair(
+        session.messageId,
+        session.swipeId,
+        annotationId,
+        candidateId,
+        findings,
+        options,
+      ),
+    (result) => {
+      if (result?.summary) {
+        toast.success(`已写入修复草稿：${result.summary}`);
+      }
+    },
+  );
+}
+
 function handleCancelActivePanel(): void {
   const session = activeSession.value;
   const annotationId = activePanel.value?.annotationId;
@@ -1423,7 +1886,12 @@ function handleCancelActivePanel(): void {
 }
 
 async function handleGenerateActivePanel(): Promise<void> {
-  if (isStoryboardBatchActive.value || generatingMissing.value || generatingNextPanel.value) {
+  if (
+    isStoryboardBatchActive.value ||
+    generatingMissing.value ||
+    generatingNextPanel.value ||
+    isRerunningActivePanelPrompt.value
+  ) {
     return;
   }
   const session = activeSession.value;
@@ -1445,6 +1913,7 @@ async function handleGenerateActivePanel(): Promise<void> {
     await generateImageForAnnotation(session.messageId, session.swipeId, annotationId, {
       trigger: 'manual',
       selectCandidate: true,
+      storyboardPageId: originPageId,
       ...(retrySave ? { retrySave: true } : {}),
       targetPanel: {
         pageId: originPageId,
@@ -1513,6 +1982,7 @@ async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
     return;
   }
 
+  deletingPageTarget = { sessionToken: startToken, pageId: page.id };
   try {
     await deleteStoryboardPageForMessage(
       session.messageId,
@@ -1526,6 +1996,7 @@ async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
       if (savedPages.value.length > 0) {
         const nextSaved = savedPages.value[0]!;
         draftPage.value = clonePage(nextSaved);
+        openedFromSaved.value = true;
         rebuildSyncedBindings(nextSaved);
       } else {
         const built = createStoryboardFromAnnotations(floorAnnotations.value, {
@@ -1533,16 +2004,25 @@ async function handleDeleteSavedPage(page: StoryboardPage): Promise<void> {
         });
         draftPage.value =
           built.panels.length > 0 ? clonePage(built) : makeFallbackEmptyPage(`第 ${session.messageId} 楼分镜`);
+        openedFromSaved.value = false;
         syncedBindings.clear();
       }
       stashedPanels.value = [];
       draftRevision.value += 1;
       hasUnsavedDraft.value = false;
+      panelSelectionSeq += 1;
       clampIndices();
     }
     toast.success(`已删除「${page.title}」`);
   } catch (error) {
     toast.error(`删除失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (
+      deletingPageTarget?.sessionToken === startToken &&
+      deletingPageTarget?.pageId === page.id
+    ) {
+      deletingPageTarget = null;
+    }
   }
 }
 
@@ -1593,6 +2073,7 @@ function handleSelectTemplate(templateId: StoryboardTemplateId): void {
   }
   markDraftDirty();
   syncSavedPanelImagesIntoDraft();
+  panelSelectionSeq += 1;
   clampIndices();
 }
 
@@ -1616,8 +2097,7 @@ function handleAddPanel(): void {
     overlays: [],
   });
   markDraftDirty();
-  activePanelIndex.value = page.panels.length - 1;
-  if (guidedMode.value) guidedIndex.value = activePanelIndex.value;
+  selectPanelIndex(page.panels.length - 1);
 }
 
 function handleRemoveActivePanel(): void {
@@ -1627,6 +2107,7 @@ function handleRemoveActivePanel(): void {
   page.panels.splice(activePanelIndex.value, 1);
   markDraftDirty();
   syncSavedPanelImagesIntoDraft();
+  panelSelectionSeq += 1;
   clampIndices();
 }
 
@@ -1766,8 +2247,7 @@ function handleStageClick(event: MouseEvent): void {
   if (!panelGroup) return;
   const idx = Number(panelGroup.getAttribute('data-panel-index'));
   if (Number.isSafeInteger(idx) && draftPage.value && idx >= 0 && idx < draftPage.value.panels.length) {
-    activePanelIndex.value = idx;
-    if (guidedMode.value) guidedIndex.value = idx;
+    selectPanelIndex(idx);
   }
 }
 
@@ -1782,8 +2262,10 @@ function setGuidedMode(enabled: boolean): void {
 function stepGuided(delta: number): void {
   const len = draftPage.value?.panels.length ?? 0;
   if (len === 0) return;
-  guidedIndex.value = Math.max(0, Math.min(len - 1, guidedIndex.value + delta));
-  activePanelIndex.value = guidedIndex.value;
+  const nextIdx = Math.max(0, Math.min(len - 1, guidedIndex.value + delta));
+  panelSelectionSeq += 1;
+  guidedIndex.value = nextIdx;
+  activePanelIndex.value = nextIdx;
 }
 
 function ensureSessionLive(): boolean {
@@ -1834,10 +2316,17 @@ async function handleSavePage(): Promise<StoryboardPage | null> {
   if (!session || !draftPage.value) return null;
   if (!ensureSessionLive()) return null;
 
+  const liveSavedPages = getMessageBucket(session.messageRef, session.swipeId)?.storyboards ?? [];
+  const currentlySaved = liveSavedPages.some((item) => item.id === draftPage.value!.id);
+  if (openedFromSaved.value && !currentlySaved) {
+    invalidateSession('当前分镜页已不存在或已回滚，分镜工坊已自动关闭');
+    return null;
+  }
+
   const startToken = session.sessionToken;
   const startRevision = draftRevision.value;
   const opId = ++saveOpSeq;
-  const guard = isDraftPageSaved.value
+  const guard = currentlySaved
     ? buildGuard(session, draftPage.value.updatedAt)
     : buildGuard(session);
   const page = buildPersistablePage();
@@ -1853,8 +2342,10 @@ async function handleSavePage(): Promise<StoryboardPage | null> {
     rebuildSyncedBindings(persisted);
     if (draftRevision.value === startRevision) {
       draftPage.value = clonePage(persisted);
+      openedFromSaved.value = true;
       hasUnsavedDraft.value = false;
     } else if (draftPage.value?.id === persisted.id) {
+      openedFromSaved.value = true;
       draftPage.value.updatedAt = persisted.updatedAt;
     }
     toast.success(
@@ -1910,11 +2401,18 @@ async function handleUploadPngToHost(): Promise<void> {
   if (!session || !draftPage.value) return;
   if (!ensureSessionLive()) return;
 
+  const liveSavedPages = getMessageBucket(session.messageRef, session.swipeId)?.storyboards ?? [];
+  const currentlySaved = liveSavedPages.some((item) => item.id === draftPage.value!.id);
+  if (openedFromSaved.value && !currentlySaved) {
+    invalidateSession('当前分镜页已不存在或已回滚，分镜工坊已自动关闭');
+    return;
+  }
+
   const startToken = session.sessionToken;
   const startRevision = draftRevision.value;
   const opId = ++uploadOpSeq;
   const baseGuard = buildGuard(session);
-  const saveGuard = isDraftPageSaved.value
+  const saveGuard = currentlySaved
     ? buildGuard(session, draftPage.value.updatedAt)
     : baseGuard;
   const page = buildPersistablePage();
@@ -1931,6 +2429,7 @@ async function handleUploadPngToHost(): Promise<void> {
     const savedAfterPhaseOne = savedPages.value.find((item) => item.id === page.id) ?? page;
     rebuildSyncedBindings(savedAfterPhaseOne);
     if (draftPage.value?.id === page.id) {
+      openedFromSaved.value = true;
       draftPage.value.updatedAt = savedAfterPhaseOne.updatedAt;
     }
     const rendered = await renderStoryboardToPng(page, {
@@ -2125,31 +2624,68 @@ async function handleUploadPngToHost(): Promise<void> {
               </InkButton>
             </div>
 
-            <div class="ink-segmented" role="radiogroup" aria-label="画页底色">
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': stageTheme === 'paper' }"
-                data-ink-sb-theme="paper"
-                @click="stageTheme = 'paper'"
+            <div class="ink-sb-stage-actions">
+              <div class="ink-segmented" role="radiogroup" aria-label="舞台缩放">
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': stageZoom === 'fit' }"
+                  :aria-pressed="stageZoom === 'fit' ? 'true' : 'false'"
+                  data-ink-sb-zoom="fit"
+                  @click="stageZoom = 'fit'"
+                >
+                  适应
+                </button>
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': stageZoom === 'wide' }"
+                  :aria-pressed="stageZoom === 'wide' ? 'true' : 'false'"
+                  data-ink-sb-zoom="wide"
+                  @click="stageZoom = 'wide'"
+                >
+                  放大
+                </button>
+              </div>
+
+              <div class="ink-segmented" role="radiogroup" aria-label="画页底色">
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': stageTheme === 'paper' }"
+                  data-ink-sb-theme="paper"
+                  @click="stageTheme = 'paper'"
+                >
+                  暖纸
+                </button>
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': stageTheme === 'ink' }"
+                  data-ink-sb-theme="ink"
+                  @click="stageTheme = 'ink'"
+                >
+                  暗墨
+                </button>
+              </div>
+
+              <InkButton
+                v-if="canOpenActivePanelLightbox"
+                variant="secondary"
+                size="sm"
+                data-ink-action="sb-open-panel-lightbox"
+                @click="handleOpenActivePanelLightbox"
               >
-                暖纸
-              </button>
-              <button
-                type="button"
-                class="ink-segmented-btn"
-                :class="{ 'ink-segmented-btn--active': stageTheme === 'ink' }"
-                data-ink-sb-theme="ink"
-                @click="stageTheme = 'ink'"
-              >
-                暗墨
-              </button>
+                <SvgIcon name="expand" :size="13" />
+                <span>看原图</span>
+              </InkButton>
             </div>
           </div>
 
           <div class="ink-sb-preview-wrap">
             <div
               class="ink-sb-svg-stage"
+              :class="{ 'ink-sb-svg-stage--wide': stageZoom === 'wide' }"
               data-ink-sb-preview
               @click="handleStageClick"
               v-html="previewSvg"
@@ -2157,7 +2693,7 @@ async function handleUploadPngToHost(): Promise<void> {
           </div>
         </section>
 
-        <!-- Right Column: Concise Editor Panel -->
+        <!-- Right Column: 3-Tab Studio Editor Panel -->
         <aside class="ink-sb-editor-col">
           <!-- Saved Storyboards Bar -->
           <div v-if="savedPages.length > 0" class="ink-sb-block" data-ink-sb-saved-list>
@@ -2202,368 +2738,581 @@ async function handleUploadPngToHost(): Promise<void> {
             </div>
           </div>
 
-          <!-- Title, Layout Templates & Reading Order -->
-          <div class="ink-sb-block">
-            <InkInput
-              :model-value="draftPage.title"
-              label="分镜页标题"
-              size="sm"
-              placeholder="例如：雨夜书店的相遇"
-              data-ink-input="sb-title"
-              @update:model-value="handleTitleInput"
-            />
+          <!-- 3-Segment Navigation Bar -->
+          <div
+            class="ink-sb-editor-tabs ink-card-editor-tabs"
+            role="tablist"
+            aria-label="漫画工坊编辑分组"
+            data-ink-sb-editor-tabs
+          >
+            <button
+              type="button"
+              role="tab"
+              class="ink-card-editor-tab"
+              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'prompt' }"
+              :aria-selected="activeEditorTab === 'prompt' ? 'true' : 'false'"
+              data-ink-sb-tab="prompt"
+              @click="activeEditorTab = 'prompt'"
+            >
+              <span>画格提示词</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ink-card-editor-tab"
+              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'panel' }"
+              :aria-selected="activeEditorTab === 'panel' ? 'true' : 'false'"
+              data-ink-sb-tab="panel"
+              @click="activeEditorTab = 'panel'"
+            >
+              <span>画面与气泡</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ink-card-editor-tab"
+              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'page' }"
+              :aria-selected="activeEditorTab === 'page' ? 'true' : 'false'"
+              data-ink-sb-tab="page"
+              @click="activeEditorTab = 'page'"
+            >
+              <span>整页排版</span>
+            </button>
+          </div>
 
-            <div class="ink-field">
-              <span class="ink-field-label">版式模板</span>
-              <div class="ink-sb-template-pills" role="radiogroup" aria-label="分镜版式模板">
+          <!-- Tab 1: Per-Panel Prompt Editor -->
+          <div
+            v-if="activeEditorTab === 'prompt'"
+            class="ink-sb-tab-pane"
+            role="tabpanel"
+            data-ink-sb-pane="prompt"
+          >
+            <div class="ink-sb-block">
+              <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
                 <button
-                  v-for="tpl in TEMPLATE_META"
-                  :key="tpl.id"
+                  v-for="(panel, idx) in draftPage.panels"
+                  :key="panel.id"
                   type="button"
+                  role="tab"
                   class="ink-filter-pill"
-                  :class="{ 'ink-filter-pill--active': draftPage.template === tpl.id }"
-                  :disabled="anyPanelGenerating"
-                  :data-ink-sb-template="tpl.id"
-                  @click="handleSelectTemplate(tpl.id)"
+                  :class="{ 'ink-filter-pill--active': activePanelIndex === idx }"
+                  :aria-selected="activePanelIndex === idx ? 'true' : 'false'"
+                  :data-ink-sb-panel-tab="idx"
+                  @click="selectPanelIndex(idx)"
                 >
-                  <span>{{ tpl.label }}</span>
+                  格 {{ idx + 1 }}
                 </button>
               </div>
-            </div>
 
-            <div class="ink-field">
-              <span class="ink-field-label">阅读方向</span>
-              <div class="ink-segmented" role="radiogroup" aria-label="分镜阅读方向">
-                <button
-                  v-for="opt in ORDER_OPTIONS"
-                  :key="opt.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': draftPage.readingOrder === opt.value }"
-                  :data-ink-sb-order="opt.value"
-                  @click="handleReadingOrderChange(opt.value)"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Per-Page Model Profile & Style Preset (Current Page Only) -->
-          <div class="ink-sb-block" data-ink-sb-page-config>
-            <div class="ink-sb-block-head">
-              <span class="ink-field-label">本页配置</span>
-              <InkButton
-                v-if="hasPageSourceExcerpt"
-                variant="secondary"
-                size="sm"
-                :loading="isComicPlanning"
-                :disabled="
-                  !activeSession ||
-                  targetInvalidated ||
-                  saving ||
-                  uploadingPng ||
-                  generatingMissing ||
-                  generatingNextPanel ||
-                  updatingPageConfig
-                "
-                data-ink-action="resplit-comic-page"
-                @click="handleGenerateComicPage({ usePageExcerpt: true })"
-              >
-                <SvgIcon name="refresh" :size="12" />
-                <span>重拆</span>
-              </InkButton>
-            </div>
-
-            <div class="ink-sb-page-config-grid">
-              <InkSelect
-                :model-value="currentPageProfileId"
-                :options="pageProfileOptions"
-                label="本页方案"
-                size="sm"
-                placeholder="选择方案..."
-                :disabled="
-                  !isDraftPageSaved ||
-                  !activeSession ||
-                  targetInvalidated ||
-                  saving ||
-                  uploadingPng ||
-                  isComicPlanning ||
-                  anyPanelGenerating ||
-                  updatingPageConfig
-                "
-                data-ink-select="sb-page-profile"
-                @update:model-value="(val) => handlePageConfigChange({ profileId: String(val) })"
-              />
-              <span class="ink-field-hint" data-ink-sb-profile-lock-hint>
-                已锁定：分镜漫画 · {{ lockedBackendLabel }}（仅可切换同后端漫画方案，画风随方案生效）
-              </span>
-            </div>
-
-            <span v-if="!isDraftPageSaved" class="ink-field-hint">
-              保存后可切换本页配置
-            </span>
-          </div>
-
-          <!-- Panel Tabs & Crop Focus Editor -->
-          <div class="ink-sb-block">
-            <div class="ink-sb-block-head">
-              <span class="ink-field-label">画格编辑</span>
-              <div class="ink-page-actions">
-                <InkButton
-                  variant="ghost"
-                  size="sm"
-                  :disabled="anyPanelGenerating"
-                  data-ink-action="sb-add-panel"
-                  @click="handleAddPanel"
-                >
-                  <SvgIcon name="plus" :size="13" />
-                  <span>加一格</span>
-                </InkButton>
-                <InkButton
-                  v-if="draftPage.panels.length > 1"
-                  variant="ghost"
-                  size="sm"
-                  :disabled="anyPanelGenerating"
-                  data-ink-action="sb-remove-panel"
-                  @click="handleRemoveActivePanel"
-                >
-                  <SvgIcon name="trash" :size="13" />
-                  <span>删此格</span>
-                </InkButton>
-              </div>
-            </div>
-
-            <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
-              <button
-                v-for="(panel, idx) in draftPage.panels"
-                :key="panel.id"
-                type="button"
-                role="tab"
-                class="ink-filter-pill"
-                :class="{ 'ink-filter-pill--active': activePanelIndex === idx }"
-                :aria-selected="activePanelIndex === idx ? 'true' : 'false'"
-                :data-ink-sb-panel-tab="idx"
-                @click="
-                  activePanelIndex = idx;
-                  if (guidedMode) guidedIndex = idx;
-                "
-              >
-                格 {{ idx + 1 }}
-              </button>
-            </div>
-
-            <template v-if="activePanel">
-              <InkSelect
-                :model-value="activePanelImageKey"
-                :options="panelImageSelectOptions"
-                label="当前格画面（可替换本楼候选）"
-                size="sm"
-                :disabled="anyPanelGenerating"
-                data-ink-select="sb-panel-image"
-                @update:model-value="handlePanelImageChange"
-              />
-
-              <div v-if="activePanel.annotationId" class="ink-sb-panel-gen-row">
-                <InkButton
-                  variant="secondary"
-                  size="sm"
-                  :loading="isActivePanelBusy"
-                  :disabled="
-                    !activeSession ||
-                    targetInvalidated ||
-                    isComicPlanning ||
-                    !isDraftPageSaved ||
-                    isStoryboardBatchActive ||
-                    generatingMissing ||
-                    generatingNextPanel
-                  "
-                  :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
-                  data-ink-action="generate-active-panel"
-                  @click="handleGenerateActivePanel"
-                >
-                  <SvgIcon :name="activePanel.imagePath ? 'refresh' : 'sparkles'" :size="13" />
-                  <span>{{ activePanelGenerateLabel }}</span>
-                </InkButton>
-                <InkButton
-                  v-if="canCancelActivePanel"
-                  variant="secondary"
-                  size="sm"
-                  data-ink-action="cancel-active-panel"
-                  @click="handleCancelActivePanel"
-                >
-                  <SvgIcon name="x-circle" :size="13" />
-                  <span>取消</span>
-                </InkButton>
-              </div>
-
-              <div class="ink-sb-crop-grid">
-                <div class="ink-sb-slider-row">
-                  <span class="ink-sb-slider-label">水平焦点 X</span>
-                  <input
-                    type="range"
-                    class="ink-range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    :value="activePanel.crop.cx"
-                    aria-label="水平焦点"
-                    data-ink-range="sb-crop-cx"
-                    @input="handleCropInput('cx', $event)"
-                  />
-                  <span class="ink-range-value">{{ Math.round(activePanel.crop.cx * 100) }}%</span>
-                </div>
-
-                <div class="ink-sb-slider-row">
-                  <span class="ink-sb-slider-label">垂直焦点 Y</span>
-                  <input
-                    type="range"
-                    class="ink-range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    :value="activePanel.crop.cy"
-                    aria-label="垂直焦点"
-                    data-ink-range="sb-crop-cy"
-                    @input="handleCropInput('cy', $event)"
-                  />
-                  <span class="ink-range-value">{{ Math.round(activePanel.crop.cy * 100) }}%</span>
-                </div>
-
-                <div class="ink-sb-slider-row">
-                  <span class="ink-sb-slider-label">缩放倍率</span>
-                  <input
-                    type="range"
-                    class="ink-range"
-                    min="1"
-                    max="3"
-                    step="0.05"
-                    :value="activePanel.crop.zoom"
-                    aria-label="缩放倍率"
-                    data-ink-range="sb-crop-zoom"
-                    @input="handleCropInput('zoom', $event)"
-                  />
-                  <span class="ink-range-value">{{ activePanel.crop.zoom.toFixed(2) }}×</span>
-                </div>
-
-                <div class="ink-sb-crop-foot">
-                  <InkButton variant="ghost" size="sm" @click="resetActiveCrop">
-                    重置裁切
-                  </InkButton>
-                </div>
-              </div>
-            </template>
-          </div>
-
-          <!-- Vector Text Overlays Editor -->
-          <div v-if="activePanel" class="ink-sb-block">
-            <div class="ink-sb-block-head">
-              <span class="ink-field-label">
-                矢量文字层（{{ activePanel.overlays.length }}）
-              </span>
-              <InkButton
-                variant="secondary"
-                size="sm"
-                data-ink-action="sb-add-overlay"
-                @click="handleAddOverlay"
-              >
-                <SvgIcon name="message-circle" :size="13" />
-                <span>新增文字层</span>
-              </InkButton>
-            </div>
-
-            <div v-if="activePanel.overlays.length === 0" class="ink-continuity-empty-line">
-              当前画格暂无对白、旁白或拟声词。
-            </div>
-
-            <div v-else class="ink-sb-overlay-list">
-              <div
-                v-for="(overlay, oIdx) in activePanel.overlays"
-                :key="overlay.id"
-                class="ink-sb-overlay-card"
-                :data-ink-sb-overlay-idx="oIdx"
-              >
-                <div class="ink-sb-overlay-head">
-                  <div class="ink-sb-overlay-styles">
-                    <button
-                      v-for="styleOpt in OVERLAY_STYLE_OPTIONS"
-                      :key="styleOpt.value"
-                      type="button"
-                      class="ink-continuity-chip"
-                      :class="{ 'ink-continuity-chip--active': overlay.style === styleOpt.value }"
-                      :data-ink-sb-overlay-style="styleOpt.value"
-                      @click="handleOverlayStyleChange(overlay, styleOpt.value)"
+              <template v-if="activePanel">
+                <div class="ink-sb-panel-prompt-head">
+                  <div class="ink-sb-panel-prompt-title">
+                    <span class="ink-card-badge ink-card-badge--accent">格 {{ activePanelIndex + 1 }}</span>
+                    <span
+                      class="ink-card-badge"
+                      :class="{
+                        'ink-comic-progress--busy': activePanelStatus.state === 'busy',
+                        'ink-comic-progress--done': activePanelStatus.state === 'done',
+                        'ink-sb-status-error': activePanelStatus.state === 'error',
+                      }"
+                      data-ink-sb-panel-status
                     >
-                      {{ styleOpt.label }}
-                    </button>
-                  </div>
-                  <InkButton
-                    variant="ghost"
-                    size="sm"
-                    icon-only
-                    aria-label="删除文字层"
-                    data-ink-action="sb-remove-overlay"
-                    @click="handleRemoveOverlay(overlay.id)"
-                  >
-                    <SvgIcon name="trash" :size="13" />
-                  </InkButton>
-                </div>
-
-                <InkTextarea
-                  :model-value="overlay.text"
-                  :rows="2"
-                  placeholder="输入对白、旁白、拟声词或墨签..."
-                  data-ink-input="sb-overlay-text"
-                  @update:model-value="handleOverlayTextInput(overlay, $event)"
-                />
-
-                <div class="ink-sb-overlay-sliders">
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">横坐标 X</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      :value="overlay.x"
-                      aria-label="文字横坐标"
-                      @input="handleOverlayNumberInput(overlay, 'x', $event)"
-                    />
-                    <span class="ink-range-value">{{ Math.round(overlay.x * 100) }}%</span>
-                  </div>
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">纵坐标 Y</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      :value="overlay.y"
-                      aria-label="文字纵坐标"
-                      @input="handleOverlayNumberInput(overlay, 'y', $event)"
-                    />
-                    <span class="ink-range-value">{{ Math.round(overlay.y * 100) }}%</span>
-                  </div>
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">气泡宽度</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="0.2"
-                      max="0.95"
-                      step="0.01"
-                      :value="overlay.maxWidth ?? 0.72"
-                      aria-label="文字宽度"
-                      @input="handleOverlayNumberInput(overlay, 'maxWidth', $event)"
-                    />
-                    <span class="ink-range-value">
-                      {{ Math.round((overlay.maxWidth ?? 0.72) * 100) }}%
+                      {{ activePanelStatus.label }}
                     </span>
                   </div>
                 </div>
+
+                <p
+                  v-if="activePanelQuote"
+                  class="ink-sb-panel-prompt-quote"
+                  :title="activePanelQuote"
+                  data-ink-sb-panel-quote
+                >
+                  {{ activePanelQuote }}
+                </p>
+
+                <p
+                  v-if="activePanelRuntime?.phase === 'error' && activePanelRuntime.errorMessage"
+                  class="ink-sb-panel-prompt-error"
+                  role="alert"
+                  data-ink-sb-panel-error
+                >
+                  {{ activePanelRuntime.errorMessage }}
+                </p>
+
+                <div v-if="activePanelAnnotation" class="ink-sb-panel-prompt-actions">
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    :loading="isRerunningActivePanelPrompt"
+                    :disabled="
+                      !activeSession ||
+                      targetInvalidated ||
+                      isActivePanelBusy ||
+                      isRerunningActivePanelPrompt ||
+                      isComicPlanning ||
+                      isStoryboardBatchActive ||
+                      generatingMissing ||
+                      generatingNextPanel
+                    "
+                    data-ink-action="rerun-active-panel-prompt"
+                    @click="handleRerunActivePanelPrompt"
+                  >
+                    <SvgIcon name="refresh" :size="13" />
+                    <span>{{ activePanelNeedsRetryPromptSave ? '重试保存' : '重写提示词' }}</span>
+                  </InkButton>
+
+                  <InkButton
+                    variant="primary"
+                    size="sm"
+                    :loading="isActivePanelBusy"
+                    :disabled="
+                      !activeSession ||
+                      targetInvalidated ||
+                      isComicPlanning ||
+                      !isDraftPageSaved ||
+                      isStoryboardBatchActive ||
+                      generatingMissing ||
+                      generatingNextPanel ||
+                      isRerunningActivePanelPrompt
+                    "
+                    :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
+                    data-ink-action="generate-active-panel"
+                    @click="handleGenerateActivePanel"
+                  >
+                    <SvgIcon :name="activePanel.imagePath || activePanelNeedsRetrySave ? 'refresh' : 'sparkles'" :size="13" />
+                    <span>{{ activePanelGenerateLabel }}</span>
+                  </InkButton>
+
+                  <InkButton
+                    v-if="canCancelActivePanel"
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="cancel-active-panel"
+                    @click="handleCancelActivePanel"
+                  >
+                    <SvgIcon name="x-circle" :size="13" />
+                    <span>取消</span>
+                  </InkButton>
+
+                  <InkButton
+                    v-if="canOpenActivePanelLightbox"
+                    variant="ghost"
+                    size="sm"
+                    data-ink-action="sb-open-panel-lightbox"
+                    @click="handleOpenActivePanelLightbox"
+                  >
+                    <SvgIcon name="expand" :size="13" />
+                    <span>看原图</span>
+                  </InkButton>
+                </div>
+
+                <DraftPromptEditor
+                  v-if="activePanelAnnotation"
+                  :annotation="activePanelAnnotation"
+                  :profiles="settings.profiles"
+                  :style-presets="settings.stylePresets"
+                  :llm-presets="settings.llmPresets"
+                  :global-characters="settings.globalCharacters"
+                  :chat-characters="chatSettings.characters"
+                  :connection="activePanelConnection"
+                  :previous-shot="activePanelPreviousShot"
+                  :ledger-state="activePanelLedgerState"
+                  :selected-candidate="activePanelCandidate"
+                  :critique-busy="critiqueBusy"
+                  :busy="isActivePanelBusy || isRerunningActivePanelPrompt"
+                  :show-profile-selector="false"
+                  :on-save-draft="handleUpdateActivePanelDraft"
+                  @run-vision-critique="handleRunActivePanelVisionCritique"
+                  @save-manual-critique="handleSaveActivePanelManualCritique"
+                  @apply-critique-repair="handleApplyActivePanelCritiqueRepair"
+                  @save-and-apply-critique-repair="handleSaveAndApplyActivePanelCritiqueRepair"
+                  @preview-change="handleActivePanelPreviewChange"
+                />
+
+                <div v-else class="ink-sb-panel-prompt-empty" data-ink-sb-panel-prompt-empty>
+                  此画格未关联独立提示词草稿，可在「画面与气泡」中选择楼层已有候选图
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Tab 2: Panel Image, Crop & Vector Overlays -->
+          <div
+            v-else-if="activeEditorTab === 'panel'"
+            class="ink-sb-tab-pane"
+            role="tabpanel"
+            data-ink-sb-pane="panel"
+          >
+            <!-- Panel Tabs & Crop Focus Editor -->
+            <div class="ink-sb-block">
+              <div class="ink-sb-block-head">
+                <span class="ink-field-label">画格编辑</span>
+                <div class="ink-page-actions">
+                  <InkButton
+                    variant="ghost"
+                    size="sm"
+                    :disabled="anyPanelGenerating"
+                    data-ink-action="sb-add-panel"
+                    @click="handleAddPanel"
+                  >
+                    <SvgIcon name="plus" :size="13" />
+                    <span>加一格</span>
+                  </InkButton>
+                  <InkButton
+                    v-if="draftPage.panels.length > 1"
+                    variant="ghost"
+                    size="sm"
+                    :disabled="anyPanelGenerating"
+                    data-ink-action="sb-remove-panel"
+                    @click="handleRemoveActivePanel"
+                  >
+                    <SvgIcon name="trash" :size="13" />
+                    <span>删此格</span>
+                  </InkButton>
+                </div>
               </div>
+
+              <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
+                <button
+                  v-for="(panel, idx) in draftPage.panels"
+                  :key="panel.id"
+                  type="button"
+                  role="tab"
+                  class="ink-filter-pill"
+                  :class="{ 'ink-filter-pill--active': activePanelIndex === idx }"
+                  :aria-selected="activePanelIndex === idx ? 'true' : 'false'"
+                  :data-ink-sb-panel-tab="idx"
+                  @click="selectPanelIndex(idx)"
+                >
+                  格 {{ idx + 1 }}
+                </button>
+              </div>
+
+              <template v-if="activePanel">
+                <InkSelect
+                  :model-value="activePanelImageKey"
+                  :options="panelImageSelectOptions"
+                  label="当前格画面（可替换本楼候选）"
+                  size="sm"
+                  :disabled="anyPanelGenerating"
+                  data-ink-select="sb-panel-image"
+                  @update:model-value="handlePanelImageChange"
+                />
+
+                <div v-if="activePanel.annotationId" class="ink-sb-panel-gen-row">
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    :loading="isActivePanelBusy"
+                    :disabled="
+                      !activeSession ||
+                      targetInvalidated ||
+                      isComicPlanning ||
+                      !isDraftPageSaved ||
+                      isStoryboardBatchActive ||
+                      generatingMissing ||
+                      generatingNextPanel ||
+                      isRerunningActivePanelPrompt
+                    "
+                    :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
+                    data-ink-action="generate-active-panel"
+                    @click="handleGenerateActivePanel"
+                  >
+                    <SvgIcon :name="activePanel.imagePath ? 'refresh' : 'sparkles'" :size="13" />
+                    <span>{{ activePanelGenerateLabel }}</span>
+                  </InkButton>
+                  <InkButton
+                    v-if="canCancelActivePanel"
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="cancel-active-panel"
+                    @click="handleCancelActivePanel"
+                  >
+                    <SvgIcon name="x-circle" :size="13" />
+                    <span>取消</span>
+                  </InkButton>
+                </div>
+
+                <div class="ink-sb-crop-grid">
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">水平焦点 X</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      :value="activePanel.crop.cx"
+                      aria-label="水平焦点"
+                      data-ink-range="sb-crop-cx"
+                      @input="handleCropInput('cx', $event)"
+                    />
+                    <span class="ink-range-value">{{ Math.round(activePanel.crop.cx * 100) }}%</span>
+                  </div>
+
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">垂直焦点 Y</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      :value="activePanel.crop.cy"
+                      aria-label="垂直焦点"
+                      data-ink-range="sb-crop-cy"
+                      @input="handleCropInput('cy', $event)"
+                    />
+                    <span class="ink-range-value">{{ Math.round(activePanel.crop.cy * 100) }}%</span>
+                  </div>
+
+                  <div class="ink-sb-slider-row">
+                    <span class="ink-sb-slider-label">缩放倍率</span>
+                    <input
+                      type="range"
+                      class="ink-range"
+                      min="1"
+                      max="3"
+                      step="0.05"
+                      :value="activePanel.crop.zoom"
+                      aria-label="缩放倍率"
+                      data-ink-range="sb-crop-zoom"
+                      @input="handleCropInput('zoom', $event)"
+                    />
+                    <span class="ink-range-value">{{ activePanel.crop.zoom.toFixed(2) }}×</span>
+                  </div>
+
+                  <div class="ink-sb-crop-foot">
+                    <InkButton variant="ghost" size="sm" @click="resetActiveCrop">
+                      重置裁切
+                    </InkButton>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- Vector Text Overlays Editor -->
+            <div v-if="activePanel" class="ink-sb-block">
+              <div class="ink-sb-block-head">
+                <span class="ink-field-label">
+                  矢量文字层（{{ activePanel.overlays.length }}）
+                </span>
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="sb-add-overlay"
+                  @click="handleAddOverlay"
+                >
+                  <SvgIcon name="message-circle" :size="13" />
+                  <span>新增文字层</span>
+                </InkButton>
+              </div>
+
+              <div v-if="activePanel.overlays.length === 0" class="ink-continuity-empty-line">
+                当前画格暂无对白、旁白或拟声词。
+              </div>
+
+              <div v-else class="ink-sb-overlay-list">
+                <div
+                  v-for="(overlay, oIdx) in activePanel.overlays"
+                  :key="overlay.id"
+                  class="ink-sb-overlay-card"
+                  :data-ink-sb-overlay-idx="oIdx"
+                >
+                  <div class="ink-sb-overlay-head">
+                    <div class="ink-sb-overlay-styles">
+                      <button
+                        v-for="styleOpt in OVERLAY_STYLE_OPTIONS"
+                        :key="styleOpt.value"
+                        type="button"
+                        class="ink-continuity-chip"
+                        :class="{ 'ink-continuity-chip--active': overlay.style === styleOpt.value }"
+                        :data-ink-sb-overlay-style="styleOpt.value"
+                        @click="handleOverlayStyleChange(overlay, styleOpt.value)"
+                      >
+                        {{ styleOpt.label }}
+                      </button>
+                    </div>
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      icon-only
+                      aria-label="删除文字层"
+                      data-ink-action="sb-remove-overlay"
+                      @click="handleRemoveOverlay(overlay.id)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                    </InkButton>
+                  </div>
+
+                  <InkTextarea
+                    :model-value="overlay.text"
+                    :rows="2"
+                    placeholder="输入对白、旁白、拟声词或墨签..."
+                    data-ink-input="sb-overlay-text"
+                    @update:model-value="handleOverlayTextInput(overlay, $event)"
+                  />
+
+                  <div class="ink-sb-overlay-sliders">
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">横坐标 X</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        :value="overlay.x"
+                        aria-label="文字横坐标"
+                        @input="handleOverlayNumberInput(overlay, 'x', $event)"
+                      />
+                      <span class="ink-range-value">{{ Math.round(overlay.x * 100) }}%</span>
+                    </div>
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">纵坐标 Y</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        :value="overlay.y"
+                        aria-label="文字纵坐标"
+                        @input="handleOverlayNumberInput(overlay, 'y', $event)"
+                      />
+                      <span class="ink-range-value">{{ Math.round(overlay.y * 100) }}%</span>
+                    </div>
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">气泡宽度</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="0.2"
+                        max="0.95"
+                        step="0.01"
+                        :value="overlay.maxWidth ?? 0.72"
+                        aria-label="文字宽度"
+                        @input="handleOverlayNumberInput(overlay, 'maxWidth', $event)"
+                      />
+                      <span class="ink-range-value">
+                        {{ Math.round((overlay.maxWidth ?? 0.72) * 100) }}%
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Page Layout, Reading Order & Page Profile Config -->
+          <div
+            v-else
+            class="ink-sb-tab-pane"
+            role="tabpanel"
+            data-ink-sb-pane="page"
+          >
+            <!-- Title, Layout Templates & Reading Order -->
+            <div class="ink-sb-block">
+              <InkInput
+                :model-value="draftPage.title"
+                label="分镜页标题"
+                size="sm"
+                placeholder="例如：雨夜书店的相遇"
+                data-ink-input="sb-title"
+                @update:model-value="handleTitleInput"
+              />
+
+              <div class="ink-field">
+                <span class="ink-field-label">版式模板</span>
+                <div class="ink-sb-template-pills" role="radiogroup" aria-label="分镜版式模板">
+                  <button
+                    v-for="tpl in TEMPLATE_META"
+                    :key="tpl.id"
+                    type="button"
+                    class="ink-filter-pill"
+                    :class="{ 'ink-filter-pill--active': draftPage.template === tpl.id }"
+                    :disabled="anyPanelGenerating"
+                    :data-ink-sb-template="tpl.id"
+                    @click="handleSelectTemplate(tpl.id)"
+                  >
+                    <span>{{ tpl.label }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="ink-field">
+                <span class="ink-field-label">阅读方向</span>
+                <div class="ink-segmented" role="radiogroup" aria-label="分镜阅读方向">
+                  <button
+                    v-for="opt in ORDER_OPTIONS"
+                    :key="opt.value"
+                    type="button"
+                    class="ink-segmented-btn"
+                    :class="{ 'ink-segmented-btn--active': draftPage.readingOrder === opt.value }"
+                    :data-ink-sb-order="opt.value"
+                    @click="handleReadingOrderChange(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Per-Page Model Profile & Style Preset (Current Page Only) -->
+            <div class="ink-sb-block" data-ink-sb-page-config>
+              <div class="ink-sb-block-head">
+                <span class="ink-field-label">本页配置</span>
+                <InkButton
+                  v-if="hasPageSourceExcerpt"
+                  variant="secondary"
+                  size="sm"
+                  :loading="isComicPlanning"
+                  :disabled="
+                    !activeSession ||
+                    targetInvalidated ||
+                    saving ||
+                    uploadingPng ||
+                    generatingMissing ||
+                    generatingNextPanel ||
+                    updatingPageConfig
+                  "
+                  data-ink-action="resplit-comic-page"
+                  @click="handleGenerateComicPage({ usePageExcerpt: true })"
+                >
+                  <SvgIcon name="refresh" :size="12" />
+                  <span>重拆</span>
+                </InkButton>
+              </div>
+
+              <div class="ink-sb-page-config-grid">
+                <InkSelect
+                  :model-value="currentPageProfileId"
+                  :options="pageProfileOptions"
+                  label="本页方案"
+                  size="sm"
+                  placeholder="选择方案..."
+                  :disabled="
+                    !isDraftPageSaved ||
+                    !activeSession ||
+                    targetInvalidated ||
+                    saving ||
+                    uploadingPng ||
+                    isComicPlanning ||
+                    anyPanelGenerating ||
+                    updatingPageConfig
+                  "
+                  data-ink-select="sb-page-profile"
+                  @update:model-value="(val) => handlePageConfigChange({ profileId: String(val) })"
+                />
+                <span class="ink-field-hint" data-ink-sb-profile-lock-hint>
+                  已锁定：分镜漫画 · {{ lockedBackendLabel }}（仅可切换同后端漫画方案，画风随方案生效）
+                </span>
+              </div>
+
+              <span v-if="!isDraftPageSaved" class="ink-field-hint">
+                保存后可切换本页配置
+              </span>
             </div>
           </div>
         </aside>

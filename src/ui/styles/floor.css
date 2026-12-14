@@ -3306,6 +3306,7 @@
 }
 
 .ink-comic-card {
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -3435,7 +3436,7 @@
   position: relative;
   display: flex;
   justify-content: center;
-  padding: 10px;
+  padding: 2px;
   border-radius: 10px;
   background: var(--ink-bg-subtle);
   border: 1px solid var(--ink-border);
@@ -3454,8 +3455,8 @@
 
 .ink-comic-preview-svg {
   width: 100%;
-  max-width: 340px;
-  border-radius: 6px;
+  max-width: 100%;
+  border-radius: 8px;
   overflow: hidden;
   box-shadow: var(--ink-shadow-sm);
 }
@@ -3464,25 +3465,6 @@
   display: block;
   width: 100%;
   height: auto;
-}
-
-.ink-comic-preview-cue {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: var(--ink-radius-pill);
-  background: rgba(18, 19, 24, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #f3ede2;
-  font-size: 11px;
-  font-weight: 500;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  pointer-events: none;
 }
 
 .ink-comic-actions {
@@ -3496,66 +3478,6 @@
 .ink-comic-actions-main {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.ink-comic-panels {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--ink-border);
-}
-
-.ink-comic-panel-row {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 11px;
-  border-radius: 9px;
-  background: var(--ink-bg-base);
-  border: 1px solid var(--ink-border);
-}
-
-.ink-comic-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ink-comic-panel-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ink-comic-panel-quote {
-  font-family: var(--ink-font-serif);
-  font-size: var(--ink-text-xs);
-  color: var(--ink-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.ink-comic-panel-error {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--ink-danger);
-  line-height: 1.45;
-  word-break: break-word;
-}
-
-.ink-comic-panel-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
 }

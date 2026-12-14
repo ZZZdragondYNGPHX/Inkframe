@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
           @click="emit('confirmComic')"
         >
           <SvgIcon name="layout" :size="14" />
-          <span>拆成漫画页</span>
+          <span>拆成漫画页 ({{ count }})</span>
         </InkButton>
 
         <InkButton

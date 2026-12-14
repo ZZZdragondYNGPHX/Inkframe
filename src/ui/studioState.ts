@@ -1,6 +1,64 @@
 import { reactive } from 'vue';
 import type { StoryboardPage } from '../core/types';
 
+export type IllustrationStudioTabId = 'basic' | 'characters' | 'negative' | 'advanced';
+export type IllustrationStudioAdvancedSection = 'director' | 'critique' | 'preview';
+
+export interface IllustrationStudioPayload {
+  chatId?: string;
+  messageId: number;
+  swipeId: string;
+  annotationId: string;
+  initialTab?: IllustrationStudioTabId;
+  openSection?: IllustrationStudioAdvancedSection;
+}
+
+export const illustrationStudioState = reactive<{
+  open: boolean;
+  payload: IllustrationStudioPayload | null;
+}>({
+  open: false,
+  payload: null,
+});
+
+export function openIllustrationStudioModal(payload: IllustrationStudioPayload): void {
+  closeComicViewerModal();
+  closeStoryboardModal();
+  illustrationStudioState.payload = { ...payload };
+  illustrationStudioState.open = true;
+}
+
+export function closeIllustrationStudioModal(): void {
+  illustrationStudioState.open = false;
+  illustrationStudioState.payload = null;
+}
+
+export interface ComicViewerPayload {
+  chatId?: string;
+  messageId: number;
+  swipeId: string;
+  pageId: string;
+}
+
+export const comicViewerState = reactive<{
+  open: boolean;
+  payload: ComicViewerPayload | null;
+}>({
+  open: false,
+  payload: null,
+});
+
+export function openComicViewerModal(payload: ComicViewerPayload): void {
+  closeIllustrationStudioModal();
+  comicViewerState.payload = { ...payload };
+  comicViewerState.open = true;
+}
+
+export function closeComicViewerModal(): void {
+  comicViewerState.open = false;
+  comicViewerState.payload = null;
+}
+
 export interface StoryboardModalPayload {
   chatId?: string;
   messageId: number;
@@ -13,9 +71,11 @@ export interface StoryboardModalPayload {
 
 export const storyboardModalState = reactive<{
   open: boolean;
+  hasUnsavedDraft: boolean;
   payload: StoryboardModalPayload | null;
 }>({
   open: false,
+  hasUnsavedDraft: false,
   payload: null,
 });
 
@@ -28,13 +88,21 @@ export const bookReaderState = reactive<{
 });
 
 export function openStoryboardModal(payload: StoryboardModalPayload): void {
+  closeComicViewerModal();
+  closeIllustrationStudioModal();
+  storyboardModalState.hasUnsavedDraft = false;
   storyboardModalState.payload = { ...payload };
   storyboardModalState.open = true;
 }
 
 export function closeStoryboardModal(): void {
   storyboardModalState.open = false;
+  storyboardModalState.hasUnsavedDraft = false;
   storyboardModalState.payload = null;
+}
+
+export function setStoryboardHasUnsavedDraft(dirty: boolean): void {
+  storyboardModalState.hasUnsavedDraft = dirty;
 }
 
 export function openBookReaderModal(initialMessageId?: number): void {

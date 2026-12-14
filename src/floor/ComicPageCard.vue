@@ -1,19 +1,18 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed } from 'vue';
 import { findBoundStylePreset } from '../core/presets';
 import { renderStoryboardSvg, storyboardImageSize } from '../core/storyboard';
 import type {
   AnnotationRuntimeEntry,
   ImageDimensions,
   ModelProfile,
-  PromptDraft,
   SentenceAnnotation,
   StoryboardPage,
   StoryboardTemplateId,
   StylePreset,
 } from '../core/types';
 import type { PendingComicPlanMeta } from '../state/runtime';
-import { InkButton, InkTextarea, SvgIcon, useConfirm, useToast } from '../ui/components';
+import { InkButton, SvgIcon, useConfirm } from '../ui/components';
 import { resolvedThemeRef } from '../ui/shadow';
 
 const TEMPLATE_LABELS: Record<StoryboardTemplateId, string> = {
@@ -34,14 +33,13 @@ type PanelRuntimeEntry = AnnotationRuntimeEntry & {
 const props = withDefaults(
   defineProps<{
     planningMeta?: PendingComicPlanMeta | null;
-    planningPhase?: 'prompting' | 'saving' | null;
+    planningPhase?: 'queued' | 'prompting' | 'saving' | null;
     page?: StoryboardPage | null;
     panelAnnotations?: SentenceAnnotation[];
     panelRuntimes?: Readonly<Record<string, PanelRuntimeEntry | undefined>>;
     batchActive?: boolean;
     profiles?: ModelProfile[];
     stylePresets?: StylePreset[];
-    onSavePanelDraft?: (annotationId: string, patch: Partial<PromptDraft>) => Promise<void> | void;
   }>(),
   {
     planningMeta: null,
@@ -52,50 +50,27 @@ const props = withDefaults(
     batchActive: false,
     profiles: () => [],
     stylePresets: () => [],
-    onSavePanelDraft: undefined,
   },
 );
 
 const emit = defineEmits<{
   'cancel-planning': [];
   'open-studio': [];
+  'view-fullscreen': [];
+  'open-panel-lightbox': [annotationId: string, candidateId?: string | null];
   'generate-next-panel': [];
   'cancel-storyboard': [];
   'generate-missing': [];
-  'generate-panel': [annotationId: string, options?: { retrySave?: boolean }];
-  'rerun-panel-prompt': [annotationId: string];
-  'update-panel-draft': [annotationId: string, patch: Partial<PromptDraft>];
-  'cancel-panel': [annotationId: string];
   'delete-page': [];
 }>();
 
 const { confirm } = useConfirm();
-const toast = useToast();
-const panelsOpen = ref(false);
-const localPrompts = reactive<Record<string, string>>({});
-const dirtyPrompts = reactive<Record<string, boolean>>({});
-const savingPrompts = reactive<Record<string, boolean>>({});
 
-watch(
-  () => props.panelAnnotations.map((ann) => `${ann.id}::${ann.draft.basePrompt}`).join('\0'),
-  () => {
-    const activeIds = new Set<string>();
-    for (const ann of props.panelAnnotations) {
-      activeIds.add(ann.id);
-      if (!dirtyPrompts[ann.id]) {
-        localPrompts[ann.id] = ann.draft.basePrompt;
-      }
-    }
-    for (const id of Object.keys(localPrompts)) {
-      if (!activeIds.has(id)) {
-        delete localPrompts[id];
-        delete dirtyPrompts[id];
-        delete savingPrompts[id];
-      }
-    }
-  },
-  { immediate: true },
-);
+const planningTitleText = computed(() => {
+  if (props.planningPhase === 'saving') return '保存中…';
+  if (props.planningPhase === 'queued') return '排队拆镜中…';
+  return '拆镜中…';
+});
 
 const templateLabel = computed(() =>
   props.page ? TEMPLATE_LABELS[props.page.template] ?? props.page.template : '',
@@ -268,94 +243,20 @@ const previewSvg = computed(() => {
   });
 });
 
-interface PanelRowItem {
-  panelId: string;
-  panelIndex: number;
-  annotation: SentenceAnnotation;
-  quote: string;
-  hasImage: boolean;
-  runtime?: PanelRuntimeEntry;
-  busyPhase: 'prompting' | 'queued' | 'generating' | 'saving' | null;
-  isForeignBusy: boolean;
-}
-
-const panelRows = computed<PanelRowItem[]>(() => {
-  if (!props.page) return [];
-  const rows: PanelRowItem[] = [];
-  const seen = new Set<string>();
-  props.page.panels.forEach((panel, idx) => {
-    if (!panel.annotationId) return;
-    const ann = annotationById.value.get(panel.annotationId);
-    if (!ann || seen.has(ann.id)) return;
-    seen.add(ann.id);
-    const runtime = props.panelRuntimes[ann.id];
-    const busyPhase = busyPhaseFor(ann.id);
-    rows.push({
-      panelId: panel.id,
-      panelIndex: idx,
-      annotation: ann,
-      quote: panel.quote || ann.anchor.exact,
-      hasImage: Boolean(panel.imagePath),
-      runtime,
-      busyPhase,
-      isForeignBusy: busyPhase !== null && Boolean(runtime && !isOwnedRuntime(runtime, ann)),
-    });
-  });
-  return rows;
-});
-
-function isPanelRetrySave(item: PanelRowItem): boolean {
-  return isRuntimeRetrySave(item.runtime);
-}
-
-function panelStatusLabel(item: PanelRowItem): string {
-  if (item.isForeignBusy) return '他页生图中…';
-  if (item.busyPhase === 'prompting') return '写词中…';
-  if (item.busyPhase === 'queued') {
-    const pos = item.runtime?.queuePosition;
-    return typeof pos === 'number' && pos > 0 ? `排队 #${pos}` : '排队中…';
-  }
-  if (item.busyPhase === 'generating') return '生图中…';
-  if (item.busyPhase === 'saving') return '保存中…';
-  if (item.runtime?.phase === 'error') return '失败';
-  return item.hasImage ? '已出图' : '待生图';
-}
-
-function handlePromptInput(annotation: SentenceAnnotation, value: string): void {
-  localPrompts[annotation.id] = value;
-  dirtyPrompts[annotation.id] = value !== annotation.draft.basePrompt;
-}
-
-async function handleSavePanelPrompt(annotation: SentenceAnnotation): Promise<void> {
-  const id = annotation.id;
-  if (savingPrompts[id]) return;
-  const nextPrompt = localPrompts[id] ?? annotation.draft.basePrompt;
-  if (!props.onSavePanelDraft) {
-    dirtyPrompts[id] = false;
-    emit('update-panel-draft', id, { basePrompt: nextPrompt });
-    return;
-  }
-  savingPrompts[id] = true;
-  try {
-    await props.onSavePanelDraft(id, { basePrompt: nextPrompt });
-    if ((localPrompts[id] ?? annotation.draft.basePrompt) === nextPrompt) {
-      dirtyPrompts[id] = false;
+function handlePreviewClick(event: MouseEvent): void {
+  const target = event.target as Element | null;
+  const panelGroup = target?.closest?.('[data-panel-index]');
+  if (panelGroup && props.page) {
+    const idx = Number(panelGroup.getAttribute('data-panel-index'));
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < props.page.panels.length) {
+      const panel = props.page.panels[idx];
+      if (panel?.imagePath && panel.annotationId && annotationById.value.has(panel.annotationId)) {
+        emit('open-panel-lightbox', panel.annotationId, panel.candidateId ?? null);
+        return;
+      }
     }
-  } catch (error) {
-    dirtyPrompts[id] = true;
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    savingPrompts[id] = false;
   }
-}
-
-function handleGeneratePanelClick(item: PanelRowItem): void {
-  if (props.batchActive) return;
-  if (isPanelRetrySave(item)) {
-    emit('generate-panel', item.annotation.id, { retrySave: true });
-    return;
-  }
-  emit('generate-panel', item.annotation.id);
+  emit('view-fullscreen');
 }
 
 async function handleDeletePage(): Promise<void> {
@@ -380,6 +281,7 @@ async function handleDeletePage(): Promise<void> {
     v-if="planningMeta"
     class="ink-card ink-comic-card ink-comic-card--planning"
     data-ink-comic-state="planning"
+    :data-ink-comic-planning-phase="planningPhase || 'prompting'"
     role="status"
     aria-live="polite"
   >
@@ -390,7 +292,7 @@ async function handleDeletePage(): Promise<void> {
         </span>
         <div class="ink-comic-planning-heading">
           <span class="ink-comic-planning-title">
-            {{ planningPhase === 'saving' ? '保存中…' : '拆镜中…' }}
+            {{ planningTitleText }}
           </span>
           <span v-if="planningConfigText" class="ink-card-badge ink-card-badge--accent">
             {{ planningConfigText }}
@@ -414,7 +316,7 @@ async function handleDeletePage(): Promise<void> {
     </p>
   </article>
 
-  <!-- View 2: Saved Comic Page Aggregate Card -->
+  <!-- View 2: Saved Comic Page Aggregate Card (Plan A: Wide Reading + Fullscreen + Panel Lightbox) -->
   <article
     v-else-if="page"
     class="ink-card ink-comic-card"
@@ -454,18 +356,14 @@ async function handleDeletePage(): Promise<void> {
       class="ink-comic-preview"
       role="button"
       tabindex="0"
-      title="打开工坊"
-      aria-label="打开工坊"
-      data-ink-action="preview-open-studio"
-      @click="emit('open-studio')"
-      @keydown.enter.prevent="emit('open-studio')"
-      @keydown.space.prevent="emit('open-studio')"
+      title="点击已出图画格看原图，点击其他区域全屏阅读"
+      aria-label="全屏阅读漫画页"
+      data-ink-comic-preview
+      @click="handlePreviewClick"
+      @keydown.enter.prevent="emit('view-fullscreen')"
+      @keydown.space.prevent="emit('view-fullscreen')"
     >
       <div class="ink-comic-preview-svg" v-html="previewSvg" />
-      <span class="ink-comic-preview-cue">
-        <SvgIcon name="expand" :size="12" />
-        <span>打开工坊</span>
-      </span>
     </div>
 
     <div class="ink-comic-actions">
@@ -478,6 +376,16 @@ async function handleDeletePage(): Promise<void> {
         >
           <SvgIcon name="layout" :size="13" />
           <span>打开工坊</span>
+        </InkButton>
+
+        <InkButton
+          variant="secondary"
+          size="sm"
+          data-ink-action="view-comic-fullscreen"
+          @click="emit('view-fullscreen')"
+        >
+          <SvgIcon name="expand" :size="13" />
+          <span>全屏</span>
         </InkButton>
 
         <template v-if="anyPanelBusy">
@@ -530,18 +438,6 @@ async function handleDeletePage(): Promise<void> {
             <span>{{ generateMissingLabel }}</span>
           </InkButton>
         </template>
-
-        <InkButton
-          v-if="panelRows.length > 0"
-          variant="ghost"
-          size="sm"
-          data-ink-action="toggle-panels"
-          :aria-expanded="panelsOpen ? 'true' : 'false'"
-          @click="panelsOpen = !panelsOpen"
-        >
-          <SvgIcon name="sliders" :size="13" />
-          <span>{{ panelsOpen ? '收起' : `微调 (${panelRows.length})` }}</span>
-        </InkButton>
       </div>
 
       <InkButton
@@ -554,123 +450,5 @@ async function handleDeletePage(): Promise<void> {
         <span>删除</span>
       </InkButton>
     </div>
-
-    <!-- Collapsible Per-Panel Fine-Tune Drawer -->
-    <section
-      v-if="panelsOpen && panelRows.length > 0"
-      class="ink-comic-panels"
-      aria-label="漫画单格提示词微调"
-      data-ink-comic-panels
-    >
-      <div
-        v-for="item in panelRows"
-        :key="item.annotation.id"
-        class="ink-comic-panel-row"
-        :data-ink-comic-panel-id="item.annotation.id"
-      >
-        <div class="ink-comic-panel-head">
-          <div class="ink-comic-panel-title">
-            <span class="ink-card-badge ink-card-badge--accent">格 {{ item.panelIndex + 1 }}</span>
-            <span class="ink-comic-panel-quote" :title="item.quote">{{ item.quote }}</span>
-          </div>
-          <span
-            class="ink-card-badge"
-            :class="{
-              'ink-comic-progress--busy': item.busyPhase !== null,
-              'ink-comic-progress--done': item.busyPhase === null && item.hasImage,
-            }"
-            data-ink-comic-panel-status
-          >
-            {{ panelStatusLabel(item) }}
-          </span>
-        </div>
-
-        <InkTextarea
-          :rows="2"
-          monospace
-          placeholder="本画格主提示词..."
-          data-ink-comic-panel-prompt
-          :model-value="localPrompts[item.annotation.id] ?? item.annotation.draft.basePrompt"
-          @update:model-value="(val) => handlePromptInput(item.annotation, val)"
-        />
-
-        <p
-          v-if="item.runtime?.phase === 'error' && item.runtime.errorMessage"
-          class="ink-comic-panel-error"
-          role="alert"
-        >
-          {{ item.runtime.errorMessage }}
-        </p>
-
-        <div class="ink-comic-panel-actions">
-          <InkButton
-            variant="ghost"
-            size="sm"
-            :loading="Boolean(savingPrompts[item.annotation.id])"
-            :disabled="!dirtyPrompts[item.annotation.id] || Boolean(savingPrompts[item.annotation.id])"
-            data-ink-action="panel-save"
-            @click="handleSavePanelPrompt(item.annotation)"
-          >
-            <SvgIcon name="check" :size="12" />
-            <span>保存</span>
-          </InkButton>
-
-          <InkButton
-            variant="ghost"
-            size="sm"
-            :disabled="item.busyPhase !== null"
-            data-ink-action="panel-rerun"
-            @click="emit('rerun-panel-prompt', item.annotation.id)"
-          >
-            <SvgIcon name="refresh" :size="12" />
-            <span>重写词</span>
-          </InkButton>
-
-          <InkButton
-            v-if="item.isForeignBusy"
-            variant="secondary"
-            size="sm"
-            disabled
-            data-ink-action="panel-foreign-busy"
-          >
-            <span>他页生图中…</span>
-          </InkButton>
-
-          <InkButton
-            v-else-if="item.busyPhase === 'saving'"
-            variant="secondary"
-            size="sm"
-            loading
-            disabled
-            data-ink-action="panel-saving"
-          >
-            <span>保存中…</span>
-          </InkButton>
-
-          <InkButton
-            v-else-if="item.busyPhase !== null"
-            variant="secondary"
-            size="sm"
-            data-ink-action="panel-cancel"
-            @click="emit('cancel-panel', item.annotation.id)"
-          >
-            <SvgIcon name="x-circle" :size="12" />
-            <span>取消</span>
-          </InkButton>
-
-          <InkButton
-            v-else
-            variant="secondary"
-            size="sm"
-            :disabled="props.batchActive"
-            data-ink-action="panel-generate"
-            @click="handleGeneratePanelClick(item)"
-          >
-            <SvgIcon :name="isPanelRetrySave(item) || item.hasImage ? 'refresh' : 'sparkles'" :size="12" />
-            <span>{{ isPanelRetrySave(item) ? '重试保存' : item.hasImage ? '重抽' : '生图' }}</span>
-          </InkButton>
-        </div>
-      </div>
-    </section>
   </article>
 </template>
