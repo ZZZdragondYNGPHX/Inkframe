@@ -5,7 +5,7 @@ import type { AnnotationImpact, AnnotationTargetKey, BackendType, CandidateLinea
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { extractBlockAwareDomText } from '../core/domText';
 import { cleanMessageText, resolveCleanedQuoteRange } from '../core/textCleaner';
-import { expandCharacterSlot, findCharacter, mergeCharacterCards } from '../core/charExpand';
+import { expandCharacter, expandCharacterSlot, findCharacter, joinPromptParts, mergeCharacterCards } from '../core/charExpand';
 import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, createManualFactEvent, isVisibleMessage, normalizeCharacterEntityId,
   normalizeObjectEntityId, replayVisualStateUpTo, resolveVisibleAnchor, snapshotUsedFacts } from '../core/continuity';
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
@@ -21,7 +21,7 @@ import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import { assemblePrompt, isMultiPanelDraft, resolveDimensions } from '../core/promptAssemble';
 import { createRequestScope, generateNaiImage, normalizeRequestError, randomNaiSeed } from '../backends/nai';
 import { generateOpenAiImage } from '../backends/openai';
-import { generateComfyImage, randomSeed } from '../backends/comfyui';
+import { generateComfyImage, randomSeed, validateComfyWorkflowStructure } from '../backends/comfyui';
 import { loadVisualReference, loadVisualReferences, toDataUrl } from '../backends/imageMedia';
 import { imageQueues } from '../backends/queue';
 import { BackendError, type GenerateImageRequest, type GenerateImageResult } from '../backends/types';
@@ -30,16 +30,17 @@ import type { STContext, STMessage } from '../st/types';
 import { addAnnotation, appendCandidate, appendLedgerNode, ensureMessageUid, ensureSwipeUid, getMessageBucket, getMessageInkframe,
   getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, removeLedgerEvent, removeStoryboardPage, saveMessageData,
   selectCandidate, setCandidateCritique, setSceneAnchorImage, upsertStoryboardPage } from '../st/storage';
-import { isServerImagePath, uploadImage } from '../st/files';
+import { assertNoInlineAudio, isServerImagePath, uploadImage } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
-import { assertNoWorkflowImages, chatSettings, readVerifiedConnectionSecret, settings } from './settings';
+import { assertNoWorkflowImages, chatSettings, enqueueChatMetadataTransaction, readVerifiedConnectionSecret,
+  saveChatSettings, saveSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage, type PendingTargetPanel } from './runtime';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
-import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type FloorActionHandlers, type FloorAnnotationOptions } from './pipelineContract';
+import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type AvatarImageOptions, type FloorActionHandlers, type FloorAnnotationOptions, type QuickChatCharacterInput, type SaveAvatarOptions } from './pipelineContract';
 
 const imageGenerators = { nai: generateNaiImage, comfyui: generateComfyImage, openai: generateOpenAiImage };
 function imageRequestHeaders(): Record<string, string> {
@@ -98,6 +99,7 @@ export interface BatchPromptFailure {
   errorMessage: string;
   chatId: string;
   messageId: number;
+  messageRef: STMessage;
   swipeId: string;
   expectedMessageText: string;
   domText?: string;
@@ -649,7 +651,7 @@ async function promptAnnotations(location: Location, annotations: SentenceAnnota
         (stage === 'initialSave' ? !annotationAt(location, target.annotationId) : removed.has(target.annotationId)))
         .map(run => run.target.annotationId));
       failure = { mode: 'illustration', sessionConfig: { mode: 'illustration', profileId: options.batch.profileId },
-        error, errorMessage, chatId: location.chatId, messageId: location.messageId, swipeId: location.swipeId,
+        error, errorMessage, chatId: location.chatId, messageId: location.messageId, messageRef: location.message, swipeId: location.swipeId,
         expectedMessageText: location.text, domText: options.batch.domText, selections: options.batch.selections.filter(item => retryIds.has(item.id)) };
     }
     for (const run of runs) if (liveAnnotation(location, run.target, run.runToken)) {
@@ -829,7 +831,7 @@ async function runComicPlans(messageId: number, selections: PendingSelection[], 
   const selected = [...selections].sort((a, b) => a.start - b.start);
   const sessionConfig: FloorAnnotationOptions = { mode: 'comic', profileId: options.profileId };
   const reportFailure = (error: unknown, remaining = selected) => options.onBatchPromptFailed?.({
-    error, errorMessage: errorInfo(error).errorSummary, chatId, messageId, swipeId,
+    error, errorMessage: errorInfo(error).errorSummary, chatId, messageId, messageRef: message, swipeId,
     expectedMessageText: options.expectedMessageText ?? location.text, domText: options.domText, selections: remaining, mode: 'comic', sessionConfig,
   });
   if (hasActiveComicPlan(location)) {
@@ -1517,15 +1519,30 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
   }
 }
 
-export async function generateProfilePreviewImage(profileInput: ModelProfile, options: { signal?: AbortSignal } = {}): Promise<{ path: string; entry: ImageHistoryEntry }> {
+export async function generateProfilePreviewImage(profile: ModelProfile, options: { signal?: AbortSignal } = {}): Promise<{ path: string; entry: ImageHistoryEntry }> {
+  const natural = 'A single anime girl portrait, upper body, looking at the viewer, clean simple background.';
+  const draft: PromptDraft = { profileId: profile.id, mode: profile.mode, backendType: profile.backendType, sizePreset: profile.defaultSize,
+    customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight,
+    basePrompt: profile.promptMode === 'natural' ? natural : '1girl, upper body, looking at viewer, simple background',
+    ...(profile.promptMode === 'hybrid' ? { nlPrompt: natural } : {}), characters: [] };
+  return renderStandaloneImage(profile, draft, { source: 'profile-preview' }, options);
+}
+
+function requireImageConnection(profile: ModelProfile) {
+  const connection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
+  if (!connection?.endpoint.trim()) throw new Error('请先在模型方案中绑定匹配的生图连接');
+  return connection;
+}
+
+async function renderStandaloneImage(profileInput: ModelProfile, draft: PromptDraft,
+  history: { source: 'profile-preview' } | { source: 'character-avatar'; quote: string }, options: { signal?: AbortSignal }) {
   options.signal?.throwIfAborted();
   const profile: ModelProfile = JSON.parse(JSON.stringify(profileInput));
   if (profile.backendType === 'comfyui') {
     const workflowJson = profile.comfyParams?.workflowJson;
     if (workflowJson?.trim()) assertNoWorkflowImages(workflowJson);
   }
-  const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
-  if (!selectedConnection) throw new Error('请先在模型方案中绑定匹配的生图连接');
+  const selectedConnection = requireImageConnection(profile);
   const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
   const style = profile.defaultStylePresetId ? findBoundStylePreset(settings, profile) : undefined;
   if (profile.defaultStylePresetId && !style) throw new Error('模型方案绑定的画风预设不存在或不匹配');
@@ -1533,11 +1550,6 @@ export async function generateProfilePreviewImage(profileInput: ModelProfile, op
     id: '', name: '', backendType: profile.backendType, modeScope: 'all', positivePrefix: '', positiveSuffix: '', negativePrompt: '',
   };
   const secret = readVerifiedConnectionSecret(imageSecretKey(profile.backendType, connection.id));
-  const natural = 'A single anime girl portrait, upper body, looking at the viewer, clean simple background.';
-  const draft: PromptDraft = { profileId: profile.id, mode: profile.mode, backendType: profile.backendType, sizePreset: profile.defaultSize,
-    customWidth: profile.defaultCustomWidth, customHeight: profile.defaultCustomHeight,
-    basePrompt: profile.promptMode === 'natural' ? natural : '1girl, upper body, looking at viewer, simple background',
-    ...(profile.promptMode === 'hybrid' ? { nlPrompt: natural } : {}), characters: [] };
   const prompt = assemblePrompt(draft, profile, styleSnapshot);
   const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
   const seed = profile.backendType === 'nai' ? profile.naiParams?.seed ?? randomNaiSeed() : randomSeed();
@@ -1559,10 +1571,13 @@ export async function generateProfilePreviewImage(profileInput: ModelProfile, op
     options.signal?.throwIfAborted();
     if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
     const paramsSnapshot = generationParams(profile, styleSnapshot, draft, image, Date.now() - started);
-    let entry: ImageHistoryEntry = { id: crypto.randomUUID(), path, createdAt: Date.now(), source: 'profile-preview', starred: false,
+    let entry: ImageHistoryEntry = { id: crypto.randomUUID(), path, createdAt: Date.now(), ...history, starred: false,
       ...paramsSnapshot, finalPromptSnapshot: prompt, paramsSnapshot };
     try { entry = await recordImageHistory(entry, undefined, options.signal); }
-    catch { /* The uploaded preview remains usable when history storage is unavailable. */ }
+    catch (error) {
+      // An uploaded profile preview remains usable even when its optional local history is unavailable.
+      if (history.source === 'character-avatar') throw error;
+    }
     options.signal?.throwIfAborted();
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
     return { path, entry };
@@ -1572,6 +1587,138 @@ export async function generateProfilePreviewImage(profileInput: ModelProfile, op
       imageDetail: { ...detail, errorRaw } });
     throw error;
   }
+}
+
+export const generatingAvatarIds = reactive(new Set<string>());
+
+async function withAvatarGeneration<T>(key: string, work: () => Promise<T>): Promise<T> {
+  if (generatingAvatarIds.has(key)) throw new Error('该角色的头像正在生成中');
+  generatingAvatarIds.add(key);
+  try { return await work(); }
+  finally { generatingAvatarIds.delete(key); }
+}
+
+function assertAvatarGenerationReady(profileId?: string) {
+  const profiles = settings.profiles.filter(item => item.mode === 'illustration');
+  const profile = profiles.find(item => item.id === profileId)
+    ?? profiles.find(item => item.id === settings.activeProfileId) ?? profiles[0];
+  if (!profile) throw new Error('请先在设置中配置至少一个单图模型方案后再生成人物头像');
+  if (profile.backendType === 'comfyui') {
+    const workflowJson = profile.comfyParams?.workflowJson ?? '';
+    validateComfyWorkflowStructure(workflowJson);
+    assertNoWorkflowImages(workflowJson);
+  }
+  requireImageConnection(profile);
+  return profile;
+}
+
+function renderAvatar(card: CharacterCard, options: AvatarImageOptions) {
+  options.signal?.throwIfAborted();
+  const profile = assertAvatarGenerationReady(options.profileId);
+  const tags = joinPromptParts('solo, portrait, upper body, close-up face, looking at viewer, simple background',
+    expandCharacter(card, undefined, 'tags'), card.briefNote);
+  const natural = [
+    'Character portrait avatar of ' + card.name + ', close-up upper body, looking at viewer, expressive face, centered composition, clean soft background.',
+    expandCharacter(card, undefined, 'natural'), card.briefNote?.trim(),
+  ].filter(Boolean).join(' ');
+  const draft: PromptDraft = { profileId: profile.id, mode: 'illustration', backendType: profile.backendType,
+    sizePreset: 'square', basePrompt: profile.promptMode === 'natural' ? natural : tags, characters: [],
+    ...(profile.promptMode === 'hybrid' ? { nlPrompt: natural } : {}) };
+  assertNoInlineAudio([card.name, draft.basePrompt, draft.nlPrompt]);
+  return renderStandaloneImage(profile, draft, { source: 'character-avatar', quote: card.name }, options);
+}
+
+export async function generateCharacterAvatarImage(cardInput: CharacterCard, options: AvatarImageOptions = {}):
+  Promise<{ path: string; entry: ImageHistoryEntry }> {
+  return withAvatarGeneration(cardInput.id || cardInput.name.trim().toLowerCase(), () => renderAvatar(cardInput, options));
+}
+
+function assertChatOwner(chatId: string, cards: CharacterCard[]) {
+  const context = tryGetStContext();
+  if (!context || getChatId(context) !== chatId || cards !== chatSettings.characters) {
+    throw new DOMException('当前聊天已切换，头像任务已失效', 'AbortError');
+  }
+  return context;
+}
+
+export async function generateAndSaveCharacterAvatar(cardId: string, options: SaveAvatarOptions = {}):
+  Promise<{ path: string; card: CharacterCard }> {
+  options.signal?.throwIfAborted();
+  const chatCard = options.scope !== 'global' && chatSettings.characters.find(item => item.id === cardId);
+  const card = chatCard || (options.scope !== 'chat' && settings.globalCharacters.find(item => item.id === cardId));
+  if (!card) throw new Error('找不到目标角色卡');
+  const chatId = getChatId(), cards = chatSettings.characters;
+  const previous = card.avatarImage, hadAvatar = Object.hasOwn(card, 'avatarImage');
+  return withAvatarGeneration(card.id, async () => {
+    const { path } = await renderAvatar(card, options);
+    const commit = async () => {
+      options.signal?.throwIfAborted();
+      const context = chatCard ? assertChatOwner(chatId, cards) : getStContext();
+      const current = (chatCard ? cards : settings.globalCharacters).find(item => item.id === cardId);
+      if (current !== card || card.avatarImage !== previous) throw new DOMException('角色卡或头像已变更', 'AbortError');
+      card.avatarImage = path;
+      try {
+        if (chatCard) await saveChatSettings(context);
+        else saveSettings(context);
+      } catch (error) {
+        if (card.avatarImage === path) {
+          if (hadAvatar) card.avatarImage = previous;
+          else delete card.avatarImage;
+        }
+        throw error;
+      }
+    };
+    if (chatCard) await enqueueChatMetadataTransaction(commit);
+    else await commit();
+    notifyFloorRefresh();
+    return { path, card };
+  });
+}
+
+export async function createQuickChatCharacterAndAvatar(input: QuickChatCharacterInput):
+  Promise<{ card: CharacterCard; path: string }> {
+  input.signal?.throwIfAborted();
+  const normalizeName = (raw: string) => raw.trim().replace(/^@+/, '').trim().toLowerCase();
+  const name = input.name.trim().replace(/^@+/, '').trim();
+  if (!name) throw new Error('角色名不能为空');
+  const normalizedTarget = normalizeName(name);
+  assertNoInlineAudio([name, input.staticTags, input.staticNatural, input.briefNote]);
+  const chatId = getChatId(), cards = chatSettings.characters;
+  const tags = input.staticTags?.trim(), natural = input.staticNatural?.trim(), briefNote = input.briefNote?.trim();
+  const id = await enqueueChatMetadataTransaction(async () => {
+    input.signal?.throwIfAborted();
+    const context = assertChatOwner(chatId, cards);
+    assertAvatarGenerationReady(input.profileId);
+    const existing = cards.find(card => normalizeName(card.name) === normalizedTarget);
+    if (existing && !tags && !natural && !briefNote) return existing.id;
+    const id = existing?.id ?? crypto.randomUUID();
+    return withAvatarGeneration(id, async () => {
+      const previous = existing?.staticTraits, note = existing?.briefNote;
+      const hadNote = existing && Object.hasOwn(existing, 'briefNote');
+      const staticTraits = { tags: tags || previous?.tags || '', natural: natural || previous?.natural || '' };
+      const card = existing ?? { id, name, aliases: [], staticTraits };
+      if (tags || natural) card.staticTraits = staticTraits;
+      if (briefNote) card.briefNote = briefNote;
+      if (!existing) cards.push(card);
+      try { await saveChatSettings(context); }
+      catch (error) {
+        if (!existing) {
+          const at = cards.indexOf(card);
+          if (at >= 0) cards.splice(at, 1);
+        } else {
+          if (toRaw(existing.staticTraits) === staticTraits) existing.staticTraits = previous!;
+          if (briefNote && existing.briefNote === briefNote) {
+            if (hadNote) existing.briefNote = note;
+            else delete existing.briefNote;
+          }
+        }
+        throw error;
+      }
+      return id;
+    });
+  });
+  assertChatOwner(chatId, cards);
+  return generateAndSaveCharacterAvatar(id, { scope: 'chat', profileId: input.profileId, signal: input.signal });
 }
 
 function beginDraftEdit(target: AnnotationTargetKey) {

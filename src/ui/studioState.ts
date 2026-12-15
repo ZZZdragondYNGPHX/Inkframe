@@ -1,7 +1,13 @@
 import { reactive } from 'vue';
 import type { StoryboardPage } from '../core/types';
 
-export type IllustrationStudioTabId = 'basic' | 'characters' | 'negative' | 'advanced';
+export type IllustrationStudioTabId =
+  | 'basic'
+  | 'characters'
+  | 'director'
+  | 'critique'
+  | 'negative'
+  | 'advanced';
 export type IllustrationStudioAdvancedSection = 'director' | 'critique' | 'preview';
 
 export interface IllustrationStudioPayload {
@@ -79,14 +85,6 @@ export const storyboardModalState = reactive<{
   payload: null,
 });
 
-export const bookReaderState = reactive<{
-  open: boolean;
-  initialMessageId: number | null;
-}>({
-  open: false,
-  initialMessageId: null,
-});
-
 export function openStoryboardModal(payload: StoryboardModalPayload): void {
   closeComicViewerModal();
   closeIllustrationStudioModal();
@@ -105,36 +103,52 @@ export function setStoryboardHasUnsavedDraft(dirty: boolean): void {
   storyboardModalState.hasUnsavedDraft = dirty;
 }
 
-export function openBookReaderModal(initialMessageId?: number): void {
-  bookReaderState.initialMessageId = initialMessageId ?? null;
-  bookReaderState.open = true;
-}
-
-export function closeBookReaderModal(): void {
-  bookReaderState.open = false;
-  bookReaderState.initialMessageId = null;
+function findCardInStageHosts(annotationId: string, preferredMesEl?: HTMLElement | null): HTMLElement | null {
+  const hosts: HTMLElement[] = [];
+  if (preferredMesEl) {
+    const preferred = preferredMesEl.querySelector<HTMLElement>('.ink-stage-host');
+    if (preferred) hosts.push(preferred);
+  }
+  for (const host of document.querySelectorAll<HTMLElement>('.ink-stage-host')) {
+    if (!hosts.includes(host)) hosts.push(host);
+  }
+  for (const host of hosts) {
+    const shadow = host.shadowRoot;
+    if (!shadow) continue;
+    const cards = shadow.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
+    for (const card of cards) {
+      if (card.getAttribute('data-inkframe-card-id') === annotationId) return card;
+    }
+  }
+  return null;
 }
 
 export function jumpToChatMessage(messageId: number, annotationId?: string): boolean {
   if (typeof document === 'undefined') return false;
+  const mesEl = document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"]`);
   let targetEl: HTMLElement | null = null;
   if (annotationId) {
-    const cards = document.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
-    for (const el of cards) {
-      if (el.getAttribute('data-inkframe-card-id') === annotationId) {
-        targetEl = el;
-        break;
+    targetEl = findCardInStageHosts(annotationId, mesEl);
+    if (!targetEl) {
+      const cards = document.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
+      for (const el of cards) {
+        if (el.getAttribute('data-inkframe-card-id') === annotationId) {
+          targetEl = el;
+          break;
+        }
       }
     }
   }
   if (!targetEl) {
-    targetEl = document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"]`);
+    targetEl = mesEl;
   }
   if (!targetEl) return false;
   if (typeof targetEl.scrollIntoView === 'function') {
     targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
-  const cardEl = targetEl.shadowRoot?.querySelector<HTMLElement>('.ink-card');
+  const cardEl = targetEl.shadowRoot?.querySelector<HTMLElement>('.ink-card')
+    ?? targetEl.querySelector<HTMLElement>('.ink-card')
+    ?? (targetEl.classList.contains('ink-card') ? targetEl : null);
   if (cardEl) {
     cardEl.classList.remove('ink-card--flash');
     cardEl.classList.add('ink-card--flash');

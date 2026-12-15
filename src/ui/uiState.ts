@@ -1,8 +1,10 @@
-import { reactive } from 'vue';
+import { reactive, toRaw } from 'vue';
 import {
   BACKEND_TYPES,
   WORKFLOW_MODES,
   type BackendType,
+  type CharacterCard,
+  type InkframeChatMetadata,
   type LlmConnection,
   type SpeechEmotion,
   type StyleModeScope,
@@ -10,7 +12,11 @@ import {
   type WorkflowMode,
 } from '../core/types';
 import type { IconName, InkSelectOption } from './components';
+import { getChatId, tryGetStContext } from '../st/context';
 import {
+  activeChatIdRef,
+  chatSettings,
+  enqueueChatMetadataTransaction,
   saveChatSettings,
   saveSettings,
 } from '../state/settings';
@@ -95,48 +101,198 @@ export function isStyleModeScope(value: unknown): value is StyleModeScope {
   return value === 'all' || isWorkflowMode(value);
 }
 
-export type SettingsTabId =
+export type SettingsPrimaryTabId =
+  | 'settings'
   | 'connections'
   | 'profiles'
   | 'voice'
-  | 'presets'
   | 'characters'
-  | 'continuity'
-  | 'cleaning'
   | 'gallery'
-  | 'debug'
-  | 'settings';
+  | 'cleaning';
+
+export type SettingsTabId =
+  | SettingsPrimaryTabId
+  | 'presets'
+  | 'continuity'
+  | 'debug';
+
+export type ProfilesSubTab = 'profiles' | 'llm-presets' | 'style-presets';
+export type GallerySubTab = 'gallery' | 'continuity';
+export type CleaningSubTab = 'cleaning' | 'debug';
+export type VoiceSubTab = 'profiles' | 'strategy' | 'storage';
+export type ConnectionsFilter = 'all' | 'llm' | 'image' | 'tts';
 
 export interface SettingsNavItem {
-  id: SettingsTabId;
+  id: SettingsPrimaryTabId;
   label: string;
+  mobileLabel: string;
   icon: IconName;
 }
 
-export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
-  { id: 'connections', label: 'API 连接', icon: 'link' },
-  { id: 'profiles', label: '模型方案', icon: 'layers' },
-  { id: 'voice', label: '语音配音', icon: 'headphones' },
-  { id: 'presets', label: '预设库', icon: 'palette' },
-  { id: 'characters', label: '角色卡', icon: 'user' },
-  { id: 'continuity', label: '视觉账本', icon: 'git-branch' },
-  { id: 'cleaning', label: '标签清洗', icon: 'sliders' },
-  { id: 'gallery', label: '历史画廊', icon: 'image' },
-  { id: 'debug', label: '调试日志', icon: 'terminal' },
-  { id: 'settings', label: '通用设置', icon: 'settings' },
+export interface SettingsNavGroup {
+  id: 'overview' | 'creation' | 'assets';
+  label: string;
+  items: readonly SettingsNavItem[];
+}
+
+export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
+  {
+    id: 'overview',
+    label: '总览',
+    items: [
+      { id: 'settings', label: '总览与通用', mobileLabel: '总览', icon: 'settings' },
+      { id: 'connections', label: '连接管理', mobileLabel: '连接', icon: 'link' },
+    ],
+  },
+  {
+    id: 'creation',
+    label: '创作',
+    items: [
+      { id: 'profiles', label: '生图与预设', mobileLabel: '生图', icon: 'layers' },
+      { id: 'voice', label: '语音配音', mobileLabel: '语音', icon: 'headphones' },
+      { id: 'characters', label: '角色名录', mobileLabel: '角色', icon: 'user' },
+    ],
+  },
+  {
+    id: 'assets',
+    label: '资产与工具',
+    items: [
+      { id: 'gallery', label: '画廊与账本', mobileLabel: '画廊', icon: 'image' },
+      { id: 'cleaning', label: '清洗与日志', mobileLabel: '工具', icon: 'sliders' },
+    ],
+  },
 ] as const;
+
+export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = SETTINGS_NAV_GROUPS.flatMap(
+  (group) => group.items,
+);
 
 export const uiState = reactive<{
   open: boolean;
   activeTab: SettingsTabId;
+  profilesSubTab: ProfilesSubTab;
+  gallerySubTab: GallerySubTab;
+  cleaningSubTab: CleaningSubTab;
+  voiceSubTab: VoiceSubTab;
+  connectionsFilter: ConnectionsFilter;
 }>({
   open: false,
-  activeTab: 'connections',
+  activeTab: 'settings',
+  profilesSubTab: 'profiles',
+  gallerySubTab: 'gallery',
+  cleaningSubTab: 'cleaning',
+  voiceSubTab: 'profiles',
+  connectionsFilter: 'all',
 });
 
-export function openSettings(tab?: SettingsTabId): void {
+export function resolvePrimarySettingsTab(tab: SettingsTabId): SettingsPrimaryTabId {
+  if (tab === 'presets') return 'profiles';
+  if (tab === 'continuity') return 'gallery';
+  if (tab === 'debug') return 'cleaning';
+  return tab;
+}
+
+export function navigateSettings(tab: SettingsTabId, subTab?: string): void {
+  if (tab === 'presets') {
+    uiState.activeTab = 'profiles';
+    uiState.profilesSubTab =
+      subTab === 'style-presets' || subTab === 'profiles' || subTab === 'llm-presets'
+        ? subTab
+        : 'llm-presets';
+    return;
+  }
+  if (tab === 'continuity') {
+    uiState.activeTab = 'gallery';
+    uiState.gallerySubTab =
+      subTab === 'gallery' || subTab === 'continuity' ? subTab : 'continuity';
+    return;
+  }
+  if (tab === 'debug') {
+    uiState.activeTab = 'cleaning';
+    uiState.cleaningSubTab =
+      subTab === 'cleaning' || subTab === 'debug' ? subTab : 'debug';
+    return;
+  }
+
+  uiState.activeTab = tab;
+
+  if (tab === 'profiles') {
+    uiState.profilesSubTab =
+      subTab === 'llm-presets' || subTab === 'style-presets' || subTab === 'profiles'
+        ? subTab
+        : 'profiles';
+  } else if (tab === 'gallery') {
+    uiState.gallerySubTab =
+      subTab === 'continuity' || subTab === 'gallery' ? subTab : 'gallery';
+  } else if (tab === 'cleaning') {
+    uiState.cleaningSubTab =
+      subTab === 'debug' || subTab === 'cleaning' ? subTab : 'cleaning';
+  } else if (
+    tab === 'voice' &&
+    (subTab === 'profiles' || subTab === 'strategy' || subTab === 'storage')
+  ) {
+    uiState.voiceSubTab = subTab;
+  } else if (
+    tab === 'connections' &&
+    (subTab === 'all' || subTab === 'llm' || subTab === 'image' || subTab === 'tts')
+  ) {
+    uiState.connectionsFilter = subTab;
+  }
+}
+
+function isCurrentTabMatch(tab: SettingsTabId, subTab?: string): boolean {
+  const primary = resolvePrimarySettingsTab(uiState.activeTab);
+  if (tab === 'presets') {
+    const expectedSub: ProfilesSubTab =
+      subTab === 'style-presets' || subTab === 'profiles' || subTab === 'llm-presets'
+        ? subTab
+        : 'llm-presets';
+    const currentSub: ProfilesSubTab =
+      uiState.activeTab === 'presets' ? 'llm-presets' : uiState.profilesSubTab;
+    return primary === 'profiles' && currentSub === expectedSub;
+  }
+  if (tab === 'continuity') {
+    const expectedSub: GallerySubTab =
+      subTab === 'gallery' || subTab === 'continuity' ? subTab : 'continuity';
+    const currentSub: GallerySubTab =
+      uiState.activeTab === 'continuity' ? 'continuity' : uiState.gallerySubTab;
+    return primary === 'gallery' && currentSub === expectedSub;
+  }
+  if (tab === 'debug') {
+    const expectedSub: CleaningSubTab =
+      subTab === 'cleaning' || subTab === 'debug' ? subTab : 'debug';
+    const currentSub: CleaningSubTab =
+      uiState.activeTab === 'debug' ? 'debug' : uiState.cleaningSubTab;
+    return primary === 'cleaning' && currentSub === expectedSub;
+  }
+  if (primary !== tab) return false;
+  if (tab === 'profiles') {
+    const expectedSub = subTab ?? 'profiles';
+    const currentSub = uiState.activeTab === 'presets' ? 'llm-presets' : uiState.profilesSubTab;
+    return currentSub === expectedSub;
+  }
+  if (tab === 'gallery') {
+    const expectedSub = subTab ?? 'gallery';
+    const currentSub = uiState.activeTab === 'continuity' ? 'continuity' : uiState.gallerySubTab;
+    return currentSub === expectedSub;
+  }
+  if (tab === 'cleaning') {
+    const expectedSub = subTab ?? 'cleaning';
+    const currentSub = uiState.activeTab === 'debug' ? 'debug' : uiState.cleaningSubTab;
+    return currentSub === expectedSub;
+  }
+  if (tab === 'voice' && subTab) {
+    return uiState.voiceSubTab === subTab;
+  }
+  if (tab === 'connections' && subTab) {
+    return uiState.connectionsFilter === subTab;
+  }
+  return true;
+}
+
+export function openSettings(tab?: SettingsTabId, subTab?: string): void {
   if (tab) {
-    uiState.activeTab = tab;
+    navigateSettings(tab, subTab);
   }
   uiState.open = true;
 }
@@ -145,12 +301,12 @@ export function closeSettings(): void {
   uiState.open = false;
 }
 
-export function toggleSettings(tab?: SettingsTabId): void {
-  if (uiState.open && (!tab || uiState.activeTab === tab)) {
+export function toggleSettings(tab?: SettingsTabId, subTab?: string): void {
+  if (uiState.open && (!tab || isCurrentTabMatch(tab, subTab))) {
     closeSettings();
     return;
   }
-  openSettings(tab);
+  openSettings(tab, subTab);
 }
 
 export interface PersistNotifier {
@@ -162,13 +318,16 @@ export interface PersistNotifier {
  * Single source of truth for persisting global settings from UI pages.
  * Delegates validation and persistence to saveSettings(), catching missing ST context safely.
  */
-export function persistSettings(notify?: PersistNotifier): boolean {
+export function persistSettings(
+  notify?: PersistNotifier,
+  options?: { requireHost?: boolean },
+): boolean {
   try {
     saveSettings();
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes('SillyTavern 尚未就绪')) {
+    if (!options?.requireHost && message.includes('SillyTavern 尚未就绪')) {
       return true;
     }
     notify?.error?.(message);
@@ -176,10 +335,7 @@ export function persistSettings(notify?: PersistNotifier): boolean {
   }
 }
 
-/**
- * Single source of truth for persisting per-chat overrides from UI pages.
- */
-export async function persistChatSettings(notify?: PersistNotifier): Promise<boolean> {
+async function persistChatSettingsDirect(notify?: PersistNotifier): Promise<boolean> {
   try {
     await saveChatSettings();
     return true;
@@ -195,6 +351,140 @@ export async function persistChatSettings(notify?: PersistNotifier): Promise<boo
     notify?.error?.(message);
     return false;
   }
+}
+
+export type ChatOverrideField =
+  | 'autoSelectOverride'
+  | 'autoGenerateOverride'
+  | 'continuityOverride'
+  | 'ttsReadingModeOverride'
+  | 'ttsScriptModeOverride'
+  | 'autoTtsOverride';
+
+export type ChatOverridePatch = {
+  [K in ChatOverrideField]?: InkframeChatMetadata[K] | undefined;
+};
+
+export interface CommitChatOverridesOptions {
+  onCommitted?: (committedFields: readonly ChatOverrideField[]) => void;
+}
+
+interface ChatSessionSnapshot {
+  chatId: string;
+  metadataRef: Record<string, unknown> | undefined;
+}
+
+function captureChatSession(): ChatSessionSnapshot {
+  const ctx = tryGetStContext();
+  return {
+    chatId: ctx ? getChatId(ctx) : activeChatIdRef.value,
+    metadataRef: ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined,
+  };
+}
+
+function isSameChatSession(session: ChatSessionSnapshot): boolean {
+  const ctx = tryGetStContext();
+  const liveChatId = ctx ? getChatId(ctx) : activeChatIdRef.value;
+  if (liveChatId !== session.chatId) return false;
+  const liveMeta = ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined;
+  if (session.metadataRef !== undefined && liveMeta !== session.metadataRef) return false;
+  return true;
+}
+
+/**
+ * Serializes any read-modify-persist-rollback transaction on `chatSettings` per chat session.
+ * Shared across overrides and chat-scoped characters so no two UI
+ * surfaces can interleave `chatSettings` mutations with `saveChatSettings()` rollbacks.
+ */
+export function enqueueChatSettingsMutation<T>(
+  task: (persistDirect: (notify?: PersistNotifier) => Promise<boolean>) => Promise<T> | T,
+): Promise<T> {
+  return enqueueChatMetadataTransaction(async () => task(persistChatSettingsDirect));
+}
+
+export function commitChatCharacterImage(
+  card: CharacterCard,
+  field: 'avatarImage' | 'referenceImage',
+  path: string,
+  notify?: PersistNotifier,
+): Promise<boolean> {
+  const session = captureChatSession();
+  return enqueueChatSettingsMutation(async (persistDirect) => {
+    if (!isSameChatSession(session) || !chatSettings.characters.includes(card)) {
+      notify?.warning?.('聊天或角色卡已变化，请重新选择');
+      return false;
+    }
+    const present = Object.hasOwn(card, field), previous = card[field];
+    card[field] = path;
+    if (await persistDirect(notify)) return true;
+    if (present) card[field] = previous;
+    else delete card[field];
+    return false;
+  });
+}
+
+/**
+ * Single source of truth for writing, persisting, and atomically rolling back
+ * per-chat overrides across all UI entry points (SettingsPage, VoicePage, FloorStage).
+ * Serializes mutations per chat session in FIFO order so concurrent edits or late failures
+ * can never desynchronize reactive `chatSettings` and host `chatMetadata`.
+ */
+export function commitChatOverrides(
+  patch: ChatOverridePatch,
+  notify?: PersistNotifier,
+  options?: CommitChatOverridesOptions,
+): Promise<boolean> {
+  const fields = (Object.keys(patch) as ChatOverrideField[]).filter((key) =>
+    Object.hasOwn(patch, key),
+  );
+  if (fields.length === 0) return Promise.resolve(true);
+
+  const session = captureChatSession();
+  return enqueueChatSettingsMutation(async (persistDirect) => {
+    if (!isSameChatSession(session)) {
+      return false;
+    }
+
+    const previousValues = fields.map((key) => ({
+      key,
+      present: Object.hasOwn(chatSettings, key),
+      value: chatSettings[key],
+    }));
+
+    for (const key of fields) {
+      const nextValue = patch[key];
+      if (nextValue === undefined) {
+        delete chatSettings[key];
+      } else {
+        (chatSettings as Record<string, unknown>)[key] = nextValue;
+      }
+    }
+
+    const saved = await persistDirect(notify);
+    const sameSession = isSameChatSession(session);
+
+    if (saved) {
+      if (sameSession) {
+        try {
+          options?.onCommitted?.(fields);
+        } catch {
+          // Side-effect errors must never break persistence resolution or leave callers hanging.
+        }
+      }
+      return true;
+    }
+
+    if (sameSession) {
+      for (const prev of previousValues) {
+        if (prev.present && prev.value !== undefined) {
+          (chatSettings as Record<string, unknown>)[prev.key] = prev.value;
+        } else {
+          delete chatSettings[prev.key];
+        }
+      }
+    }
+    return false;
+  });
 }
 
 export function createUid(prefix: string): string {

@@ -62,6 +62,27 @@ let audio: HTMLAudioElement | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let gapUntil = 0, gapRemaining: number | undefined;
 let revision = 0, playAttempt = 0;
+let frame: number | undefined;
+
+function cancelFrame(): void {
+  if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+  frame = undefined;
+}
+
+function syncTime(element: HTMLAudioElement) {
+  state.currentTime = element.currentTime || 0;
+  state.duration = Number.isFinite(element.duration) ? element.duration : 0;
+}
+
+function followAudio(element: HTMLAudioElement, attempt: number) {
+  if (typeof requestAnimationFrame !== 'function') return;
+  const tick = () => {
+    if (attempt !== playAttempt || audio !== element || state.status !== 'playing') return;
+    syncTime(element);
+    if (attempt === playAttempt) frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+}
 
 function refreshPrefetch(): void {
   state.prefetchingSegmentIds = [...slots].filter(([id, slot]) => id !== state.currentSegmentId && slot.pending).map(([id]) => id);
@@ -120,6 +141,7 @@ function request(list: PlaylistOptions, id: string): Slot {
 }
 
 function detach(): void {
+  cancelFrame();
   revision++;
   playAttempt++;
   clearTimeout(timer);
@@ -174,7 +196,10 @@ async function startAudio(propagate: boolean): Promise<void> {
   if (!validate(playlist, propagate)) return;
   try {
     await audio.play();
-    if (attempt === playAttempt) state.status = 'playing';
+    if (attempt === playAttempt) {
+      state.status = 'playing';
+      followAudio(audio, attempt);
+    }
   } catch (error) {
     if (attempt !== playAttempt) return;
     if ((error as { name?: string })?.name !== 'NotAllowedError') {
@@ -234,17 +259,14 @@ async function switchTo(index: number, propagate = false): Promise<void> {
   if (token !== revision || !validate(list, propagate)) return;
   try {
     const element = audio = factory();
-    const syncTime = () => {
-      if (token !== revision) return;
-      state.currentTime = element.currentTime || 0;
-      state.duration = Number.isFinite(element.duration) ? element.duration : 0;
+    element.ontimeupdate = element.onloadedmetadata = element.ondurationchange = () => {
+      if (token === revision) syncTime(element);
     };
-    element.ontimeupdate = element.onloadedmetadata = element.ondurationchange = syncTime;
     element.onended = () => { if (token === revision) ended(); };
     element.onerror = () => { if (token === revision) fail(new Error('音频加载或解码失败')); };
     element.src = source.url;
     element.playbackRate = state.playbackRate;
-    syncTime();
+    syncTime(element);
   } catch (error) { return handleError(error); }
   if (state.status !== 'paused') await startAudio(propagate);
 }
@@ -261,6 +283,7 @@ export async function playPlaylist(options: PlaylistOptions): Promise<void> {
 
 export function pause(): void {
   if (!playlist || state.status === 'paused') return;
+  cancelFrame();
   playAttempt++;
   if (audio && state.currentSegmentId && !slots.has(state.currentSegmentId)) detach();
   else audio?.pause();

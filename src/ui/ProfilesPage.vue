@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import {
   DEFAULT_SIZE_DIMENSIONS,
   NAI_MODEL_IDS,
@@ -217,6 +217,99 @@ const coverUploading = ref(false);
 const coverPickerOpen = ref(false);
 const previewGenerating = ref(false);
 const brokenCovers = reactive<Record<string, boolean>>({});
+const backendAdvancedOpen = ref(false);
+const coverAdvancedOpen = ref(false);
+
+const NAI_SAMPLER_SHORT_LABELS: Record<NaiSampler, string> = {
+  k_euler_ancestral: 'Euler A',
+  k_euler: 'Euler',
+  k_dpmpp_2s_ancestral: 'DPM++ 2S A',
+  k_dpmpp_2m: 'DPM++ 2M',
+  k_dpmpp_2m_sde: 'DPM++ 2M SDE',
+  k_dpmpp_sde: 'DPM++ SDE',
+  ddim: 'DDIM',
+};
+
+const NAI_SCHEDULE_SHORT_LABELS: Record<NaiNoiseSchedule, string> = {
+  karras: 'Karras',
+  native: 'Native',
+  exponential: 'Exponential',
+  polyexponential: 'Polyexponential',
+};
+
+const naiAdvancedSummary = computed(() => {
+  const draft = profileDraft.value;
+  if (!draft) return '';
+  const steps = isV5MediumModel.value ? '14' : draft.naiSteps.trim() || '23';
+  const scale = draft.naiScale.trim() || '5';
+  const samplerKey = isV5MediumModel.value ? 'k_euler_ancestral' : draft.naiSampler;
+  const sampler = NAI_SAMPLER_SHORT_LABELS[samplerKey] ?? samplerKey;
+  const schedule = NAI_SCHEDULE_SHORT_LABELS[draft.naiNoiseSchedule] ?? draft.naiNoiseSchedule;
+  const parts = [`${steps} 步`, `CFG ${scale}`, sampler, schedule];
+  if (draft.naiSeed.trim()) parts.push('固定种子');
+  if (draft.naiUseCharCaptions) parts.push(draft.naiUseCoords ? '多角色+坐标' : '多角色');
+  return parts.join(' · ');
+});
+
+const openaiAdvancedSummary = computed(() => {
+  const draft = profileDraft.value;
+  if (!draft) return '';
+  const sizeLabel =
+    draft.openaiSizeParam === 'aspect_ratio'
+      ? 'aspect_ratio'
+      : draft.openaiSizeParam === 'none'
+        ? '不传画幅'
+        : 'size';
+  const parts = [sizeLabel];
+  if (draft.openaiApiMode === 'images') {
+    const fmt =
+      draft.openaiResponseFormat === 'b64_json'
+        ? 'b64_json'
+        : draft.openaiResponseFormat === 'url'
+          ? 'url'
+          : '自动响应';
+    parts.push(fmt);
+  } else {
+    parts.push(draft.openaiStream ? '流式' : '非流式');
+  }
+  if (draft.openaiQuality.trim()) parts.push(`画质 ${draft.openaiQuality.trim()}`);
+  if (draft.openaiExtraBodyJson.trim()) parts.push('含附加参数');
+  return parts.join(' · ');
+});
+
+const isOpenAiAdvancedOpen = computed(
+  () =>
+    backendAdvancedOpen.value ||
+    openaiExtraBodyHasSecrets.value ||
+    openaiExtraBodyValidation.value.status === 'error',
+);
+
+const isCoverBoxOpen = computed(
+  () =>
+    coverAdvancedOpen.value ||
+    previewGenerating.value ||
+    coverUploading.value ||
+    coverPickerOpen.value,
+);
+
+const coverBoxSummary = computed(() => {
+  const draft = profileDraft.value;
+  if (!draft) return '';
+  if (previewGenerating.value) return '试画中…';
+  if (coverUploading.value) return '上传中…';
+  if (coverPickerOpen.value) return '从画廊选图中…';
+  if (hasValidCover(draft.coverImage)) return '已设封面';
+  return '未设封面';
+});
+
+function toggleCoverBox(): void {
+  if (isCoverBoxOpen.value) {
+    coverAdvancedOpen.value = false;
+    coverPickerOpen.value = false;
+  } else {
+    coverAdvancedOpen.value = true;
+  }
+}
 
 let fetchModelsToken = 0;
 let fetchModelsAbortController: AbortController | null = null;
@@ -346,6 +439,12 @@ const workflowHasSecrets = computed(() => {
 const openaiExtraBodyHasSecrets = computed(() => {
   const raw = profileDraft.value?.openaiExtraBodyJson ?? '';
   return raw.trim().length > 0 && containsSecretText(raw);
+});
+
+watch(openaiExtraBodyHasSecrets, (hasSecrets) => {
+  if (hasSecrets) {
+    backendAdvancedOpen.value = true;
+  }
 });
 
 const openaiExtraBodyValidation = computed<{ status: 'empty' | 'ok' | 'error'; message: string }>(() => {
@@ -498,6 +597,7 @@ function handleBackendChange(nextBackend: BackendType): void {
   invalidateCoverUpload();
   bumpCoverActionToken();
   cancelPreviewGeneration(false);
+  backendAdvancedOpen.value = false;
   draft.backendType = nextBackend;
   fetchedOpenAiModels.value = [];
   if (nextBackend === 'nai') {
@@ -567,6 +667,8 @@ function cancelProfileEdit(): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   resetCoverTransientState();
+  backendAdvancedOpen.value = false;
+  coverAdvancedOpen.value = false;
   fetchedOpenAiModels.value = [];
   profileDraft.value = null;
 }
@@ -653,6 +755,8 @@ function startCreateProfile(): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   resetCoverTransientState();
+  backendAdvancedOpen.value = false;
+  coverAdvancedOpen.value = false;
   fetchedOpenAiModels.value = [];
   const defaultNaiConn = settings.imageConnections.find((c) => c.type === 'nai');
   const defaultLlmPreset = settings.llmPresets.find((p) =>
@@ -703,6 +807,8 @@ function startEditProfile(profile: ModelProfile): void {
   workflowFileToken += 1;
   invalidateFetchOpenAiModels();
   resetCoverTransientState();
+  backendAdvancedOpen.value = false;
+  coverAdvancedOpen.value = false;
   fetchedOpenAiModels.value = [];
   const nai = profile.naiParams;
   const openai = profile.openaiParams;
@@ -794,10 +900,12 @@ function buildDraftProfileSnapshot(options?: { forPreview?: boolean }): ModelPro
       return null;
     }
     if (openaiExtraBodyHasSecrets.value) {
+      backendAdvancedOpen.value = true;
       toast.error('附加请求参数包含疑似密钥字段，请移除后再保存');
       return null;
     }
     if (openaiExtraBodyValidation.value.status === 'error') {
+      backendAdvancedOpen.value = true;
       toast.error(openaiExtraBodyValidation.value.message || '附加请求参数格式有误');
       return null;
     }
@@ -831,6 +939,7 @@ function buildDraftProfileSnapshot(options?: { forPreview?: boolean }): ModelPro
         candidateSeed < 0 ||
         candidateSeed > 4294967295
       ) {
+        backendAdvancedOpen.value = true;
         toast.error('固定种子需为 0 ~ 4294967295 的整数，留空表示随机');
         return null;
       }
@@ -1050,6 +1159,28 @@ function saveProfileDraft(): void {
   cancelProfileEdit();
 }
 
+function setDefaultProfile(profile: ModelProfile): void {
+  if (profile.mode === 'comic') {
+    if (settings.comicProfileId === profile.id) return;
+    const previous = settings.comicProfileId;
+    settings.comicProfileId = profile.id;
+    if (!persistSettings(toast)) {
+      settings.comicProfileId = previous;
+      return;
+    }
+    toast.success(`已设「${profile.name}」为默认漫画方案`);
+    return;
+  }
+  if (settings.activeProfileId === profile.id) return;
+  const previous = settings.activeProfileId;
+  settings.activeProfileId = profile.id;
+  if (!persistSettings(toast)) {
+    settings.activeProfileId = previous;
+    return;
+  }
+  toast.success(`已设「${profile.name}」为默认单图方案`);
+}
+
 async function deleteProfile(profile: ModelProfile): Promise<void> {
   const accepted = await confirm({
     title: '删除模型方案',
@@ -1188,10 +1319,10 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
               >
                 默认漫画
               </span>
-              <span class="ink-badge ink-badge--info" data-ink-badge="profile-mode">
+              <span class="ink-meta-tag" data-ink-badge="profile-mode">
                 {{ formatWorkflowModeLabel(profile.mode) }}
               </span>
-              <span class="ink-badge ink-badge--info" data-ink-badge="profile-backend">
+              <span class="ink-meta-tag" data-ink-badge="profile-backend">
                 {{ formatBackendLabel(profile.backendType) }}
               </span>
               <span
@@ -1217,6 +1348,18 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           </div>
 
           <div class="ink-list-actions">
+            <InkButton
+              v-if="
+                (profile.mode === 'illustration' && settings.activeProfileId !== profile.id) ||
+                (profile.mode === 'comic' && settings.comicProfileId !== profile.id)
+              "
+              variant="ghost"
+              size="sm"
+              data-ink-action="set-default-profile"
+              @click="setDefaultProfile(profile)"
+            >
+              <span>设为默认</span>
+            </InkButton>
             <InkButton
               variant="ghost"
               size="sm"
@@ -1358,115 +1501,6 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
         />
       </div>
 
-      <!-- Profile Cover Preview Section -->
-      <div class="ink-media-field" data-ink-profile-cover-editor>
-        <span class="ink-field-label">方案预览</span>
-        <div class="ink-media-editor-row">
-          <div class="ink-media-thumb ink-media-thumb--cover">
-            <img
-              v-if="hasValidCover(profileDraft.coverImage)"
-              :src="profileDraft.coverImage"
-              :alt="profileDraft.name"
-              @error="markCoverBroken(profileDraft.coverImage)"
-            />
-            <div v-else class="ink-media-thumb-empty">
-              <SvgIcon name="layers" :size="20" />
-              <span>暂无预览</span>
-            </div>
-          </div>
-
-          <div class="ink-media-actions">
-            <InkButton
-              variant="secondary"
-              size="sm"
-              :loading="coverUploading"
-              data-ink-action="upload-profile-cover"
-              @click="coverUploadInput?.click()"
-            >
-              <SvgIcon name="upload" :size="13" />
-              <span>上传</span>
-            </InkButton>
-            <input
-              ref="coverUploadInput"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              class="ink-sr-file-input"
-              data-ink-input="profile-cover-file"
-              @change="handleCoverFileChange"
-            />
-
-            <InkButton
-              variant="secondary"
-              size="sm"
-              data-ink-action="pick-profile-cover"
-              @click="toggleCoverPicker"
-            >
-              <SvgIcon name="image" :size="13" />
-              <span>从画廊选</span>
-            </InkButton>
-
-            <InkButton
-              v-if="!previewGenerating"
-              variant="secondary"
-              size="sm"
-              data-ink-action="preview-profile-cover"
-              @click="handleGenerateProfilePreview"
-            >
-              <SvgIcon name="sparkles" :size="13" />
-              <span>试画</span>
-            </InkButton>
-            <InkButton
-              v-else
-              variant="danger"
-              size="sm"
-              data-ink-action="cancel-profile-preview"
-              @click="cancelPreviewGeneration(true)"
-            >
-              <span class="ink-spinner" aria-hidden="true" />
-              <span>取消试画</span>
-            </InkButton>
-
-            <InkButton
-              v-if="profileDraft.coverImage"
-              variant="ghost"
-              size="sm"
-              data-ink-action="remove-profile-cover"
-              @click="removeDraftCover"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>移除</span>
-            </InkButton>
-          </div>
-        </div>
-
-        <!-- Inline History Picker -->
-        <div
-          v-if="coverPickerOpen"
-          class="ink-history-picker"
-          data-ink-gallery-picker="profile-cover"
-        >
-          <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
-          <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
-            画廊暂无可用图片
-          </div>
-          <div v-else class="ink-history-picker-grid">
-            <button
-              v-for="entry in imageHistoryEntries"
-              :key="entry.id"
-              type="button"
-              class="ink-history-picker-item"
-              :class="{
-                'ink-history-picker-item--selected': profileDraft.coverImage === entry.path,
-              }"
-              :data-ink-picker-entry-id="entry.id"
-              @click="pickCoverFromHistory(entry.path)"
-            >
-              <img :src="entry.path" :alt="entry.profileName || '历史图'" loading="lazy" />
-            </button>
-          </div>
-        </div>
-      </div>
-
       <!-- Fixed Size / Aspect Preset -->
       <div class="ink-editor-subblock">
         <h5 class="ink-editor-subtitle">默认画幅</h5>
@@ -1539,113 +1573,133 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           </div>
         </div>
 
-        <div class="ink-editor-grid ink-editor-grid--3">
-          <InkInput
-            v-model="profileDraft.naiSteps"
-            type="number"
-            label="步数 (Steps)"
-            :min="1"
-            :max="50"
-            :disabled="isV5MediumModel"
-            :hint="isV5MediumModel ? '性能版锁定 14' : '推荐 23 ~ 28'"
-            data-ink-input="nai-steps"
-          />
-          <InkInput
-            v-model="profileDraft.naiScale"
-            type="number"
-            label="引导 (CFG)"
-            :min="0"
-            :max="100"
-            step="0.5"
-            hint="推荐 5 ~ 6"
-            data-ink-input="nai-scale"
-          />
-          <InkInput
-            v-model="profileDraft.naiCfgRescale"
-            type="number"
-            label="CFG Rescale"
-            :min="0"
-            :max="1"
-            step="0.05"
-            :disabled="isV5MediumModel"
-            :hint="isV5MediumModel ? '性能版锁定 0' : '0 ~ 1'"
-            data-ink-input="nai-cfg-rescale"
-          />
+        <div class="ink-advanced-box" data-ink-advanced="nai">
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="backendAdvancedOpen ? 'true' : 'false'"
+            data-ink-advanced-trigger="nai"
+            @click="backendAdvancedOpen = !backendAdvancedOpen"
+          >
+            <span>后端高级参数 · {{ naiAdvancedSummary }}</span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': backendAdvancedOpen }"
+            />
+          </button>
+
+          <div v-if="backendAdvancedOpen" class="ink-advanced-body">
+            <div class="ink-editor-grid ink-editor-grid--3">
+              <InkInput
+                v-model="profileDraft.naiSteps"
+                type="number"
+                label="步数 (Steps)"
+                :min="1"
+                :max="50"
+                :disabled="isV5MediumModel"
+                :hint="isV5MediumModel ? '性能版锁定 14' : '推荐 23 ~ 28'"
+                data-ink-input="nai-steps"
+              />
+              <InkInput
+                v-model="profileDraft.naiScale"
+                type="number"
+                label="引导 (CFG)"
+                :min="0"
+                :max="100"
+                step="0.5"
+                hint="推荐 5 ~ 6"
+                data-ink-input="nai-scale"
+              />
+              <InkInput
+                v-model="profileDraft.naiCfgRescale"
+                type="number"
+                label="CFG Rescale"
+                :min="0"
+                :max="1"
+                step="0.05"
+                :disabled="isV5MediumModel"
+                :hint="isV5MediumModel ? '性能版锁定 0' : '0 ~ 1'"
+                data-ink-input="nai-cfg-rescale"
+              />
+            </div>
+
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkSelect
+                :model-value="profileDraft.naiSampler"
+                :options="NAI_SAMPLER_OPTIONS"
+                label="采样器"
+                :disabled="isV5MediumModel"
+                :hint="isV5MediumModel ? '性能版锁定 k_euler_ancestral' : undefined"
+                data-ink-select="nai-sampler"
+                @update:model-value="(val) => { if (profileDraft) profileDraft.naiSampler = val as NaiSampler; }"
+              />
+              <InkSelect
+                :model-value="profileDraft.naiNoiseSchedule"
+                :options="NAI_SCHEDULE_OPTIONS"
+                label="噪声调度"
+                hint="默认推荐 Karras"
+                data-ink-select="nai-schedule"
+                @update:model-value="(val) => { if (profileDraft) profileDraft.naiNoiseSchedule = val as NaiNoiseSchedule; }"
+              />
+            </div>
+
+            <InkInput
+              v-model="profileDraft.naiSeed"
+              type="number"
+              label="固定种子"
+              placeholder="留空随机"
+              :min="0"
+              :max="4294967295"
+              hint="0 ~ 4294967295 整数"
+              data-ink-input="nai-seed"
+            />
+
+            <InkSwitch
+              :model-value="profileDraft.naiUseCharCaptions"
+              label="多角色分栏"
+              description="V4.5 最多 6 人，V5 最多 22 人"
+              data-ink-switch="nai-char-captions"
+              @update:model-value="handleNaiUseCharCaptionsChange"
+            />
+
+            <InkSwitch
+              :model-value="profileDraft.naiUseCoords"
+              label="角色位置"
+              :disabled="!profileDraft.naiUseCharCaptions"
+              :description="
+                (isV5Model ? 'V5 自由坐标定位' : 'V4.5 5×5 网格定位') +
+                (!profileDraft.naiUseCharCaptions ? '（需开启多角色分栏）' : '')
+              "
+              data-ink-switch="nai-use-coords"
+              @update:model-value="handleNaiUseCoordsChange"
+            />
+
+            <InkSwitch
+              v-model="profileDraft.naiDecrisper"
+              label="Decrisper"
+              description="动态阈值，防高 CFG 过曝与炸图"
+              data-ink-switch="nai-decrisper"
+            />
+
+            <InkSwitch
+              v-model="profileDraft.naiVarietyBoost"
+              label="多样性增强 (Variety+)"
+              :disabled="isV5Model"
+              :description="isV5Model ? '仅 V4.5 支持' : '高噪步跳过 CFG，增加构图变化'"
+              data-ink-switch="nai-variety-boost"
+            />
+
+            <InkSwitch
+              v-model="profileDraft.naiLegacyUc"
+              label="旧版负面词 (Legacy UC)"
+              :disabled="isV5Model"
+              :description="isV5Model ? '仅 V4.5 支持' : '兼容 V4 旧版负面词解析'"
+              data-ink-switch="nai-legacy-uc"
+            />
+          </div>
         </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkSelect
-            :model-value="profileDraft.naiSampler"
-            :options="NAI_SAMPLER_OPTIONS"
-            label="采样器"
-            :disabled="isV5MediumModel"
-            :hint="isV5MediumModel ? '性能版锁定 k_euler_ancestral' : undefined"
-            data-ink-select="nai-sampler"
-            @update:model-value="(val) => { if (profileDraft) profileDraft.naiSampler = val as NaiSampler; }"
-          />
-          <InkSelect
-            :model-value="profileDraft.naiNoiseSchedule"
-            :options="NAI_SCHEDULE_OPTIONS"
-            label="噪声调度"
-            hint="默认推荐 Karras"
-            data-ink-select="nai-schedule"
-            @update:model-value="(val) => { if (profileDraft) profileDraft.naiNoiseSchedule = val as NaiNoiseSchedule; }"
-          />
-        </div>
-
-        <InkInput
-          v-model="profileDraft.naiSeed"
-          type="number"
-          label="固定种子"
-          placeholder="留空随机"
-          :min="0"
-          :max="4294967295"
-          hint="0 ~ 4294967295 整数"
-          data-ink-input="nai-seed"
-        />
-
-        <InkSwitch
-          :model-value="profileDraft.naiUseCharCaptions"
-          label="多角色分栏"
-          description="V4.5 最多 6 人，V5 最多 22 人"
-          data-ink-switch="nai-char-captions"
-          @update:model-value="handleNaiUseCharCaptionsChange"
-        />
-
-        <InkSwitch
-          :model-value="profileDraft.naiUseCoords"
-          label="角色位置"
-          :disabled="!profileDraft.naiUseCharCaptions"
-          :description="
-            (isV5Model ? 'V5 自由坐标定位' : 'V4.5 5×5 网格定位') +
-            (!profileDraft.naiUseCharCaptions ? '（需开启多角色分栏）' : '')
-          "
-          data-ink-switch="nai-use-coords"
-          @update:model-value="handleNaiUseCoordsChange"
-        />
-
-        <InkSwitch
-          v-model="profileDraft.naiDecrisper"
-          label="Decrisper"
-          description="动态阈值，防高 CFG 过曝与炸图"
-          data-ink-switch="nai-decrisper"
-        />
-
-        <InkSwitch
-          v-model="profileDraft.naiVarietyBoost"
-          label="多样性增强 (Variety+)"
-          :disabled="isV5Model"
-          :description="isV5Model ? '仅 V4.5 支持' : '高噪步跳过 CFG，增加构图变化'"
-          data-ink-switch="nai-variety-boost"
-        />
-
-        <InkSwitch
-          v-model="profileDraft.naiLegacyUc"
-          label="旧版负面词 (Legacy UC)"
-          :disabled="isV5Model"
-          :description="isV5Model ? '仅 V4.5 支持' : '兼容 V4 旧版负面词解析'"
-          data-ink-switch="nai-legacy-uc"
-        />
       </div>
 
       <!-- OpenAI-Compatible Image Specific Settings -->
@@ -1739,70 +1793,90 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           @update:model-value="(val) => { if (profileDraft) profileDraft.openaiModel = String(val); }"
         />
 
-        <div class="ink-field">
-          <span class="ink-field-label">画幅传参方式</span>
-          <div class="ink-segmented" role="radiogroup" aria-label="画幅传参方式">
-            <button
-              v-for="item in OPENAI_SIZE_PARAM_ITEMS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': profileDraft.openaiSizeParam === item.value }"
-              :data-ink-openai-size-param="item.value"
-              @click="profileDraft.openaiSizeParam = item.value"
+        <div class="ink-advanced-box" data-ink-advanced="openai">
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="isOpenAiAdvancedOpen ? 'true' : 'false'"
+            data-ink-advanced-trigger="openai"
+            @click="backendAdvancedOpen = !isOpenAiAdvancedOpen"
+          >
+            <span>后端高级参数 · {{ openaiAdvancedSummary }}</span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': isOpenAiAdvancedOpen }"
+            />
+          </button>
+
+          <div v-if="isOpenAiAdvancedOpen" class="ink-advanced-body">
+            <div class="ink-field">
+              <span class="ink-field-label">画幅传参方式</span>
+              <div class="ink-segmented" role="radiogroup" aria-label="画幅传参方式">
+                <button
+                  v-for="item in OPENAI_SIZE_PARAM_ITEMS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': profileDraft.openaiSizeParam === item.value }"
+                  :data-ink-openai-size-param="item.value"
+                  @click="profileDraft.openaiSizeParam = item.value"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkSelect
+                v-if="profileDraft.openaiApiMode === 'images'"
+                :model-value="profileDraft.openaiResponseFormat"
+                :options="OPENAI_RESPONSE_FORMAT_OPTIONS"
+                label="响应格式"
+                data-ink-select="openai-response-format"
+                @update:model-value="(val) => { if (profileDraft) profileDraft.openaiResponseFormat = val as OpenAiImageResponseFormat; }"
+              />
+              <InkInput
+                v-model="profileDraft.openaiQuality"
+                label="画质 / 分辨率（可选）"
+                placeholder="例如：high / hd / 2K，留空不传"
+                data-ink-input="openai-quality"
+              />
+            </div>
+
+            <InkSwitch
+              v-if="profileDraft.openaiApiMode === 'chat'"
+              v-model="profileDraft.openaiStream"
+              label="流式接收 (stream)"
+              description="部分 Chat 中转站需开启流式防超时"
+              data-ink-switch="openai-stream"
+            />
+
+            <div
+              v-if="openaiExtraBodyHasSecrets"
+              class="ink-callout ink-callout--danger"
+              role="alert"
+              data-ink-openai-secret-warning
             >
-              {{ item.label }}
-            </button>
+              <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+              <div class="ink-callout-body">
+                <span>检测到疑似密钥字段，请移除后再保存（密钥应在「API 连接」单独填写）。</span>
+              </div>
+            </div>
+
+            <InkTextarea
+              v-model="profileDraft.openaiExtraBodyJson"
+              label="附加请求参数 JSON（可选）"
+              placeholder='{"style": "vivid"}'
+              monospace
+              :rows="4"
+              :error="openaiExtraBodyValidation.status === 'error' ? openaiExtraBodyValidation.message : undefined"
+              :hint="openaiExtraBodyValidation.status !== 'error' ? openaiExtraBodyValidation.message : undefined"
+              data-ink-input="openai-extra-body"
+            />
           </div>
         </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkSelect
-            v-if="profileDraft.openaiApiMode === 'images'"
-            :model-value="profileDraft.openaiResponseFormat"
-            :options="OPENAI_RESPONSE_FORMAT_OPTIONS"
-            label="响应格式"
-            data-ink-select="openai-response-format"
-            @update:model-value="(val) => { if (profileDraft) profileDraft.openaiResponseFormat = val as OpenAiImageResponseFormat; }"
-          />
-          <InkInput
-            v-model="profileDraft.openaiQuality"
-            label="画质 / 分辨率（可选）"
-            placeholder="例如：high / hd / 2K，留空不传"
-            data-ink-input="openai-quality"
-          />
-        </div>
-
-        <InkSwitch
-          v-if="profileDraft.openaiApiMode === 'chat'"
-          v-model="profileDraft.openaiStream"
-          label="流式接收 (stream)"
-          description="部分 Chat 中转站需开启流式防超时"
-          data-ink-switch="openai-stream"
-        />
-
-        <div
-          v-if="openaiExtraBodyHasSecrets"
-          class="ink-callout ink-callout--danger"
-          role="alert"
-          data-ink-openai-secret-warning
-        >
-          <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
-          <div class="ink-callout-body">
-            <span>检测到疑似密钥字段，请移除后再保存（密钥应在「API 连接」单独填写）。</span>
-          </div>
-        </div>
-
-        <InkTextarea
-          v-model="profileDraft.openaiExtraBodyJson"
-          label="附加请求参数 JSON（可选）"
-          placeholder='{"style": "vivid"}'
-          monospace
-          :rows="4"
-          :error="openaiExtraBodyValidation.status === 'error' ? openaiExtraBodyValidation.message : undefined"
-          :hint="openaiExtraBodyValidation.status !== 'error' ? openaiExtraBodyValidation.message : undefined"
-          data-ink-input="openai-extra-body"
-        />
       </div>
 
       <!-- ComfyUI Workflow Editor -->
@@ -1864,11 +1938,137 @@ async function handleWorkflowFileChange(event: Event): Promise<void> {
           label="API 格式工作流内容"
           placeholder='{"3": {"class_type": "KSampler", "inputs": {"seed": "%seed%"}}}'
           monospace
-          :rows="10"
+          :rows="7"
           :error="workflowValidation.status === 'error' ? workflowValidation.message : undefined"
           :hint="workflowValidation.status !== 'error' ? workflowValidation.message : undefined"
           data-ink-input="comfy-workflow"
         />
+      </div>
+
+      <!-- Collapsible Profile Cover Preview Section -->
+      <div class="ink-advanced-box" data-ink-profile-cover-editor data-ink-advanced="profile-cover">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="isCoverBoxOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="profile-cover"
+          @click="toggleCoverBox"
+        >
+          <span>方案预览（封面图） · {{ coverBoxSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': isCoverBoxOpen }"
+          />
+        </button>
+
+        <div v-if="isCoverBoxOpen" class="ink-advanced-body">
+          <div class="ink-media-editor-row">
+            <div class="ink-media-thumb ink-media-thumb--cover">
+              <img
+                v-if="hasValidCover(profileDraft.coverImage)"
+                :src="profileDraft.coverImage"
+                :alt="profileDraft.name"
+                @error="markCoverBroken(profileDraft.coverImage)"
+              />
+              <div v-else class="ink-media-thumb-empty">
+                <SvgIcon name="layers" :size="20" />
+                <span>暂无预览</span>
+              </div>
+            </div>
+
+            <div class="ink-media-actions">
+              <InkButton
+                variant="secondary"
+                size="sm"
+                :loading="coverUploading"
+                data-ink-action="upload-profile-cover"
+                @click="coverUploadInput?.click()"
+              >
+                <SvgIcon name="upload" :size="13" />
+                <span>上传</span>
+              </InkButton>
+              <input
+                ref="coverUploadInput"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                class="ink-sr-file-input"
+                data-ink-input="profile-cover-file"
+                @change="handleCoverFileChange"
+              />
+
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="pick-profile-cover"
+                @click="toggleCoverPicker"
+              >
+                <SvgIcon name="image" :size="13" />
+                <span>从画廊选</span>
+              </InkButton>
+
+              <InkButton
+                v-if="!previewGenerating"
+                variant="secondary"
+                size="sm"
+                data-ink-action="preview-profile-cover"
+                @click="handleGenerateProfilePreview"
+              >
+                <SvgIcon name="sparkles" :size="13" />
+                <span>试画</span>
+              </InkButton>
+              <InkButton
+                v-else
+                variant="danger"
+                size="sm"
+                data-ink-action="cancel-profile-preview"
+                @click="cancelPreviewGeneration(true)"
+              >
+                <span class="ink-spinner" aria-hidden="true" />
+                <span>取消试画</span>
+              </InkButton>
+
+              <InkButton
+                v-if="profileDraft.coverImage"
+                variant="ghost"
+                size="sm"
+                data-ink-action="remove-profile-cover"
+                @click="removeDraftCover"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>移除</span>
+              </InkButton>
+            </div>
+          </div>
+
+          <!-- Inline History Picker -->
+          <div
+            v-if="coverPickerOpen"
+            class="ink-history-picker"
+            data-ink-gallery-picker="profile-cover"
+          >
+            <div v-if="imageHistoryLoading" class="ink-history-picker-empty">加载画廊中…</div>
+            <div v-else-if="imageHistoryEntries.length === 0" class="ink-history-picker-empty">
+              画廊暂无可用图片
+            </div>
+            <div v-else class="ink-history-picker-grid">
+              <button
+                v-for="entry in imageHistoryEntries"
+                :key="entry.id"
+                type="button"
+                class="ink-history-picker-item"
+                :class="{
+                  'ink-history-picker-item--selected': profileDraft.coverImage === entry.path,
+                }"
+                :data-ink-picker-entry-id="entry.id"
+                @click="pickCoverFromHistory(entry.path)"
+              >
+                <img :src="entry.path" :alt="entry.profileName || '历史图'" loading="lazy" />
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <template #footer>

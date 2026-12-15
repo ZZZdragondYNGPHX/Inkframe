@@ -147,6 +147,14 @@
   gap: 4px;
   width: 100%;
   margin: 2px 0 4px;
+  opacity: 0.45;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ink-floor-actions:hover,
+.ink-floor-actions:focus-within,
+.ink-floor-actions:has(.ink-floor-btn--active) {
+  opacity: 1;
 }
 
 .ink-floor-btn {
@@ -183,6 +191,16 @@
   color: #d4a359;
 }
 
+.ink-floor-btn--pill {
+  width: auto;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  border-color: rgba(212, 163, 89, 0.24);
+  background-color: rgba(212, 163, 89, 0.08);
+}
+
 .ink-floor-btn svg {
   width: 15px;
   height: 15px;
@@ -191,11 +209,43 @@
   pointer-events: none;
 }
 
+/* Underlying .mes_text visibility guard (zero DOM intrusion) */
+.ink-floor-underlying--hidden {
+  display: none !important;
+}
+
 /* Shadow DOM mount containers inside message floors */
+.ink-stage-host {
+  display: block;
+  width: 100%;
+  margin: 6px 0 8px;
+  contain: layout style;
+}
+
+.ink-stage-host[hidden] {
+  display: none !important;
+}
+
+.ink-stage-host--placeholder {
+  min-height: 72px;
+}
+
 .ink-card-host,
 .ink-bar-host {
   display: block;
   margin: 10px 0;
+}
+
+@media (pointer: coarse) {
+  .ink-floor-actions {
+    opacity: 0.85;
+  }
+
+  .ink-floor-actions:hover,
+  .ink-floor-actions:focus-within,
+  .ink-floor-actions:has(.ink-floor-btn--active) {
+    opacity: 1;
+  }
 }
 
 @media (pointer: coarse), (max-width: 768px) {
@@ -203,10 +253,16 @@
     width: 32px;
     height: 32px;
   }
+
+  .ink-floor-btn--pill {
+    width: auto;
+    padding: 0 10px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ink-sel-handle-drop,
+  .ink-floor-actions,
   .ink-floor-btn {
     transition: none !important;
   }

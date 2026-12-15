@@ -1,10 +1,13 @@
 import { reactive } from 'vue';
 import { createAnchor, resolveAnchor } from '../core/anchor';
+import { resolveAnchorInCleanedText } from '../core/floorLayout';
+import { cleanMessageText } from '../core/textCleaner';
 import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText, type DomTextSegment } from '../core/domText';
 import { missingProfileMessage, resolveProfileForMode } from '../core/presets';
 import type { ModelProfile, WorkflowMode } from '../core/types';
 import { getChatId, getStContext } from '../st/context';
+import type { STMessage } from '../st/types';
 import { getMessageBucket, getSwipeId } from '../st/storage';
 import { chatSettings, settings } from '../state/settings';
 import {
@@ -41,6 +44,8 @@ interface LazyTokenSpan {
 }
 
 interface Session {
+  message: STMessage;
+  options: EnterAnnotationOptions;
   root: HTMLElement;
   fullText: string;
   expectedMessageText: string;
@@ -457,15 +462,60 @@ export interface EnterAnnotationOptions {
   touchHandleYOffset?: number;
 }
 
+export function getActiveAnnotationRoot(): HTMLElement | null {
+  return session?.root ?? null;
+}
+
+export function resolveAnnotationRoot(mesEl: HTMLElement): HTMLElement | null {
+  if (mesEl.matches('[data-ink-stage-text]')) return mesEl;
+  if (mesEl.matches('.mes_text')) {
+    return mesEl.classList.contains('ink-floor-underlying--hidden') ? null : mesEl;
+  }
+  const host = mesEl.querySelector<HTMLElement>('.ink-stage-host');
+  if (host && !host.hidden) {
+    const style = host.ownerDocument.defaultView?.getComputedStyle(host);
+    const hostVisible = style?.display !== 'none' && style?.visibility !== 'hidden';
+    if (hostVisible) {
+      const stage = host.shadowRoot?.querySelector<HTMLElement>('[data-ink-stage-text]');
+      if (stage && (!mesEl.isConnected || stage.isConnected)) return stage;
+    }
+  }
+  const mesText = mesEl.querySelector<HTMLElement>('.mes_text');
+  if (!mesText || mesText.classList.contains('ink-floor-underlying--hidden')) return null;
+  return mesText;
+}
+
+// Paragraph wrappers can insert synthetic blank lines into the DOM. Keep stage
+// offsets on the cleaned source, including gaps occupied by speaker labels and quotes.
+function annotationText(root: HTMLElement, message: STMessage) {
+  const { text, segments } = extractBlockAwareDomText(root);
+  if (!root.hasAttribute('data-ink-stage-text')) return { text, segments };
+  const { cleanedText, sourceOffsets } = cleanMessageText(message.mes, settings.textCleaning);
+  let cursor = 0;
+  for (const segment of segments) {
+    const start = cleanedText.indexOf(segment.node.data, cursor);
+    if (start < 0) return;
+    segment.start = start;
+    cursor = segment.end = start + segment.node.data.length;
+  }
+  return { text: cleanedText, segments, sourceOffsets };
+}
+
 function resolveSavedRanges(
-  message: NonNullable<ReturnType<typeof getStContext>['chat']>[number],
+  message: STMessage,
   swipeId: string,
   fullText: string,
   expectedMessageText: string,
+  sourceOffsets?: number[],
 ): SavedOffsetRange[] {
   const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
   const saved: SavedOffsetRange[] = [];
   for (const annotation of getMessageBucket(message, swipeId)?.annotations ?? []) {
+    if (sourceOffsets) {
+      const range = resolveAnchorInCleanedText(fullText, expectedMessageText, sourceOffsets, annotation.anchor, characters);
+      if (range) saved.push({ start: range.startOffset, end: range.endOffset, id: annotation.id });
+      continue;
+    }
     const domRange = resolveAnchor(fullText, annotation.anchor, { characters });
     const range = domRange.status === 'orphaned'
       ? resolveAnchor(expectedMessageText, annotation.anchor, { characters })
@@ -486,15 +536,22 @@ export function enterAnnotationMode(
   callbacks: AnnotationModeCallbacks,
   options: EnterAnnotationOptions = {},
 ): void {
-  exitAnnotationMode();
+  const initialSelections = options.initialSelections ? [...options.initialSelections] : undefined;
   const context = getStContext();
   const message = context.chat?.[messageId];
-  if (!message) throw new Error('消息不存在');
-  const root = mesElement.matches('.mes_text') ? mesElement : mesElement.querySelector<HTMLElement>('.mes_text');
-  if (!root) throw new Error('消息正文容器不存在');
+  if (!message) {
+    exitAnnotationMode();
+    throw new Error('消息不存在');
+  }
+  const root = resolveAnnotationRoot(mesElement);
+  if (!root) {
+    exitAnnotationMode();
+    throw new Error('消息正文容器不存在');
+  }
   const chatId = getChatId(context);
   const swipeId = getSwipeId(message);
   if ((options.chatId !== undefined && options.chatId !== chatId) || (options.swipeId !== undefined && options.swipeId !== swipeId)) {
+    exitAnnotationMode();
     return;
   }
 
@@ -502,21 +559,29 @@ export function enterAnnotationMode(
   let profileId: string;
   try {
     // A restored selection (DOM refresh or batch failure recovery) preserves selections even if its previous profile was deleted.
-    if (options.preserveSelections || options.initialSelections?.length) {
+    if (options.preserveSelections || initialSelections?.length) {
       profileId = resolveLiveAnnotationProfile(mode, options.profileId)?.id ?? '';
     } else {
       profileId = resolveProfileForMode(settings, mode, options.profileId).id;
     }
   } catch (error) {
+    exitAnnotationMode();
     callbacks.onNotice?.(error instanceof Error ? error.message : String(error));
     return;
   }
+  // Tear down only the prior DOM bindings so same-session rebinds / mode switches never emit a spurious active=false transition.
+  teardownSessionOnly();
   // Zero-DOM-mutation extraction: original Text nodes & rich markup remain 100% untouched.
-  const { text: fullText, segments } = extractBlockAwareDomText(root);
+  const content = annotationText(root, message);
+  if (!content) {
+    exitAnnotationMode();
+    return callbacks.onNotice?.('舞台正文已变化，请刷新楼层后重新标注');
+  }
+  const { text: fullText, segments, sourceOffsets } = content;
   const expectedMessageText = message.mes;
 
   const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
-  const saved = resolveSavedRanges(message, swipeId, fullText, expectedMessageText);
+  const saved = resolveSavedRanges(message, swipeId, fullText, expectedMessageText, sourceOffsets);
 
   const savedStyle = root.getAttribute('style');
   const hadClass = root.classList.contains('ink-annotating');
@@ -557,6 +622,7 @@ export function enterAnnotationMode(
     ?? (window.matchMedia?.('(pointer: coarse)').matches ? 'mobile' : 'desktop');
 
   session = {
+    message, options,
     root,
     fullText,
     expectedMessageText,
@@ -582,7 +648,7 @@ export function enterAnnotationMode(
   });
 
   const preserveSelections = options.preserveSelections === true;
-  for (const item of options.initialSelections ?? []) {
+  for (const item of initialSelections ?? []) {
     const range = fullText.slice(item.start, item.end) === item.anchor.exact
       ? { status: 'exact' as const, start: item.start, end: item.end }
       : resolveAnchor(fullText, item.anchor, { characters });
@@ -641,12 +707,19 @@ export function refreshAnnotationMode(): void {
   const id = annotationSession.messageId;
   if (!session || id === null) return;
   const context = getStContext(), message = context.chat?.[id];
-  const root = document.querySelector<HTMLElement>(`#chat .mes[mesid="${id}"] .mes_text`);
-  if (!message || getChatId(context) !== annotationSession.chatId || getSwipeId(message) !== annotationSession.swipeId ||
+  const mes = session.root.ownerDocument.querySelector<HTMLElement>(`#chat .mes[mesid="${id}"]`);
+  const root = mes && resolveAnnotationRoot(mes);
+  if (!message || message !== session.message || getChatId(context) !== annotationSession.chatId || getSwipeId(message) !== annotationSession.swipeId ||
       message.mes !== session.expectedMessageText || !root) return exitAnnotationMode();
   annotationSession.profileId = resolveLiveAnnotationProfile(annotationSession.mode, annotationSession.profileId)?.id ?? '';
-  const { text, segments } = extractBlockAwareDomText(root);
-  const nextSaved = resolveSavedRanges(message, annotationSession.swipeId, text, session.expectedMessageText);
+  const content = annotationText(root, message);
+  if (!content) {
+    const { callbacks } = session;
+    exitAnnotationMode();
+    return callbacks.onNotice?.('舞台正文已变化，请刷新楼层后重新标注');
+  }
+  const { text, segments, sourceOffsets } = content;
+  const nextSaved = resolveSavedRanges(message, annotationSession.swipeId, text, session.expectedMessageText, sourceOffsets);
   const previous = session.segments;
   const sameDom = root === session.root && Boolean(root.querySelector('.ink-sel-overlay')) && text === session.fullText &&
       segments.length === previous.length && segments.every(({ node, start, end }, index) =>
@@ -661,6 +734,7 @@ export function refreshAnnotationMode(): void {
     return;
   }
   enterAnnotationMode(id, root, session.callbacks, {
+    ...session.options,
     mode: annotationSession.mode,
     profileId: annotationSession.profileId,
     initialSelections: annotationSession.selections,
@@ -668,7 +742,7 @@ export function refreshAnnotationMode(): void {
   });
 }
 
-export function exitAnnotationMode(): void {
+function teardownSessionOnly(): void {
   const old = session;
   if (old) {
     old.cleanup();
@@ -679,6 +753,10 @@ export function exitAnnotationMode(): void {
     else old.root.setAttribute('style', old.style);
   }
   session = undefined;
+}
+
+export function exitAnnotationMode(): void {
+  teardownSessionOnly();
   Object.assign(annotationSession, {
     ...initialConfig,
     active: false,
@@ -693,6 +771,14 @@ export function exitAnnotationMode(): void {
 
 export async function confirmAnnotationMode(action?: 'prompt' | 'comic'): Promise<void> {
   if (!session || annotationSession.messageId === null) return;
+  const context = getStContext();
+  const current = context.chat?.[annotationSession.messageId];
+  if (current !== session.message || getChatId(context) !== annotationSession.chatId ||
+      getSwipeId(current) !== annotationSession.swipeId) {
+    const { callbacks } = session;
+    exitAnnotationMode();
+    return callbacks.onNotice?.('楼层或分支已变化，请重新标注');
+  }
   const mode = action === undefined ? annotationSession.mode : action === 'comic' ? 'comic' : 'illustration';
   const callback = mode === 'comic' ? session.callbacks.onConfirmComic : session.callbacks.onConfirm;
   if (!callback) throw new Error('当前标注模式不支持漫画拆镜');

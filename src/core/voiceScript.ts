@@ -1,4 +1,5 @@
 import type { STMessage } from '../st/types';
+import { createAnchor, resolveAnchor } from './anchor';
 import { computeMessageSourceHash } from './continuity';
 import { findCharacter } from './charExpand';
 import { isRecord, parseProtocolJson } from './promptProtocol';
@@ -11,23 +12,24 @@ export function computeVoiceSourceHash(message: STMessage, textCleaning?: Partia
   return computeMessageSourceHash(message, 'voice', '0', textCleaning);
 }
 
-export const VOICE_DIRECTOR_SYSTEM_PROMPT = `你是专业有声剧与视觉小说语音导演。请将给定楼层的角色扮演正文（已清洗隐藏标签）拆解为按阅读顺序排列的逐句语音演出剧本，供多角色 TTS 引擎配音使用。
+export const VOICE_DIRECTOR_SYSTEM_PROMPT = `你是专业有声剧与视觉小说语音导演。请将给定楼层的角色扮演正文（已清洗隐藏标签）拆解为按阅读顺序排列的逐句语音演出剧本，同时用于剧场化正文排版与多角色 TTS 引擎配音。
 
 核心规则：
-1. 忠实原文顺序与内容，不要遗漏正文，也不要自行编造未出现的台词。
-2. 逐条准确标注类型 kind：
-   - dialogue：角色说出的对白（含引号内对话及明确的口头语句）；
+1. 严守原文完整性与顺序：必须按阅读顺序覆盖给定正文的全部叙事与台词，不得遗漏正文片段，不得颠倒顺序，也不要自行编造未出现的台词。
+2. rawText 必须逐字摘录自本楼正文（不得自行增删文字或擅自合并跨段内容），以便前端精准对齐楼层插画与分镜漫画位置。
+3. 逐条准确标注类型 kind：
+   - dialogue：角色实际说出口的对白（完整口头语句）；
    - thought：角色内心独白或心理活动；
-   - narration：环境描写、动作叙述与旁白。
-3. 精准归属说话人 speaker：
+   - narration：环境描写、动作叙述与旁白。注意：嵌在旁白或对白内部的书名、器物名、专有名词或强调词（如『札里夫义手』、『延期利息』）必须留在所在句子内部，严禁单独拆成 dialogue。
+4. 精准归属说话人 speaker：
    - 若为 narration，speaker 固定填 "narrator"；
    - 若为 dialogue 或 thought，优先从提供的「角色名录」中选择对应的规范角色名（即使原文用了昵称、代词或省略了“某某说”，也要结合上下文准确还原）；名录外角色直接填写原文中的角色称呼，无法判断时填默认楼层说话人。
-4. 情绪与表演指导：
+5. 情绪与表演指导：
    - emotion 必须且只能从以下枚举中选择：neutral、happy、sad、angry、fear、whisper、excited、tender、sarcastic；
-   - direction 用不超过 20 字的简短中文描述本句语气、停顿、呼吸感或情绪强弱（供支持表演指令的 TTS 模型使用）；
+   - direction 用不超过 20 字的简短中文描述本句语气、停顿、呼吸感或情绪强弱（同时作为剧场视图给读者看的精炼导演注记与 TTS 表演指令）；
    - pauseAfterMs 填写本句结束后的建议停顿毫秒数（0 到 1500 的整数，普通句 250~400，转折/情绪停顿 500~900）。
-5. spokenText 为实际交给 TTS 合成的朗读文本：保留原意与自然标点，可温和清理破坏朗读的纯装饰符号（如多余星号、分隔线、颜文字），禁止改写剧情语义或输出舞台说明标签。
-6. 严格输出合法 JSON 对象，禁止 Markdown 代码块或任何额外解释，格式如下：
+6. spokenText 为实际交给 TTS 合成的朗读文本：保留原意与自然标点，可温和清理破坏朗读的纯装饰符号（如多余星号、分隔线、颜文字），禁止改写剧情语义或输出舞台说明标签。
+7. 严格输出合法 JSON 对象，禁止 Markdown 代码块或任何额外解释，格式如下：
 {"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"待朗读文本","emotion":"tender","direction":"轻声放缓，略带笑意","pauseAfterMs":350}]}`;
 
 export type DirectorVoiceGuidance =
@@ -131,6 +133,12 @@ function speakerFor(kind: SpeechSegmentKind, name: string, options: ScriptOption
 
 const cue = /(?:说(?:道)?|道|问|答|喊|叫|低语|开口|回应|嘀咕|心想|暗想|said|says|asked|whispered)[：:,，\s*]*$/i;
 const thought = /(?:心想|暗想|心道|心里|内心|默念|寻思|心声|独白)/;
+function isQuotedSpeech(line: string, start: number, end: number): boolean {
+  const before = line.slice(0, start).trimEnd();
+  if (!before && !line.slice(end).trim()) return true;
+  return /[：:]$/.test(before) && cue.test(before);
+}
+
 const maxLength = 220;
 const sentenceEnd = /(?:[。！？!?…]|\.{3,}|\.(?=\s|$))+[\p{Pe}\p{Pf}"']*/gu;
 
@@ -146,7 +154,7 @@ function splitEnd(text: string, start: number, end: number, punctuationStart: nu
   return limit - 1 > start ? limit - 1 : end;
 }
 
-export function buildRuleVoiceScript(options: ScriptOptions & { text: string }): VoiceScript {
+export function buildRuleVoiceScript(options: ScriptOptions & { text: string; preview?: boolean }): VoiceScript {
   const { text, characters = [], defaultSpeaker } = options;
   const segments: SpeechSegment[] = [];
   const names = characters.flatMap(card => [card.name, ...card.aliases]).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -173,7 +181,9 @@ export function buildRuleVoiceScript(options: ScriptOptions & { text: string }):
       const startOffset = start + part.length - part.trimStart().length;
       const spokenText = sanitizeSpokenText(rawText);
       if (spokenText && (kind !== 'narration' || /[\p{L}\p{N}]/u.test(spokenText))) {
-        segments.push({ id: crypto.randomUUID(), index: segments.length, kind, ...speakerFor(kind, name, options),
+        const id = options.preview ? ['preview', options.sourceHash, segments.length, startOffset, startOffset + rawText.length].join(':')
+          : crypto.randomUUID();
+        segments.push({ id, index: segments.length, kind, ...speakerFor(kind, name, options),
           rawText, spokenText, startOffset, endOffset: startOffset + rawText.length, emotion: 'neutral',
           pauseAfterMs: 300, candidates: [], selectedCandidateId: null });
       }
@@ -198,6 +208,8 @@ export function buildRuleVoiceScript(options: ScriptOptions & { text: string }):
     const plain = (end: number) => add(base + cursor, base + end, explicit ? 'dialogue' : 'narration', explicit?.[1]);
     for (const token of line.matchAll(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\*)\*[^*]+\*(?!\*)/g)) {
       const start = token.index!, end = start + token[0].length;
+      // Leave inline emphasis in the unsplit span, including its surrounding punctuation.
+      if (token[0].startsWith('『') && !isQuotedSpeech(line, start, end)) continue;
       plain(start);
       const action = token[0].startsWith('*');
       const before = line.slice(Math.max(0, start - 32), start);
@@ -229,6 +241,90 @@ export function buildVoiceDirectorMessages(options: {
   ].filter(Boolean).join('\n\n') }];
 }
 
+function normalizeQuotes(text: string): string {
+  return text.replace(/[“”「」『』＂]/g, '"').replace(/[‘’]/g, "'");
+}
+
+/** Match forward only. All indices, including those in the normalization map, are UTF-16 offsets. */
+export function alignSegmentRange(cleanedText: string, rawText: string, cursor: number): { start: number; end: number } | undefined {
+  if (!rawText.trim() || !Number.isInteger(cursor) || cursor < 0 || cursor >= cleanedText.length) return;
+  const exact = cleanedText.indexOf(rawText, cursor);
+  if (exact >= 0) return { start: exact, end: exact + rawText.length };
+
+  const tail = cleanedText.slice(cursor);
+  const haystack = normalizeQuotes(tail).replace(/\s+/g, '');
+  const needle = normalizeQuotes(rawText).replace(/\s/g, '');
+  const inner = needle.replace(/^["']|["']$/g, '');
+  for (const value of [needle, inner]) {
+    if (!value) continue;
+    const at = haystack.indexOf(value);
+    if (at < 0) continue;
+    // Count UTF-16 units, not code points, and only walk as far as this match.
+    let normalized = 0, start = cursor;
+    for (let i = cursor; i < cleanedText.length; i++) {
+      if (/\s/.test(cleanedText[i]!)) continue;
+      if (normalized === at) start = i;
+      if (++normalized === at + value.length) return { start, end: i + 1 };
+    }
+  }
+
+  const match = resolveAnchor(tail, createAnchor(rawText, 0, rawText.length));
+  if (match.status === 'orphaned') return;
+  // Context-free recovery may include a speaker label or the next short
+  // sentence. Tighten the range when only punctuation changed inside it.
+  const letters = (value: string) => value.replace(/[\p{P}\s]/gu, '');
+  const wanted = letters(rawText);
+  const at = letters(match.matchedText).indexOf(wanted);
+  if (wanted && at >= 0) {
+    let start = match.start, end = start, seen = 0;
+    for (const char of match.matchedText) {
+      const length = letters(char).length;
+      if (seen === at && length) start = end;
+      if (seen === at + wanted.length && !/[\p{Pe}\p{Pf}。！？!?…，,、；;：:.]/u.test(char)) break;
+      seen += length;
+      end += char.length;
+    }
+    if (start > match.start && /[“「『"]/.test(tail[start - 1]!)) start--;
+    return { start: cursor + start, end: cursor + end };
+  }
+  return { start: cursor + match.start, end: cursor + match.end };
+}
+
+// Fill only uncovered source intervals. Director rows own their classification and performance.
+function restoreDirectorText(segments: SpeechSegment[], options: ScriptOptions & { cleanedText: string }): SpeechSegment[] {
+  // An unlocated row could already cover any apparent gap.
+  if (segments.some(row => row.startOffset === undefined || row.endOffset === undefined)) return segments;
+  const text = options.cleanedText;
+  const containsWords = (value: string) => /[\p{L}\p{N}]/u.test(value);
+  const restored: SpeechSegment[] = [];
+  let rules: SpeechSegment[] | undefined;
+  let cursor = 0, ruleIndex = 0;
+  const fill = (to: number) => {
+    if (!containsWords(text.slice(cursor, to))) return;
+    rules ??= buildRuleVoiceScript({ ...options, text }).segments;
+    while (ruleIndex < rules.length && rules[ruleIndex]!.endOffset! <= cursor) ruleIndex++;
+    for (let i = ruleIndex; i < rules.length; i++) {
+      const rule = rules[i]!;
+      if (rule.startOffset! >= to) break;
+      const start = Math.max(cursor, rule.startOffset!), end = Math.min(to, rule.endOffset!);
+      if (end <= start) continue;
+      const part = text.slice(start, end), rawText = part.trim();
+      if (!containsWords(rawText)) continue;
+      const startOffset = start + part.length - part.trimStart().length;
+      restored.push({ ...rule, id: crypto.randomUUID(), rawText, spokenText: sanitizeSpokenText(rawText),
+        startOffset, endOffset: startOffset + rawText.length });
+    }
+  };
+  for (const row of segments) {
+    fill(row.startOffset!);
+    restored.push(row);
+    cursor = row.endOffset!;
+  }
+  fill(text.length);
+  restored.forEach((row, index) => { row.index = index; });
+  return restored;
+}
+
 export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions & {
   cleanedText: string; expressiveDialect?: ExpressiveTextDialect;
 }): VoiceScript {
@@ -248,15 +344,16 @@ export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions &
     if (!SPEECH_EMOTIONS.includes(emotion as SpeechEmotion)) throw invalid('emotion');
     if (direction !== undefined && (typeof direction !== 'string' || [...direction].length > 20)) throw invalid('direction');
     if (typeof pauseAfterMs !== 'number' || !Number.isInteger(pauseAfterMs) || pauseAfterMs < 0 || pauseAfterMs > 1500) throw invalid('pauseAfterMs');
-    const start = options.cleanedText.indexOf(rawText, cursor);
-    if (start >= 0) cursor = start + rawText.length;
-    return { id: crypto.randomUUID(), index, kind, ...speakerFor(kind, speaker, options), rawText,
+    const range = alignSegmentRange(options.cleanedText, rawText, cursor);
+    if (range) cursor = range.end;
+    return { id: crypto.randomUUID(), index, kind, ...speakerFor(kind, speaker, options),
+      rawText: range ? options.cleanedText.slice(range.start, range.end) : rawText,
       spokenText: sanitizeSpokenText(spokenText), ...(expressiveText ? { expressiveText } : {}),
       ...(expressiveText && options.expressiveDialect ? { expressiveDialect: options.expressiveDialect } : {}),
       emotion: emotion as SpeechEmotion, direction, pauseAfterMs,
-      ...(start >= 0 ? { startOffset: start, endOffset: cursor } : {}), candidates: [], selectedCandidateId: null };
+      ...(range ? { startOffset: range.start, endOffset: range.end } : {}), candidates: [], selectedCandidateId: null };
   });
-  return makeScript('director', options, segments);
+  return makeScript('director', options, restoreDirectorText(segments, options));
 }
 
 export function resolveVoiceForSegment({ segment, profile, profiles, characters }: {

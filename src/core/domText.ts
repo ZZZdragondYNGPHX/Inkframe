@@ -46,7 +46,7 @@ const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 export function isIgnoredDomElement(el: Element): boolean {
   if (SKIP_TAGS.has(el.tagName)) return true;
   if (el.hasAttribute('data-inkframe-ignore')) return true;
-  if (el.classList.contains('ink-floor-card-host') || el.classList.contains('ink-orphaned-zone')) {
+  if (el.matches('.ink-floor-card-host, .ink-orphaned-zone, .ink-stage-toolbar, .ink-stage-chrome, .ink-stage-card')) {
     return true;
   }
   return false;

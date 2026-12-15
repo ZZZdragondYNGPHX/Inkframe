@@ -46,7 +46,7 @@ import {
   useToast,
 } from './components';
 import type { InkSelectOption } from './components';
-import { createUid, formatTtsBackendLabel, persistSettings } from './uiState';
+import { createUid, formatTtsBackendLabel, persistSettings, uiState, type ConnectionsFilter } from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -65,6 +65,75 @@ const openaiConnections = computed(() =>
   settings.imageConnections.filter((conn): conn is OpenAiImageConnection => conn.type === 'openai'),
 );
 const ttsConnections = computed<TtsConnection[]>(() => settings.ttsConnections ?? []);
+const totalImageConnections = computed(
+  () => naiConnections.value.length + comfyConnections.value.length + openaiConnections.value.length,
+);
+const totalConnections = computed(
+  () => llmConnections.value.length + totalImageConnections.value + ttsConnections.value.length,
+);
+
+const connectionFilterTabs = computed<
+  ReadonlyArray<{ id: ConnectionsFilter; label: string; count: number }>
+>(() => [
+  { id: 'all', label: '全部', count: totalConnections.value },
+  { id: 'llm', label: '提示词 LLM', count: llmConnections.value.length },
+  { id: 'image', label: '生图后端', count: totalImageConnections.value },
+  { id: 'tts', label: '语音 TTS', count: ttsConnections.value.length },
+]);
+
+const showLlmSection = computed(
+  () => uiState.connectionsFilter === 'all' || uiState.connectionsFilter === 'llm',
+);
+const showImageSections = computed(
+  () => uiState.connectionsFilter === 'all' || uiState.connectionsFilter === 'image',
+);
+const showTtsSection = computed(
+  () => uiState.connectionsFilter === 'all' || uiState.connectionsFilter === 'tts',
+);
+
+const advancedOpen = ref(false);
+
+const llmAdvancedSummary = computed(() => {
+  const draft = llmDraft.value;
+  if (!draft) return '';
+  const timeout = draft.timeoutSec.trim() || '120';
+  const temp = draft.temperature.trim() || '0.7';
+  return `超时 ${timeout}s · ${draft.stream ? '流式' : '非流式'} · 温度 ${temp}`;
+});
+
+const naiAdvancedSummary = computed(() => {
+  const draft = naiDraft.value;
+  if (!draft) return '';
+  const timeout = draft.timeoutSec.trim() || '120';
+  return `超时 ${timeout}s · ${draft.autoAppendPath ? '自动补全路径' : '使用完整路径'}`;
+});
+
+const comfyAdvancedSummary = computed(() => {
+  const draft = comfyDraft.value;
+  if (!draft) return '';
+  const timeout = draft.timeoutSec.trim() || '120';
+  if (draft.channel === 'direct') {
+    const authLabel = draft.authHeaderName.trim()
+      ? `鉴权头 ${draft.authHeaderName.trim()}`
+      : '未设鉴权头';
+    return `超时 ${timeout}s · ${authLabel}`;
+  }
+  return `超时 ${timeout}s`;
+});
+
+const openaiAdvancedSummary = computed(() => {
+  const draft = openaiDraft.value;
+  if (!draft) return '';
+  const timeout = draft.timeoutSec.trim() || '120';
+  return `超时 ${timeout}s · ${draft.autoAppendPath ? '自动补全路径' : '使用完整路径'}`;
+});
+
+const ttsAdvancedSummary = computed(() => {
+  const draft = ttsDraft.value;
+  if (!draft) return '';
+  const timeout = draft.timeoutSec.trim() || '60';
+  return `超时 ${timeout}s · ${draft.autoAppendPath ? '自动补全路径' : '使用完整路径'}`;
+});
 
 function hasLocalSecret(secretKey: string): boolean {
   void secretRevision.value;
@@ -259,7 +328,7 @@ function saveLlmDraft(): void {
     restoreFingerprints();
   };
 
-  if (!persistSettings(toast)) {
+  if (!persistSettings(toast, { requireHost: true })) {
     rollbackLlmSave();
     return;
   }
@@ -269,8 +338,13 @@ function saveLlmDraft(): void {
     saveConnectionSecret(llmSecretKey(next.id), next.mode === 'custom' ? draft.secret : '');
   } catch (error) {
     rollbackLlmSave();
-    persistSettings(toast);
-    toast.error(`保存本机密钥失败：${error instanceof Error ? error.message : String(error)}`);
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `保存本机密钥失败，已回滚连接配置：${detail}`
+        : `保存本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
     return;
   }
   secretRevision.value += 1;
@@ -349,7 +423,7 @@ async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
     restoreFingerprints();
   };
 
-  if (!persistSettings(toast)) {
+  if (!persistSettings(toast, { requireHost: true })) {
     rollbackLlmDelete();
     return;
   }
@@ -358,8 +432,13 @@ async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
     removeConnectionSecret(llmSecretKey(conn.id));
   } catch (error) {
     rollbackLlmDelete();
-    persistSettings(toast);
-    toast.error(`清理本机密钥失败：${error instanceof Error ? error.message : String(error)}`);
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `清理本机密钥失败，已恢复连接配置：${detail}`
+        : `清理本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
     return;
   }
   secretRevision.value += 1;
@@ -441,17 +520,71 @@ async function handleTestLlmConnection(): Promise<void> {
 // 2. NovelAI Connection Editor (V4.5 / V5 ONLY)
 // ============================================================================
 
+interface NaiBindingSnapshot {
+  endpoint: string;
+  autoAppendPath: boolean;
+}
+
 interface NaiDraft {
   id: string;
   isNew: boolean;
+  accountScope: string | undefined;
   name: string;
   endpoint: string;
   autoAppendPath: boolean;
   secret: string;
   timeoutSec: string;
+  originalBinding?: NaiBindingSnapshot;
+  hasExistingSecret: boolean;
+  clearSecret: boolean;
+  secretDirty: boolean;
 }
 
 const naiDraft = ref<NaiDraft | null>(null);
+
+function getNaiDraftBinding(draft: NaiDraft): NaiBindingSnapshot {
+  return {
+    endpoint: draft.endpoint.trim(),
+    autoAppendPath: draft.autoAppendPath,
+  };
+}
+
+function isSameNaiBinding(a: NaiBindingSnapshot, b: NaiBindingSnapshot): boolean {
+  return a.endpoint === b.endpoint && a.autoAppendPath === b.autoAppendPath;
+}
+
+const naiBindingChanged = computed<boolean>(() => {
+  const draft = naiDraft.value;
+  if (!draft || draft.isNew || !draft.originalBinding) return false;
+  return !isSameNaiBinding(draft.originalBinding, getNaiDraftBinding(draft));
+});
+
+const naiSecretPlaceholder = computed<string>(() => {
+  const draft = naiDraft.value;
+  if (!draft) return '';
+  if (!draft.isNew && draft.hasExistingSecret && !naiBindingChanged.value && !draft.clearSecret) {
+    return '已存本机密钥，留空保持不变（修改地址后需重填）';
+  }
+  if (naiBindingChanged.value) {
+    return '地址已变更，请重新输入新密钥（留空将清除旧密钥）';
+  }
+  if (draft.clearSecret) {
+    return '保存后将清除已保存密钥，或输入新密钥';
+  }
+  return 'pst-...';
+});
+
+const naiSecretHint = computed<string>(() => {
+  const draft = naiDraft.value;
+  if (!draft) return '仅存本机，不随设置导出';
+  if (naiBindingChanged.value && draft.hasExistingSecret && !draft.secret.trim()) {
+    return '地址已变更，旧密钥不会复用，请重新输入新密钥';
+  }
+  if (draft.clearSecret && !draft.secretDirty) {
+    return '保存后将移除本机已保存的密钥';
+  }
+  return '仅存本机，不随设置导出';
+});
 
 const naiResolvedPreview = computed<{ ok: boolean; text: string }>(() => {
   const draft = naiDraft.value;
@@ -483,11 +616,15 @@ function startCreateNai(): void {
   naiDraft.value = {
     id: createUid('nai'),
     isNew: true,
+    accountScope: getSecretStorageScope(),
     name: `NovelAI 站点 ${naiConnections.value.length + 1}`,
     endpoint: 'https://image.novelai.net',
     autoAppendPath: true,
     secret: '',
     timeoutSec: '120',
+    hasExistingSecret: false,
+    clearSecret: false,
+    secretDirty: false,
   };
 }
 
@@ -496,17 +633,70 @@ function startEditNai(conn: NaiConnection): void {
   naiDraft.value = {
     id: conn.id,
     isNew: false,
+    accountScope: getSecretStorageScope(),
     name: conn.name,
     endpoint: conn.endpoint,
     autoAppendPath: conn.autoAppendPath,
-    secret: readLocalSecretSafe(naiSecretKey(conn.id)),
+    secret: '',
     timeoutSec: String(Math.max(1, Math.round(conn.timeoutMs / 1000))),
+    originalBinding: {
+      endpoint: conn.endpoint.trim(),
+      autoAppendPath: conn.autoAppendPath,
+    },
+    hasExistingSecret: hasLocalSecret(naiSecretKey(conn.id)),
+    clearSecret: false,
+    secretDirty: false,
   };
+}
+
+function handleNaiEndpointInput(nextEndpoint: string): void {
+  const draft = naiDraft.value;
+  if (!draft) return;
+  const prev = draft.endpoint.trim();
+  draft.endpoint = nextEndpoint;
+  if (nextEndpoint.trim() !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleNaiAutoAppendChange(nextAutoAppend: boolean): void {
+  const draft = naiDraft.value;
+  if (!draft) return;
+  const prev = draft.autoAppendPath;
+  draft.autoAppendPath = nextAutoAppend;
+  if (nextAutoAppend !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleNaiSecretInput(nextSecret: string): void {
+  const draft = naiDraft.value;
+  if (!draft) return;
+  draft.secret = nextSecret;
+  const hasValue = nextSecret.trim().length > 0;
+  draft.secretDirty = hasValue;
+  if (hasValue) {
+    draft.clearSecret = false;
+  }
+}
+
+function handleClearNaiSecret(): void {
+  const draft = naiDraft.value;
+  if (!draft) return;
+  draft.secret = '';
+  draft.secretDirty = false;
+  draft.clearSecret = true;
 }
 
 function saveNaiDraft(): void {
   const draft = naiDraft.value;
   if (!draft) return;
+  if (getSecretStorageScope() !== draft.accountScope) {
+    toast.error('当前账号已切换，请重新打开连接编辑');
+    return;
+  }
   const timeoutSec = Math.max(1, Math.min(3600, Math.round(Number(draft.timeoutSec) || 120)));
   const next: NaiConnection = {
     id: draft.id,
@@ -519,23 +709,53 @@ function saveNaiDraft(): void {
 
   const idx = settings.imageConnections.findIndex((c) => c.id === next.id);
   const previous = idx >= 0 ? { ...settings.imageConnections[idx]! } : null;
-  if (idx >= 0) {
-    settings.imageConnections.splice(idx, 1, next);
-  } else {
-    settings.imageConnections.push(next);
-  }
-
-  if (!persistSettings(toast)) {
+  const restoreFingerprints = snapshotConnectionFingerprints();
+  const rollbackNaiSave = () => {
     if (previous && idx >= 0) {
       settings.imageConnections.splice(idx, 1, previous);
     } else if (idx === -1) {
       const addedIdx = settings.imageConnections.findIndex((c) => c.id === next.id);
       if (addedIdx >= 0) settings.imageConnections.splice(addedIdx, 1);
     }
+    restoreFingerprints();
+  };
+
+  if (idx >= 0) {
+    settings.imageConnections.splice(idx, 1, next);
+  } else {
+    settings.imageConnections.push(next);
+  }
+
+  if (!persistSettings(toast, { requireHost: true })) {
+    rollbackNaiSave();
     return;
   }
 
-  saveConnectionSecret(naiSecretKey(next.id), draft.secret);
+  const secretKey = naiSecretKey(next.id);
+  const bindingChanged =
+    !draft.isNew &&
+    Boolean(draft.originalBinding) &&
+    !isSameNaiBinding(draft.originalBinding!, getNaiDraftBinding(draft));
+  const trimmedSecret = draft.secret.trim();
+
+  try {
+    if (trimmedSecret.length > 0) {
+      saveConnectionSecret(secretKey, trimmedSecret);
+    } else if (bindingChanged || draft.clearSecret || draft.isNew) {
+      removeConnectionSecret(secretKey);
+    }
+  } catch (error) {
+    rollbackNaiSave();
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `保存本机密钥失败，已回滚连接配置：${detail}`
+        : `保存本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
+    return;
+  }
+
   secretRevision.value += 1;
   toast.success(`已保存 NovelAI 站点「${next.name}」`);
   naiDraft.value = null;
@@ -545,18 +765,78 @@ function saveNaiDraft(): void {
 // 3. ComfyUI Connection Editor
 // ============================================================================
 
+interface ComfyBindingSnapshot {
+  endpoint: string;
+  channel: ComfyChannel;
+  authHeaderName: string;
+}
+
 interface ComfyDraft {
   id: string;
   isNew: boolean;
+  accountScope: string | undefined;
   name: string;
   channel: ComfyChannel;
   endpoint: string;
   authHeaderName: string;
   secret: string;
   timeoutSec: string;
+  originalBinding?: ComfyBindingSnapshot;
+  hasExistingSecret: boolean;
+  clearSecret: boolean;
+  secretDirty: boolean;
 }
 
 const comfyDraft = ref<ComfyDraft | null>(null);
+
+function getComfyDraftBinding(draft: ComfyDraft): ComfyBindingSnapshot {
+  return {
+    endpoint: draft.endpoint.trim(),
+    channel: draft.channel,
+    authHeaderName: draft.channel === 'direct' ? draft.authHeaderName.trim() : '',
+  };
+}
+
+function isSameComfyBinding(a: ComfyBindingSnapshot, b: ComfyBindingSnapshot): boolean {
+  return (
+    a.endpoint === b.endpoint &&
+    a.channel === b.channel &&
+    a.authHeaderName === b.authHeaderName
+  );
+}
+
+const comfyBindingChanged = computed<boolean>(() => {
+  const draft = comfyDraft.value;
+  if (!draft || draft.isNew || !draft.originalBinding) return false;
+  return !isSameComfyBinding(draft.originalBinding, getComfyDraftBinding(draft));
+});
+
+const comfySecretPlaceholder = computed<string>(() => {
+  const draft = comfyDraft.value;
+  if (!draft) return '';
+  if (!draft.isNew && draft.hasExistingSecret && !comfyBindingChanged.value && !draft.clearSecret) {
+    return '已存本机密钥，留空保持不变（修改地址后需重填）';
+  }
+  if (comfyBindingChanged.value) {
+    return '地址已变更，请重新输入新密钥（留空将清除旧密钥）';
+  }
+  if (draft.clearSecret) {
+    return '保存后将清除已保存密钥，或输入新密钥';
+  }
+  return 'Bearer xxx 或密钥值';
+});
+
+const comfySecretHint = computed<string>(() => {
+  const draft = comfyDraft.value;
+  if (!draft) return '仅存本机，不随设置导出';
+  if (comfyBindingChanged.value && draft.hasExistingSecret && !draft.secret.trim()) {
+    return '地址已变更，旧密钥不会复用，请重新输入新密钥';
+  }
+  if (draft.clearSecret && !draft.secretDirty) {
+    return '保存后将移除本机已保存的密钥';
+  }
+  return '仅存本机，不随设置导出';
+});
 
 function cancelComfyEdit(): void {
   comfyDraft.value = null;
@@ -567,32 +847,99 @@ function startCreateComfy(): void {
   comfyDraft.value = {
     id: createUid('comfy'),
     isNew: true,
+    accountScope: getSecretStorageScope(),
     name: `ComfyUI 服务器 ${comfyConnections.value.length + 1}`,
     channel: 'st_proxy',
     endpoint: 'http://127.0.0.1:8188',
     authHeaderName: '',
     secret: '',
     timeoutSec: '120',
+    hasExistingSecret: false,
+    clearSecret: false,
+    secretDirty: false,
   };
 }
 
 function startEditComfy(conn: ComfyConnection): void {
   closeAllDrafts();
+  const authHeaderName = conn.authHeaderName ?? '';
   comfyDraft.value = {
     id: conn.id,
     isNew: false,
+    accountScope: getSecretStorageScope(),
     name: conn.name,
     channel: conn.channel,
     endpoint: conn.endpoint,
-    authHeaderName: conn.authHeaderName ?? '',
-    secret: readLocalSecretSafe(comfySecretKey(conn.id)),
+    authHeaderName,
+    secret: '',
     timeoutSec: String(Math.max(1, Math.round(conn.timeoutMs / 1000))),
+    originalBinding: {
+      endpoint: conn.endpoint.trim(),
+      channel: conn.channel,
+      authHeaderName: conn.channel === 'direct' ? authHeaderName.trim() : '',
+    },
+    hasExistingSecret: hasLocalSecret(comfySecretKey(conn.id)),
+    clearSecret: false,
+    secretDirty: false,
   };
+}
+
+function handleComfyChannelChange(nextChannel: ComfyChannel): void {
+  const draft = comfyDraft.value;
+  if (!draft || draft.channel === nextChannel) return;
+  draft.channel = nextChannel;
+  draft.secret = '';
+  draft.secretDirty = false;
+}
+
+function handleComfyEndpointInput(nextEndpoint: string): void {
+  const draft = comfyDraft.value;
+  if (!draft) return;
+  const prev = draft.endpoint.trim();
+  draft.endpoint = nextEndpoint;
+  if (nextEndpoint.trim() !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleComfyAuthHeaderInput(nextHeader: string): void {
+  const draft = comfyDraft.value;
+  if (!draft) return;
+  const prev = draft.authHeaderName.trim();
+  draft.authHeaderName = nextHeader;
+  if (nextHeader.trim() !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleComfySecretInput(nextSecret: string): void {
+  const draft = comfyDraft.value;
+  if (!draft) return;
+  draft.secret = nextSecret;
+  const hasValue = nextSecret.trim().length > 0;
+  draft.secretDirty = hasValue;
+  if (hasValue) {
+    draft.clearSecret = false;
+  }
+}
+
+function handleClearComfySecret(): void {
+  const draft = comfyDraft.value;
+  if (!draft) return;
+  draft.secret = '';
+  draft.secretDirty = false;
+  draft.clearSecret = true;
 }
 
 function saveComfyDraft(): void {
   const draft = comfyDraft.value;
   if (!draft) return;
+  if (getSecretStorageScope() !== draft.accountScope) {
+    toast.error('当前账号已切换，请重新打开连接编辑');
+    return;
+  }
   const timeoutSec = Math.max(1, Math.min(3600, Math.round(Number(draft.timeoutSec) || 120)));
   const headerName = draft.channel === 'direct' ? draft.authHeaderName.trim() : '';
   const next: ComfyConnection = {
@@ -607,23 +954,55 @@ function saveComfyDraft(): void {
 
   const idx = settings.imageConnections.findIndex((c) => c.id === next.id);
   const previous = idx >= 0 ? { ...settings.imageConnections[idx]! } : null;
-  if (idx >= 0) {
-    settings.imageConnections.splice(idx, 1, next);
-  } else {
-    settings.imageConnections.push(next);
-  }
-
-  if (!persistSettings(toast)) {
+  const restoreFingerprints = snapshotConnectionFingerprints();
+  const rollbackComfySave = () => {
     if (previous && idx >= 0) {
       settings.imageConnections.splice(idx, 1, previous);
     } else if (idx === -1) {
       const addedIdx = settings.imageConnections.findIndex((c) => c.id === next.id);
       if (addedIdx >= 0) settings.imageConnections.splice(addedIdx, 1);
     }
+    restoreFingerprints();
+  };
+
+  if (idx >= 0) {
+    settings.imageConnections.splice(idx, 1, next);
+  } else {
+    settings.imageConnections.push(next);
+  }
+
+  if (!persistSettings(toast, { requireHost: true })) {
+    rollbackComfySave();
     return;
   }
 
-  saveConnectionSecret(comfySecretKey(next.id), draft.channel === 'direct' ? draft.secret : '');
+  const secretKey = comfySecretKey(next.id);
+  const bindingChanged =
+    !draft.isNew &&
+    Boolean(draft.originalBinding) &&
+    !isSameComfyBinding(draft.originalBinding!, getComfyDraftBinding(draft));
+  const trimmedSecret = draft.secret.trim();
+
+  try {
+    if (next.channel !== 'direct') {
+      removeConnectionSecret(secretKey);
+    } else if (trimmedSecret.length > 0) {
+      saveConnectionSecret(secretKey, trimmedSecret);
+    } else if (bindingChanged || draft.clearSecret || draft.isNew) {
+      removeConnectionSecret(secretKey);
+    }
+  } catch (error) {
+    rollbackComfySave();
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `保存本机密钥失败，已回滚连接配置：${detail}`
+        : `保存本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
+    return;
+  }
+
   secretRevision.value += 1;
   toast.success(`已保存 ComfyUI 连接「${next.name}」`);
   comfyDraft.value = null;
@@ -633,14 +1012,24 @@ function saveComfyDraft(): void {
 // 4. OpenAI-Compatible Image Connection Editor
 // ============================================================================
 
+interface OpenAiBindingSnapshot {
+  endpoint: string;
+  autoAppendPath: boolean;
+}
+
 interface OpenAiDraft {
   id: string;
   isNew: boolean;
+  accountScope: string | undefined;
   name: string;
   endpoint: string;
   autoAppendPath: boolean;
   secret: string;
   timeoutSec: string;
+  originalBinding?: OpenAiBindingSnapshot;
+  hasExistingSecret: boolean;
+  clearSecret: boolean;
+  secretDirty: boolean;
 }
 
 const openaiDraft = ref<OpenAiDraft | null>(null);
@@ -660,6 +1049,50 @@ function invalidateOpenAiTest(): void {
 onBeforeUnmount(() => {
   invalidateLlmAsync();
   invalidateOpenAiTest();
+});
+
+function getOpenAiDraftBinding(draft: OpenAiDraft): OpenAiBindingSnapshot {
+  return {
+    endpoint: draft.endpoint.trim(),
+    autoAppendPath: draft.autoAppendPath,
+  };
+}
+
+function isSameOpenAiBinding(a: OpenAiBindingSnapshot, b: OpenAiBindingSnapshot): boolean {
+  return a.endpoint === b.endpoint && a.autoAppendPath === b.autoAppendPath;
+}
+
+const openaiBindingChanged = computed<boolean>(() => {
+  const draft = openaiDraft.value;
+  if (!draft || draft.isNew || !draft.originalBinding) return false;
+  return !isSameOpenAiBinding(draft.originalBinding, getOpenAiDraftBinding(draft));
+});
+
+const openaiSecretPlaceholder = computed<string>(() => {
+  const draft = openaiDraft.value;
+  if (!draft) return '';
+  if (!draft.isNew && draft.hasExistingSecret && !openaiBindingChanged.value && !draft.clearSecret) {
+    return '已存本机密钥，留空保持不变（修改地址后需重填）';
+  }
+  if (openaiBindingChanged.value) {
+    return '地址已变更，请重新输入新密钥（留空将清除旧密钥）';
+  }
+  if (draft.clearSecret) {
+    return '保存后将清除已保存密钥，或输入新密钥';
+  }
+  return 'sk-...';
+});
+
+const openaiSecretHint = computed<string>(() => {
+  const draft = openaiDraft.value;
+  if (!draft) return '仅存本机，不随设置导出';
+  if (openaiBindingChanged.value && draft.hasExistingSecret && !draft.secret.trim()) {
+    return '地址已变更，旧密钥不会复用，请重新输入新密钥';
+  }
+  if (draft.clearSecret && !draft.secretDirty) {
+    return '保存后将移除本机已保存的密钥';
+  }
+  return '仅存本机，不随设置导出';
 });
 
 function buildOpenAiFromDraft(draft: OpenAiDraft): OpenAiImageConnection {
@@ -705,11 +1138,15 @@ function startCreateOpenAi(): void {
   openaiDraft.value = {
     id: createUid('openai'),
     isNew: true,
+    accountScope: getSecretStorageScope(),
     name: `OpenAI 兼容生图 ${openaiConnections.value.length + 1}`,
     endpoint: 'https://api.openai.com/v1',
     autoAppendPath: true,
     secret: '',
     timeoutSec: '120',
+    hasExistingSecret: false,
+    clearSecret: false,
+    secretDirty: false,
   };
 }
 
@@ -718,12 +1155,65 @@ function startEditOpenAi(conn: OpenAiImageConnection): void {
   openaiDraft.value = {
     id: conn.id,
     isNew: false,
+    accountScope: getSecretStorageScope(),
     name: conn.name,
     endpoint: conn.endpoint,
     autoAppendPath: conn.autoAppendPath,
-    secret: readLocalSecretSafe(openaiSecretKey(conn.id)),
+    secret: '',
     timeoutSec: String(Math.max(1, Math.round(conn.timeoutMs / 1000))),
+    originalBinding: {
+      endpoint: conn.endpoint.trim(),
+      autoAppendPath: conn.autoAppendPath,
+    },
+    hasExistingSecret: hasLocalSecret(openaiSecretKey(conn.id)),
+    clearSecret: false,
+    secretDirty: false,
   };
+}
+
+function handleOpenAiEndpointInput(nextEndpoint: string): void {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  const prev = draft.endpoint.trim();
+  draft.endpoint = nextEndpoint;
+  if (nextEndpoint.trim() !== prev) {
+    invalidateOpenAiTest();
+    openaiTestResult.value = null;
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleOpenAiAutoAppendChange(nextAutoAppend: boolean): void {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  const prev = draft.autoAppendPath;
+  draft.autoAppendPath = nextAutoAppend;
+  if (nextAutoAppend !== prev) {
+    invalidateOpenAiTest();
+    openaiTestResult.value = null;
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleOpenAiSecretInput(nextSecret: string): void {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  draft.secret = nextSecret;
+  const hasValue = nextSecret.trim().length > 0;
+  draft.secretDirty = hasValue;
+  if (hasValue) {
+    draft.clearSecret = false;
+  }
+}
+
+function handleClearOpenAiSecret(): void {
+  const draft = openaiDraft.value;
+  if (!draft) return;
+  draft.secret = '';
+  draft.secretDirty = false;
+  draft.clearSecret = true;
 }
 
 function cancelOpenAiEdit(): void {
@@ -735,28 +1225,62 @@ function cancelOpenAiEdit(): void {
 function saveOpenAiDraft(): void {
   const draft = openaiDraft.value;
   if (!draft) return;
+  if (getSecretStorageScope() !== draft.accountScope) {
+    toast.error('当前账号已切换，请重新打开连接编辑');
+    return;
+  }
   const next = buildOpenAiFromDraft(draft);
 
   const idx = settings.imageConnections.findIndex((c) => c.id === next.id);
   const previous = idx >= 0 ? { ...settings.imageConnections[idx]! } : null;
-  if (idx >= 0) {
-    settings.imageConnections.splice(idx, 1, next);
-  } else {
-    settings.imageConnections.push(next);
-  }
-
-  if (!persistSettings(toast)) {
+  const restoreFingerprints = snapshotConnectionFingerprints();
+  const rollbackOpenAiSave = () => {
     if (previous && idx >= 0) {
       settings.imageConnections.splice(idx, 1, previous);
     } else if (idx === -1) {
       const addedIdx = settings.imageConnections.findIndex((c) => c.id === next.id);
       if (addedIdx >= 0) settings.imageConnections.splice(addedIdx, 1);
     }
+    restoreFingerprints();
+  };
+
+  if (idx >= 0) {
+    settings.imageConnections.splice(idx, 1, next);
+  } else {
+    settings.imageConnections.push(next);
+  }
+
+  if (!persistSettings(toast, { requireHost: true })) {
+    rollbackOpenAiSave();
     return;
   }
 
+  const secretKey = openaiSecretKey(next.id);
+  const bindingChanged =
+    !draft.isNew &&
+    Boolean(draft.originalBinding) &&
+    !isSameOpenAiBinding(draft.originalBinding!, getOpenAiDraftBinding(draft));
+  const trimmedSecret = draft.secret.trim();
+
   // Strictly persist API key ONLY in localStorage via secrets store (never on settings).
-  saveConnectionSecret(openaiSecretKey(next.id), draft.secret);
+  try {
+    if (trimmedSecret.length > 0) {
+      saveConnectionSecret(secretKey, trimmedSecret);
+    } else if (bindingChanged || draft.clearSecret || draft.isNew) {
+      removeConnectionSecret(secretKey);
+    }
+  } catch (error) {
+    rollbackOpenAiSave();
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `保存本机密钥失败，已回滚连接配置：${detail}`
+        : `保存本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
+    return;
+  }
+
   secretRevision.value += 1;
   toast.success(`已保存 OpenAI 兼容连接「${next.name}」`);
   cancelOpenAiEdit();
@@ -772,10 +1296,21 @@ async function handleTestOpenAiModels(): Promise<void> {
   openaiTestAbortController = controller;
   testingOpenAi.value = true;
   openaiTestResult.value = null;
+  const trimmedDraftSecret = draft.secret.trim();
+  const bindingChanged =
+    !draft.isNew &&
+    Boolean(draft.originalBinding) &&
+    !isSameOpenAiBinding(draft.originalBinding!, getOpenAiDraftBinding(draft));
+  const secretToUse =
+    trimmedDraftSecret.length > 0
+      ? trimmedDraftSecret
+      : !draft.isNew && !bindingChanged && !draft.clearSecret
+        ? readLocalSecretSafe(openaiSecretKey(draft.id))
+        : '';
   try {
     const models = await fetchOpenAiImageModels(
       buildOpenAiFromDraft(draft),
-      draft.secret.trim(),
+      secretToUse,
       controller.signal,
     );
     if (token !== openaiTestToken || openaiDraft.value?.id !== expectedDraftId) return;
@@ -800,6 +1335,7 @@ async function handleTestOpenAiModels(): Promise<void> {
 // ============================================================================
 
 async function deleteImageConnection(conn: ImageConnection): Promise<void> {
+  const frozenAccountScope = getSecretStorageScope();
   const label =
     conn.type === 'nai'
       ? 'NovelAI 站点'
@@ -813,13 +1349,34 @@ async function deleteImageConnection(conn: ImageConnection): Promise<void> {
     danger: true,
   });
   if (!accepted) return;
+  if (getSecretStorageScope() !== frozenAccountScope) {
+    toast.error('当前账号已切换，已取消删除连接');
+    return;
+  }
 
   const idx = settings.imageConnections.findIndex((c) => c.id === conn.id);
-  if (idx >= 0) {
-    settings.imageConnections.splice(idx, 1);
-  }
-  removeConnectionSecret(imageSecretKey(conn.type, conn.id));
-  secretRevision.value += 1;
+  if (idx < 0) return;
+
+  const previousConnections = [...settings.imageConnections];
+  const previousBindings = settings.profiles.map((profile) => ({
+    profile,
+    connectionId: profile.connectionId,
+  }));
+  const previousActiveProfileId = settings.activeProfileId;
+  const previousComicProfileId = settings.comicProfileId;
+  const restoreFingerprints = snapshotConnectionFingerprints();
+
+  const rollbackImageDelete = () => {
+    settings.imageConnections.splice(0, settings.imageConnections.length, ...previousConnections);
+    for (const item of previousBindings) {
+      item.profile.connectionId = item.connectionId;
+    }
+    settings.activeProfileId = previousActiveProfileId;
+    settings.comicProfileId = previousComicProfileId;
+    restoreFingerprints();
+  };
+
+  settings.imageConnections.splice(idx, 1);
 
   const fallbackId =
     settings.imageConnections.find((c) => c.type === conn.type)?.id ?? '';
@@ -829,13 +1386,30 @@ async function deleteImageConnection(conn: ImageConnection): Promise<void> {
     }
   }
 
-  if (conn.type === 'nai' && naiDraft.value?.id === conn.id) naiDraft.value = null;
-  if (conn.type === 'comfyui' && comfyDraft.value?.id === conn.id) comfyDraft.value = null;
-  if (conn.type === 'openai' && openaiDraft.value?.id === conn.id) cancelOpenAiEdit();
-
-  if (persistSettings(toast)) {
-    toast.success(`已删除「${conn.name}」并清理本机密钥`);
+  if (!persistSettings(toast, { requireHost: true })) {
+    rollbackImageDelete();
+    return;
   }
+
+  try {
+    removeConnectionSecret(imageSecretKey(conn.type, conn.id));
+  } catch (error) {
+    rollbackImageDelete();
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `清理本机密钥失败，已恢复连接配置：${detail}`
+        : `清理本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
+    return;
+  }
+
+  secretRevision.value += 1;
+  if (conn.type === 'nai' && naiDraft.value?.id === conn.id) cancelNaiEdit();
+  if (conn.type === 'comfyui' && comfyDraft.value?.id === conn.id) cancelComfyEdit();
+  if (conn.type === 'openai' && openaiDraft.value?.id === conn.id) cancelOpenAiEdit();
+  toast.success(`已删除「${conn.name}」并清理本机密钥`);
 }
 // ============================================================================
 // 5. TTS Connection Editor (OpenAI TTS / Fish Audio / MiMo TTS / MiniMax / GPT-SoVITS)
@@ -1114,7 +1688,7 @@ function saveTtsDraft(): void {
     settings.ttsConnections.push(next);
   }
 
-  if (!persistSettings(toast)) {
+  if (!persistSettings(toast, { requireHost: true })) {
     rollbackConnections();
     return;
   }
@@ -1152,8 +1726,13 @@ function saveTtsDraft(): void {
     }
   } catch (error) {
     rollbackConnections();
-    persistSettings();
-    toast.error(`保存本机密钥失败，已回滚连接配置：${error instanceof Error ? error.message : String(error)}`);
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `保存本机密钥失败，已回滚连接配置：${detail}`
+        : `保存本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
     return;
   }
 
@@ -1201,15 +1780,31 @@ async function deleteTtsConnection(conn: TtsConnection): Promise<void> {
     profile.connectionId = '';
   }
 
-  if (!persistSettings(toast)) {
+  const restoreTtsDelete = () => {
     list.splice(idx, 0, removed);
     for (const item of previousBindings) {
       item.profile.connectionId = item.connectionId;
     }
+  };
+
+  if (!persistSettings(toast, { requireHost: true })) {
+    restoreTtsDelete();
     return;
   }
 
-  removeConnectionSecret(ttsSecretKey(conn.type, conn.id));
+  try {
+    removeConnectionSecret(ttsSecretKey(conn.type, conn.id));
+  } catch (error) {
+    restoreTtsDelete();
+    const restored = persistSettings(undefined, { requireHost: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    toast.error(
+      restored
+        ? `清理本机密钥失败，已恢复连接配置：${detail}`
+        : `清理本机密钥失败且宿主配置回写失败，请刷新页面核查：${detail}`,
+    );
+    return;
+  }
   secretRevision.value += 1;
   if (ttsDraft.value?.id === conn.id) {
     ttsDraft.value = null;
@@ -1218,6 +1813,7 @@ async function deleteTtsConnection(conn: TtsConnection): Promise<void> {
 }
 
 function closeAllDrafts(): void {
+  advancedOpen.value = false;
   cancelLlmEdit();
   cancelNaiEdit();
   cancelComfyEdit();
@@ -1241,138 +1837,182 @@ const isInSubPage = computed(() =>
         </div>
       </header>
 
+      <!-- Category Filter Bar (synced with uiState.connectionsFilter) -->
+      <div
+        class="ink-hub-subnav"
+        role="tablist"
+        aria-label="连接分类筛选"
+        data-ink-connections-filter-bar
+      >
+        <button
+          v-for="tab in connectionFilterTabs"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="ink-hub-subnav-btn"
+          :class="{ 'ink-hub-subnav-btn--active': uiState.connectionsFilter === tab.id }"
+          :aria-selected="uiState.connectionsFilter === tab.id ? 'true' : 'false'"
+          :data-ink-connections-filter="tab.id"
+          @click="uiState.connectionsFilter = tab.id"
+        >
+          <span>{{ tab.label }}</span>
+          <span class="ink-hub-subnav-badge">{{ tab.count }}</span>
+        </button>
+      </div>
+
       <!-- ================================================================== -->
       <!-- Group 1: Independent Prompt LLM Connections                        -->
       <!-- ================================================================== -->
-      <section class="ink-section ink-section--flush" data-ink-section="llm">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="sparkles" :size="15" />
-            <span>提示词 LLM</span>
-          </h3>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="add-llm"
-            @click="startCreateLlm"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建渠道</span>
-          </InkButton>
-        </div>
+      <section v-if="showLlmSection" class="ink-card-group-block" data-ink-section="llm">
+        <template v-if="llmConnections.length > 0">
+          <div class="ink-card-group-head">
+            <h3 class="ink-card-group-title">提示词 LLM</h3>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="add-llm"
+              @click="startCreateLlm"
+            >
+              <SvgIcon name="plus" :size="14" />
+              <span>新建渠道</span>
+            </InkButton>
+          </div>
+
+          <div class="ink-list">
+            <div
+              v-for="conn in llmConnections"
+              :key="conn.id"
+              class="ink-list-row"
+              :data-ink-llm-id="conn.id"
+            >
+              <div class="ink-list-main">
+                <div class="ink-list-title-line">
+                  <span class="ink-list-title">{{ conn.name }}</span>
+                  <span
+                    v-if="!settings.voiceLlmConnectionId && settings.activeLlmConnectionId === conn.id"
+                    class="ink-badge ink-badge--accent"
+                  >
+                    生图 / 语音默认
+                  </span>
+                  <template v-else>
+                    <span
+                      v-if="settings.activeLlmConnectionId === conn.id"
+                      class="ink-badge ink-badge--accent"
+                    >
+                      生图默认
+                    </span>
+                    <span
+                      v-if="settings.voiceLlmConnectionId === conn.id"
+                      class="ink-badge ink-badge--accent"
+                    >
+                      语音导演
+                    </span>
+                  </template>
+                  <span class="ink-meta-tag">
+                    {{ conn.mode === 'st_main' ? '跟随酒馆主 API' : '自定义反代' }}
+                  </span>
+                  <template v-if="conn.mode === 'custom'">
+                    <span
+                      v-if="hasLocalSecret(llmSecretKey(conn.id))"
+                      class="ink-meta-tag"
+                    >
+                      已存本机密钥
+                    </span>
+                    <span v-else class="ink-badge ink-badge--warning">
+                      未填密钥
+                    </span>
+                  </template>
+                </div>
+                <div class="ink-list-meta">
+                  <span v-if="conn.mode === 'custom'" class="ink-list-mono">
+                    {{ conn.baseUrl || '未填 Base URL' }}
+                  </span>
+                  <span v-if="conn.model">模型：{{ conn.model }}</span>
+                  <span>{{ conn.stream ? '流式收齐' : '非流式' }}</span>
+                  <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                </div>
+              </div>
+
+              <div class="ink-list-actions">
+                <InkButton
+                  v-if="settings.activeLlmConnectionId !== conn.id"
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="set-image-llm"
+                  @click="setImageDefaultLlm(conn)"
+                >
+                  <span>设为生图</span>
+                </InkButton>
+                <InkButton
+                  v-if="settings.voiceLlmConnectionId !== conn.id"
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="set-voice-llm"
+                  @click="setVoiceDirectorLlm(conn)"
+                >
+                  <span>设为语音</span>
+                </InkButton>
+                <InkButton
+                  v-else
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="clear-voice-llm"
+                  @click="clearVoiceDirectorLlm"
+                >
+                  <span>跟随生图</span>
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="edit-llm"
+                  @click="startEditLlm(conn)"
+                >
+                  <SvgIcon name="edit" :size="13" />
+                  <span>编辑</span>
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="delete-llm"
+                  @click="deleteLlmConnection(conn)"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删除</span>
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </template>
 
         <InkEmptyState
-          v-if="llmConnections.length === 0"
+          v-else-if="uiState.connectionsFilter === 'llm'"
           compact
           icon="sparkles"
           title="暂无提示词 LLM 渠道"
         >
-          <InkButton variant="primary" size="sm" @click="startCreateLlm">
+          <InkButton variant="primary" size="sm" data-ink-action="add-llm" @click="startCreateLlm">
             <SvgIcon name="plus" :size="14" />
             <span>新建渠道</span>
           </InkButton>
         </InkEmptyState>
 
         <div v-else class="ink-list">
-          <div
-            v-for="conn in llmConnections"
-            :key="conn.id"
-            class="ink-list-row"
-            :data-ink-llm-id="conn.id"
-          >
+          <div class="ink-list-row" data-ink-empty-row="llm">
             <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ conn.name }}</span>
-                <span
-                  v-if="!settings.voiceLlmConnectionId && settings.activeLlmConnectionId === conn.id"
-                  class="ink-badge ink-badge--accent"
-                >
-                  生图 / 语音默认
-                </span>
-                <template v-else>
-                  <span
-                    v-if="settings.activeLlmConnectionId === conn.id"
-                    class="ink-badge ink-badge--accent"
-                  >
-                    生图默认
-                  </span>
-                  <span
-                    v-if="settings.voiceLlmConnectionId === conn.id"
-                    class="ink-badge ink-badge--accent"
-                  >
-                    语音导演
-                  </span>
-                </template>
-                <span class="ink-badge ink-badge--muted">
-                  {{ conn.mode === 'st_main' ? '跟随酒馆主 API' : '自定义反代' }}
-                </span>
-                <span
-                  v-if="conn.mode === 'custom'"
-                  class="ink-badge"
-                  :class="
-                    hasLocalSecret(llmSecretKey(conn.id))
-                      ? 'ink-badge--success'
-                      : 'ink-badge--warning'
-                  "
-                >
-                  {{ hasLocalSecret(llmSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-                </span>
-              </div>
               <div class="ink-list-meta">
-                <span v-if="conn.mode === 'custom'" class="ink-list-mono">
-                  {{ conn.baseUrl || '未填 Base URL' }}
-                </span>
-                <span v-if="conn.model">模型：{{ conn.model }}</span>
-                <span>{{ conn.stream ? '流式收齐' : '非流式' }}</span>
-                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                <SvgIcon name="sparkles" :size="14" />
+                <span>暂无提示词 LLM 渠道</span>
               </div>
             </div>
-
             <div class="ink-list-actions">
               <InkButton
-                v-if="settings.activeLlmConnectionId !== conn.id"
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                data-ink-action="set-image-llm"
-                @click="setImageDefaultLlm(conn)"
+                data-ink-action="add-llm"
+                @click="startCreateLlm"
               >
-                <span>设为生图</span>
-              </InkButton>
-              <InkButton
-                v-if="settings.voiceLlmConnectionId !== conn.id"
-                variant="ghost"
-                size="sm"
-                data-ink-action="set-voice-llm"
-                @click="setVoiceDirectorLlm(conn)"
-              >
-                <span>设为语音</span>
-              </InkButton>
-              <InkButton
-                v-else
-                variant="ghost"
-                size="sm"
-                data-ink-action="clear-voice-llm"
-                @click="clearVoiceDirectorLlm"
-              >
-                <span>跟随生图</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="edit-llm"
-                @click="startEditLlm(conn)"
-              >
-                <SvgIcon name="edit" :size="13" />
-                <span>编辑</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="delete-llm"
-                @click="deleteLlmConnection(conn)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删除</span>
+                <SvgIcon name="plus" :size="13" />
+                <span>新建</span>
               </InkButton>
             </div>
           </div>
@@ -1380,381 +2020,441 @@ const isInSubPage = computed(() =>
       </section>
 
       <!-- ================================================================== -->
-      <!-- Group 2: NovelAI Sites (V4.5 / V5 ONLY)                            -->
+      <!-- Group 2–4: Image Backends (NovelAI / ComfyUI / OpenAI Compatible)  -->
       <!-- ================================================================== -->
-      <section class="ink-section" data-ink-section="nai">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="image" :size="15" />
-            <span>NovelAI</span>
-          </h3>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="add-nai"
-            @click="startCreateNai"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建站点</span>
-          </InkButton>
-        </div>
-
+      <template v-if="showImageSections">
         <InkEmptyState
-          v-if="naiConnections.length === 0"
+          v-if="uiState.connectionsFilter === 'image' && totalImageConnections === 0"
           compact
           icon="image"
-          title="暂无 NovelAI 站点"
+          title="暂无生图后端连接"
+          description="支持 NovelAI、ComfyUI 与 OpenAI 兼容生图接口。"
+          data-ink-empty-state="image"
         >
-          <InkButton variant="primary" size="sm" @click="startCreateNai">
-            <SvgIcon name="plus" :size="14" />
-            <span>新建站点</span>
-          </InkButton>
+          <div class="ink-page-actions">
+            <InkButton variant="primary" size="sm" data-ink-action="add-nai" @click="startCreateNai">
+              <SvgIcon name="plus" :size="14" />
+              <span>新建 NovelAI</span>
+            </InkButton>
+            <InkButton variant="secondary" size="sm" data-ink-action="add-comfy" @click="startCreateComfy">
+              <SvgIcon name="plus" :size="14" />
+              <span>新建 ComfyUI</span>
+            </InkButton>
+            <InkButton variant="secondary" size="sm" data-ink-action="add-openai" @click="startCreateOpenAi">
+              <SvgIcon name="plus" :size="14" />
+              <span>新建 OpenAI 兼容</span>
+            </InkButton>
+          </div>
         </InkEmptyState>
 
-        <div v-else class="ink-list">
-          <div
-            v-for="conn in naiConnections"
-            :key="conn.id"
-            class="ink-list-row"
-            :data-ink-nai-id="conn.id"
-          >
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ conn.name }}</span>
-                <span
-                  v-if="defaultImageConnectionId('nai') === conn.id"
-                  class="ink-badge ink-badge--accent"
+        <template v-else>
+          <!-- Group 2: NovelAI Sites (V4.5 / V5 ONLY) -->
+          <section class="ink-card-group-block" data-ink-section="nai">
+            <template v-if="naiConnections.length > 0">
+              <div class="ink-card-group-head">
+                <h3 class="ink-card-group-title">NovelAI</h3>
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="add-nai"
+                  @click="startCreateNai"
                 >
-                  默认
-                </span>
-                <span
-                  class="ink-badge"
-                  :class="
-                    hasLocalSecret(naiSecretKey(conn.id))
-                      ? 'ink-badge--success'
-                      : 'ink-badge--warning'
-                  "
-                >
-                  {{ hasLocalSecret(naiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-                </span>
+                  <SvgIcon name="plus" :size="14" />
+                  <span>新建站点</span>
+                </InkButton>
               </div>
-              <div class="ink-list-meta">
-                <span class="ink-list-mono">{{ conn.endpoint }}</span>
-                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
-                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
-              </div>
-            </div>
 
-            <div class="ink-list-actions">
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="edit-nai"
-                @click="startEditNai(conn)"
-              >
-                <SvgIcon name="edit" :size="13" />
-                <span>编辑</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="delete-nai"
-                @click="deleteImageConnection(conn)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删除</span>
-              </InkButton>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================================================================== -->
-      <!-- Group 3: ComfyUI Servers                                           -->
-      <!-- ================================================================== -->
-      <section class="ink-section" data-ink-section="comfyui">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="sliders" :size="15" />
-            <span>ComfyUI</span>
-          </h3>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="add-comfy"
-            @click="startCreateComfy"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建连接</span>
-          </InkButton>
-        </div>
-
-        <InkEmptyState
-          v-if="comfyConnections.length === 0"
-          compact
-          icon="sliders"
-          title="暂无 ComfyUI 连接"
-        >
-          <InkButton variant="primary" size="sm" @click="startCreateComfy">
-            <SvgIcon name="plus" :size="14" />
-            <span>新建连接</span>
-          </InkButton>
-        </InkEmptyState>
-
-        <div v-else class="ink-list">
-          <div
-            v-for="conn in comfyConnections"
-            :key="conn.id"
-            class="ink-list-row"
-            :data-ink-comfy-id="conn.id"
-          >
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ conn.name }}</span>
-                <span
-                  v-if="defaultImageConnectionId('comfyui') === conn.id"
-                  class="ink-badge ink-badge--accent"
+              <div class="ink-list">
+                <div
+                  v-for="conn in naiConnections"
+                  :key="conn.id"
+                  class="ink-list-row"
+                  :data-ink-nai-id="conn.id"
                 >
-                  默认
-                </span>
-                <span class="ink-badge ink-badge--info">
-                  {{ conn.channel === 'st_proxy' ? '酒馆代理（免 CORS）' : '浏览器直连' }}
-                </span>
-                <span
-                  v-if="conn.channel === 'direct' && conn.authHeaderName"
-                  class="ink-badge"
-                  :class="
-                    hasLocalSecret(comfySecretKey(conn.id))
-                      ? 'ink-badge--success'
-                      : 'ink-badge--muted'
-                  "
-                >
-                  {{
-                    hasLocalSecret(comfySecretKey(conn.id))
-                      ? `鉴权头 ${conn.authHeaderName}`
-                      : '未填鉴权值'
-                  }}
-                </span>
+                  <div class="ink-list-main">
+                    <div class="ink-list-title-line">
+                      <span class="ink-list-title">{{ conn.name }}</span>
+                      <span
+                        v-if="defaultImageConnectionId('nai') === conn.id"
+                        class="ink-badge ink-badge--accent"
+                      >
+                        默认
+                      </span>
+                      <span
+                        v-if="hasLocalSecret(naiSecretKey(conn.id))"
+                        class="ink-meta-tag"
+                      >
+                        已存本机密钥
+                      </span>
+                      <span v-else class="ink-badge ink-badge--warning">
+                        未填密钥
+                      </span>
+                    </div>
+                    <div class="ink-list-meta">
+                      <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                      <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                      <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                    </div>
+                  </div>
+
+                  <div class="ink-list-actions">
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="edit-nai"
+                      @click="startEditNai(conn)"
+                    >
+                      <SvgIcon name="edit" :size="13" />
+                      <span>编辑</span>
+                    </InkButton>
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="delete-nai"
+                      @click="deleteImageConnection(conn)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                      <span>删除</span>
+                    </InkButton>
+                  </div>
+                </div>
               </div>
-              <div class="ink-list-meta">
-                <span class="ink-list-mono">{{ conn.endpoint }}</span>
-                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+            </template>
+
+            <div v-else class="ink-list">
+              <div class="ink-list-row" data-ink-empty-row="nai">
+                <div class="ink-list-main">
+                  <div class="ink-list-meta">
+                    <SvgIcon name="image" :size="14" />
+                    <span>暂无 NovelAI 站点</span>
+                  </div>
+                </div>
+                <div class="ink-list-actions">
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="add-nai"
+                    @click="startCreateNai"
+                  >
+                    <SvgIcon name="plus" :size="13" />
+                    <span>新建</span>
+                  </InkButton>
+                </div>
               </div>
             </div>
+          </section>
 
-            <div class="ink-list-actions">
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="edit-comfy"
-                @click="startEditComfy(conn)"
-              >
-                <SvgIcon name="edit" :size="13" />
-                <span>编辑</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="delete-comfy"
-                @click="deleteImageConnection(conn)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删除</span>
-              </InkButton>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================================================================== -->
-      <!-- Group 4: OpenAI-Compatible Image Connections                       -->
-      <!-- ================================================================== -->
-      <section class="ink-section" data-ink-section="openai">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="link" :size="15" />
-            <span>OpenAI 兼容生图</span>
-          </h3>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="add-openai"
-            @click="startCreateOpenAi"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建连接</span>
-          </InkButton>
-        </div>
-
-        <InkEmptyState
-          v-if="openaiConnections.length === 0"
-          compact
-          icon="link"
-          title="暂无 OpenAI 兼容生图连接"
-        >
-          <InkButton variant="primary" size="sm" @click="startCreateOpenAi">
-            <SvgIcon name="plus" :size="14" />
-            <span>新建连接</span>
-          </InkButton>
-        </InkEmptyState>
-
-        <div v-else class="ink-list">
-          <div
-            v-for="conn in openaiConnections"
-            :key="conn.id"
-            class="ink-list-row"
-            :data-ink-openai-id="conn.id"
-          >
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ conn.name }}</span>
-                <span
-                  v-if="defaultImageConnectionId('openai') === conn.id"
-                  class="ink-badge ink-badge--accent"
+          <!-- Group 3: ComfyUI Servers -->
+          <section class="ink-card-group-block" data-ink-section="comfyui">
+            <template v-if="comfyConnections.length > 0">
+              <div class="ink-card-group-head">
+                <h3 class="ink-card-group-title">ComfyUI</h3>
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="add-comfy"
+                  @click="startCreateComfy"
                 >
-                  默认
-                </span>
-                <span
-                  class="ink-badge"
-                  :class="
-                    hasLocalSecret(openaiSecretKey(conn.id))
-                      ? 'ink-badge--success'
-                      : 'ink-badge--warning'
-                  "
-                >
-                  {{ hasLocalSecret(openaiSecretKey(conn.id)) ? '已存本机密钥' : '未填密钥' }}
-                </span>
+                  <SvgIcon name="plus" :size="14" />
+                  <span>新建连接</span>
+                </InkButton>
               </div>
-              <div class="ink-list-meta">
-                <span class="ink-list-mono">{{ conn.endpoint }}</span>
-                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
-                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
-              </div>
-            </div>
 
-            <div class="ink-list-actions">
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="edit-openai"
-                @click="startEditOpenAi(conn)"
-              >
-                <SvgIcon name="edit" :size="13" />
-                <span>编辑</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="delete-openai"
-                @click="deleteImageConnection(conn)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删除</span>
-              </InkButton>
+              <div class="ink-list">
+                <div
+                  v-for="conn in comfyConnections"
+                  :key="conn.id"
+                  class="ink-list-row"
+                  :data-ink-comfy-id="conn.id"
+                >
+                  <div class="ink-list-main">
+                    <div class="ink-list-title-line">
+                      <span class="ink-list-title">{{ conn.name }}</span>
+                      <span
+                        v-if="defaultImageConnectionId('comfyui') === conn.id"
+                        class="ink-badge ink-badge--accent"
+                      >
+                        默认
+                      </span>
+                      <span class="ink-meta-tag">
+                        {{ conn.channel === 'st_proxy' ? '酒馆代理' : '浏览器直连' }}
+                      </span>
+                      <span
+                        v-if="conn.channel === 'direct' && conn.authHeaderName"
+                        class="ink-meta-tag"
+                      >
+                        {{
+                          hasLocalSecret(comfySecretKey(conn.id))
+                            ? `鉴权头 ${conn.authHeaderName}`
+                            : '未填鉴权值'
+                        }}
+                      </span>
+                    </div>
+                    <div class="ink-list-meta">
+                      <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                      <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                    </div>
+                  </div>
+
+                  <div class="ink-list-actions">
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="edit-comfy"
+                      @click="startEditComfy(conn)"
+                    >
+                      <SvgIcon name="edit" :size="13" />
+                      <span>编辑</span>
+                    </InkButton>
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="delete-comfy"
+                      @click="deleteImageConnection(conn)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                      <span>删除</span>
+                    </InkButton>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <div v-else class="ink-list">
+              <div class="ink-list-row" data-ink-empty-row="comfyui">
+                <div class="ink-list-main">
+                  <div class="ink-list-meta">
+                    <SvgIcon name="sliders" :size="14" />
+                    <span>暂无 ComfyUI 连接</span>
+                  </div>
+                </div>
+                <div class="ink-list-actions">
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="add-comfy"
+                    @click="startCreateComfy"
+                  >
+                    <SvgIcon name="plus" :size="13" />
+                    <span>新建</span>
+                  </InkButton>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      </section>
+          </section>
+
+          <!-- Group 4: OpenAI-Compatible Image Connections -->
+          <section class="ink-card-group-block" data-ink-section="openai">
+            <template v-if="openaiConnections.length > 0">
+              <div class="ink-card-group-head">
+                <h3 class="ink-card-group-title">OpenAI 兼容生图</h3>
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="add-openai"
+                  @click="startCreateOpenAi"
+                >
+                  <SvgIcon name="plus" :size="14" />
+                  <span>新建连接</span>
+                </InkButton>
+              </div>
+
+              <div class="ink-list">
+                <div
+                  v-for="conn in openaiConnections"
+                  :key="conn.id"
+                  class="ink-list-row"
+                  :data-ink-openai-id="conn.id"
+                >
+                  <div class="ink-list-main">
+                    <div class="ink-list-title-line">
+                      <span class="ink-list-title">{{ conn.name }}</span>
+                      <span
+                        v-if="defaultImageConnectionId('openai') === conn.id"
+                        class="ink-badge ink-badge--accent"
+                      >
+                        默认
+                      </span>
+                      <span
+                        v-if="hasLocalSecret(openaiSecretKey(conn.id))"
+                        class="ink-meta-tag"
+                      >
+                        已存本机密钥
+                      </span>
+                      <span v-else class="ink-badge ink-badge--warning">
+                        未填密钥
+                      </span>
+                    </div>
+                    <div class="ink-list-meta">
+                      <span class="ink-list-mono">{{ conn.endpoint }}</span>
+                      <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                      <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                    </div>
+                  </div>
+
+                  <div class="ink-list-actions">
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="edit-openai"
+                      @click="startEditOpenAi(conn)"
+                    >
+                      <SvgIcon name="edit" :size="13" />
+                      <span>编辑</span>
+                    </InkButton>
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="delete-openai"
+                      @click="deleteImageConnection(conn)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                      <span>删除</span>
+                    </InkButton>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <div v-else class="ink-list">
+              <div class="ink-list-row" data-ink-empty-row="openai">
+                <div class="ink-list-main">
+                  <div class="ink-list-meta">
+                    <SvgIcon name="link" :size="14" />
+                    <span>暂无 OpenAI 兼容生图连接</span>
+                  </div>
+                </div>
+                <div class="ink-list-actions">
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="add-openai"
+                    @click="startCreateOpenAi"
+                  >
+                    <SvgIcon name="plus" :size="13" />
+                    <span>新建</span>
+                  </InkButton>
+                </div>
+              </div>
+            </div>
+          </section>
+        </template>
+      </template>
 
       <!-- ================================================================== -->
       <!-- Group 5: Voice TTS Connections                                     -->
       <!-- ================================================================== -->
-      <section class="ink-section" data-ink-section="tts">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="headphones" :size="15" />
-            <span>语音 TTS 渠道</span>
-          </h3>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="add-tts"
-            @click="startCreateTts('openai_tts')"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建语音渠道</span>
-          </InkButton>
-        </div>
+      <section v-if="showTtsSection" class="ink-card-group-block" data-ink-section="tts">
+        <template v-if="ttsConnections.length > 0">
+          <div class="ink-card-group-head">
+            <h3 class="ink-card-group-title">语音 TTS 渠道</h3>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="add-tts"
+              @click="startCreateTts('openai_tts')"
+            >
+              <SvgIcon name="plus" :size="14" />
+              <span>新建语音渠道</span>
+            </InkButton>
+          </div>
+
+          <div class="ink-list">
+            <div
+              v-for="conn in ttsConnections"
+              :key="conn.id"
+              class="ink-list-row"
+              :data-ink-tts-id="conn.id"
+            >
+              <div class="ink-list-main">
+                <div class="ink-list-title-line">
+                  <span class="ink-list-title">{{ conn.name }}</span>
+                  <span
+                    v-if="isActiveTtsConnection(conn)"
+                    class="ink-badge ink-badge--accent"
+                  >
+                    默认使用中
+                  </span>
+                  <span class="ink-meta-tag">
+                    {{ formatTtsBackendLabel(conn.type) }}
+                  </span>
+                  <span
+                    v-if="hasLocalSecret(ttsSecretKey(conn.type, conn.id))"
+                    class="ink-meta-tag"
+                  >
+                    已存本机密钥
+                  </span>
+                  <span v-else-if="conn.type === 'gptsovits'" class="ink-meta-tag">
+                    免密钥（本地）
+                  </span>
+                  <span v-else class="ink-badge ink-badge--warning">
+                    未填密钥
+                  </span>
+                </div>
+                <div class="ink-list-meta">
+                  <span class="ink-list-mono">{{ conn.endpoint || '未填地址' }}</span>
+                  <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                  <span v-if="conn.type === 'minimax' && conn.groupId">
+                    GroupId：{{ conn.groupId }}
+                  </span>
+                  <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                </div>
+              </div>
+
+              <div class="ink-list-actions">
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="edit-tts"
+                  @click="startEditTts(conn)"
+                >
+                  <SvgIcon name="edit" :size="13" />
+                  <span>编辑</span>
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="delete-tts"
+                  @click="deleteTtsConnection(conn)"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删除</span>
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </template>
 
         <InkEmptyState
-          v-if="ttsConnections.length === 0"
+          v-else-if="uiState.connectionsFilter === 'tts'"
           compact
           icon="headphones"
           title="暂无语音 TTS 渠道"
           description="支持 OpenAI 兼容 TTS、Fish Audio、MiMo TTS、MiniMax Speech 与本地 GPT-SoVITS。"
         >
-          <InkButton variant="primary" size="sm" @click="startCreateTts('openai_tts')">
+          <InkButton variant="primary" size="sm" data-ink-action="add-tts" @click="startCreateTts('openai_tts')">
             <SvgIcon name="plus" :size="14" />
             <span>新建语音渠道</span>
           </InkButton>
         </InkEmptyState>
 
         <div v-else class="ink-list">
-          <div
-            v-for="conn in ttsConnections"
-            :key="conn.id"
-            class="ink-list-row"
-            :data-ink-tts-id="conn.id"
-          >
+          <div class="ink-list-row" data-ink-empty-row="tts">
             <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ conn.name }}</span>
-                <span
-                  v-if="isActiveTtsConnection(conn)"
-                  class="ink-badge ink-badge--accent"
-                >
-                  默认使用中
-                </span>
-                <span class="ink-badge ink-badge--info">
-                  {{ formatTtsBackendLabel(conn.type) }}
-                </span>
-                <span
-                  class="ink-badge"
-                  :class="
-                    hasLocalSecret(ttsSecretKey(conn.type, conn.id))
-                      ? 'ink-badge--success'
-                      : conn.type === 'gptsovits'
-                        ? 'ink-badge--muted'
-                        : 'ink-badge--warning'
-                  "
-                >
-                  {{
-                    hasLocalSecret(ttsSecretKey(conn.type, conn.id))
-                      ? '已存本机密钥'
-                      : conn.type === 'gptsovits'
-                        ? '免密钥（本地）'
-                        : '未填密钥'
-                  }}
-                </span>
-              </div>
               <div class="ink-list-meta">
-                <span class="ink-list-mono">{{ conn.endpoint || '未填地址' }}</span>
-                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
-                <span v-if="conn.type === 'minimax' && conn.groupId">
-                  GroupId：{{ conn.groupId }}
-                </span>
-                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+                <SvgIcon name="headphones" :size="14" />
+                <span>暂无语音 TTS 渠道</span>
               </div>
             </div>
-
             <div class="ink-list-actions">
               <InkButton
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                data-ink-action="edit-tts"
-                @click="startEditTts(conn)"
+                data-ink-action="add-tts"
+                @click="startCreateTts('openai_tts')"
               >
-                <SvgIcon name="edit" :size="13" />
-                <span>编辑</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                data-ink-action="delete-tts"
-                @click="deleteTtsConnection(conn)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删除</span>
+                <SvgIcon name="plus" :size="13" />
+                <span>新建</span>
               </InkButton>
             </div>
           </div>
@@ -1885,37 +2585,57 @@ const isInSubPage = computed(() =>
         </div>
       </div>
 
-      <InkSwitch
-        v-model="llmDraft.stream"
-        label="流式接收响应"
-        description="推荐开启，防网关超时"
-      />
+      <div class="ink-advanced-box" data-ink-advanced="llm">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="advancedOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="llm"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>高级参数 · {{ llmAdvancedSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': advancedOpen }"
+          />
+        </button>
 
-      <div class="ink-editor-grid ink-editor-grid--3">
-        <InkInput
-          v-model="llmDraft.temperature"
-          type="number"
-          label="温度 (Temperature)"
-          :min="0"
-          :max="2"
-          step="0.1"
-        />
-        <InkInput
-          v-model="llmDraft.maxTokens"
-          type="number"
-          label="最大输出 Token"
-          :min="1"
-          :max="1000000"
-          step="128"
-        />
-        <InkInput
-          v-model="llmDraft.timeoutSec"
-          type="number"
-          label="超时时间（秒）"
-          :min="1"
-          :max="3600"
-          step="10"
-        />
+        <div v-if="advancedOpen" class="ink-advanced-body">
+          <InkSwitch
+            v-model="llmDraft.stream"
+            label="流式接收响应"
+            description="推荐开启，防网关超时"
+          />
+
+          <div class="ink-editor-grid ink-editor-grid--3">
+            <InkInput
+              v-model="llmDraft.temperature"
+              type="number"
+              label="温度 (Temperature)"
+              :min="0"
+              :max="2"
+              step="0.1"
+            />
+            <InkInput
+              v-model="llmDraft.maxTokens"
+              type="number"
+              label="最大输出 Token"
+              :min="1"
+              :max="1000000"
+              step="128"
+            />
+            <InkInput
+              v-model="llmDraft.timeoutSec"
+              type="number"
+              label="超时时间（秒）"
+              :min="1"
+              :max="3600"
+              step="10"
+            />
+          </div>
+        </div>
       </div>
 
       <template #footer>
@@ -1943,54 +2663,93 @@ const isInSubPage = computed(() =>
           placeholder="例如：NovelAI 官方 / 第三方反代站"
         />
         <InkInput
-          v-model="naiDraft.endpoint"
+          :model-value="naiDraft.endpoint"
           type="url"
           label="站点地址"
           placeholder="https://image.novelai.net"
           data-ink-input="nai-endpoint"
+          @update:model-value="(val) => handleNaiEndpointInput(String(val))"
         />
       </div>
 
-      <InkSwitch
-        v-model="naiDraft.autoAppendPath"
-        label="自动补全 /ai/generate-image"
-      />
-
-      <div class="ink-endpoint-preview" data-ink-nai-resolved>
-        <span class="ink-endpoint-preview-label">实际请求地址预览</span>
-        <span
-          :class="
-            naiResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
-          "
-        >
-          {{ naiResolvedPreview.text }}
-        </span>
-      </div>
-
-      <div class="ink-editor-grid ink-editor-grid--2">
+      <div class="ink-field">
         <InkInput
-          v-model="naiDraft.secret"
+          :model-value="naiDraft.secret"
           type="password"
           label="NovelAI API Key / Persistent Token"
-          placeholder="pst-..."
+          :placeholder="naiSecretPlaceholder"
           autocomplete="off"
-          hint="仅存本机，不随设置导出"
+          :hint="naiSecretHint"
           data-ink-input="nai-secret"
+          @update:model-value="(val) => handleNaiSecretInput(String(val))"
         />
-        <InkInput
-          v-model="naiDraft.timeoutSec"
-          type="number"
-          label="超时时间（秒）"
-          :min="1"
-          :max="3600"
-          step="10"
-        />
+        <div
+          v-if="!naiDraft.isNew && naiDraft.hasExistingSecret && !naiBindingChanged && !naiDraft.clearSecret"
+          class="ink-page-actions"
+        >
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="clear-nai-secret"
+            @click="handleClearNaiSecret"
+          >
+            <SvgIcon name="trash" :size="12" />
+            <span>清除已保存密钥</span>
+          </InkButton>
+        </div>
       </div>
 
       <div class="ink-callout ink-callout--warning">
         <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
         <div class="ink-callout-body">
           <span>第三方兼容站由浏览器直连，需目标站点开启 CORS 跨域或同源反代。</span>
+        </div>
+      </div>
+
+      <div class="ink-advanced-box" data-ink-advanced="nai">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="advancedOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="nai"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>高级参数 · {{ naiAdvancedSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': advancedOpen }"
+          />
+        </button>
+
+        <div v-if="advancedOpen" class="ink-advanced-body">
+          <InkInput
+            v-model="naiDraft.timeoutSec"
+            type="number"
+            label="超时时间（秒）"
+            :min="1"
+            :max="3600"
+            step="10"
+          />
+
+          <InkSwitch
+            :model-value="naiDraft.autoAppendPath"
+            label="自动补全 /ai/generate-image"
+            data-ink-switch="nai-auto-append"
+            @update:model-value="handleNaiAutoAppendChange"
+          />
+
+          <div class="ink-endpoint-preview" data-ink-nai-resolved>
+            <span class="ink-endpoint-preview-label">实际请求地址预览</span>
+            <span
+              :class="
+                naiResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
+              "
+            >
+              {{ naiResolvedPreview.text }}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -2027,7 +2786,7 @@ const isInSubPage = computed(() =>
               class="ink-segmented-btn"
               :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'st_proxy' }"
               data-ink-comfy-channel="st_proxy"
-              @click="comfyDraft.channel = 'st_proxy'"
+              @click="handleComfyChannelChange('st_proxy')"
             >
               酒馆代理（默认推荐）
             </button>
@@ -2036,7 +2795,7 @@ const isInSubPage = computed(() =>
               class="ink-segmented-btn"
               :class="{ 'ink-segmented-btn--active': comfyDraft.channel === 'direct' }"
               data-ink-comfy-channel="direct"
-              @click="comfyDraft.channel = 'direct'"
+              @click="handleComfyChannelChange('direct')"
             >
               浏览器直连
             </button>
@@ -2063,40 +2822,78 @@ const isInSubPage = computed(() =>
         </div>
       </div>
 
-      <div class="ink-editor-grid ink-editor-grid--2">
-        <InkInput
-          v-model="comfyDraft.endpoint"
-          type="url"
-          label="ComfyUI 服务器地址"
-          placeholder="http://127.0.0.1:8188"
-          data-ink-input="comfy-endpoint"
-        />
-        <InkInput
-          v-model="comfyDraft.timeoutSec"
-          type="number"
-          label="超时时间（秒）"
-          :min="1"
-          :max="3600"
-          step="10"
-        />
-      </div>
+      <InkInput
+        :model-value="comfyDraft.endpoint"
+        type="url"
+        label="ComfyUI 服务器地址"
+        placeholder="http://127.0.0.1:8188"
+        data-ink-input="comfy-endpoint"
+        @update:model-value="(val) => handleComfyEndpointInput(String(val))"
+      />
 
-      <div v-if="comfyDraft.channel === 'direct'" class="ink-editor-grid ink-editor-grid--2">
-        <InkInput
-          v-model="comfyDraft.authHeaderName"
-          label="自定义鉴权请求头名称（可选）"
-          placeholder="例如：Authorization 或 X-API-Key"
-          data-ink-input="comfy-auth-header"
-        />
-        <InkInput
-          v-model="comfyDraft.secret"
-          type="password"
-          label="本机鉴权值（可选）"
-          placeholder="Bearer xxx 或密钥值"
-          autocomplete="off"
-          hint="仅存本机，不随设置导出"
-          data-ink-input="comfy-secret"
-        />
+      <div class="ink-advanced-box" data-ink-advanced="comfyui">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="advancedOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="comfyui"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>高级参数 · {{ comfyAdvancedSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': advancedOpen }"
+          />
+        </button>
+
+        <div v-if="advancedOpen" class="ink-advanced-body">
+          <InkInput
+            v-model="comfyDraft.timeoutSec"
+            type="number"
+            label="超时时间（秒）"
+            :min="1"
+            :max="3600"
+            step="10"
+          />
+
+          <div v-if="comfyDraft.channel === 'direct'" class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              :model-value="comfyDraft.authHeaderName"
+              label="自定义鉴权请求头名称（可选）"
+              placeholder="例如：Authorization 或 X-API-Key"
+              data-ink-input="comfy-auth-header"
+              @update:model-value="(val) => handleComfyAuthHeaderInput(String(val))"
+            />
+            <div class="ink-field">
+              <InkInput
+                :model-value="comfyDraft.secret"
+                type="password"
+                label="本机鉴权值（可选）"
+                :placeholder="comfySecretPlaceholder"
+                autocomplete="off"
+                :hint="comfySecretHint"
+                data-ink-input="comfy-secret"
+                @update:model-value="(val) => handleComfySecretInput(String(val))"
+              />
+              <div
+                v-if="!comfyDraft.isNew && comfyDraft.hasExistingSecret && !comfyBindingChanged && !comfyDraft.clearSecret"
+                class="ink-page-actions"
+              >
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="clear-comfy-secret"
+                  @click="handleClearComfySecret"
+                >
+                  <SvgIcon name="trash" :size="12" />
+                  <span>清除已保存密钥</span>
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <template #footer>
@@ -2125,56 +2922,40 @@ const isInSubPage = computed(() =>
           data-ink-input="openai-name"
         />
         <InkInput
-          v-model="openaiDraft.endpoint"
+          :model-value="openaiDraft.endpoint"
           type="url"
           label="Base URL"
           placeholder="https://api.openai.com/v1 或 https://api.x.ai/v1 或中转站地址"
           data-ink-input="openai-endpoint"
+          @update:model-value="(val) => handleOpenAiEndpointInput(String(val))"
         />
       </div>
 
-      <InkSwitch
-        v-model="openaiDraft.autoAppendPath"
-        label="自动补全 /images/generations 或 /chat/completions"
-        data-ink-switch="openai-auto-append"
-      />
-
-      <div class="ink-endpoint-preview ink-endpoint-preview--stack" data-ink-openai-resolved>
-        <template v-if="openaiResolvedPreview.ok">
-          <div class="ink-endpoint-preview-row">
-            <span class="ink-endpoint-preview-label">Images API 预览</span>
-            <span class="ink-endpoint-preview-url" data-ink-openai-preview-images>
-              {{ openaiResolvedPreview.imagesUrl }}
-            </span>
-          </div>
-          <div class="ink-endpoint-preview-row">
-            <span class="ink-endpoint-preview-label">Chat 生图预览</span>
-            <span class="ink-endpoint-preview-url" data-ink-openai-preview-chat>
-              {{ openaiResolvedPreview.chatUrl }}
-            </span>
-          </div>
-        </template>
-        <span v-else class="ink-endpoint-preview-err">{{ openaiResolvedPreview.error }}</span>
-      </div>
-
-      <div class="ink-editor-grid ink-editor-grid--2">
+      <div class="ink-field">
         <InkInput
-          v-model="openaiDraft.secret"
+          :model-value="openaiDraft.secret"
           type="password"
           label="API Key（本机保存）"
-          placeholder="sk-..."
+          :placeholder="openaiSecretPlaceholder"
           autocomplete="off"
-          hint="仅存本机，不随设置导出"
+          :hint="openaiSecretHint"
           data-ink-input="openai-secret"
+          @update:model-value="(val) => handleOpenAiSecretInput(String(val))"
         />
-        <InkInput
-          v-model="openaiDraft.timeoutSec"
-          type="number"
-          label="超时时间（秒）"
-          :min="1"
-          :max="3600"
-          step="10"
-        />
+        <div
+          v-if="!openaiDraft.isNew && openaiDraft.hasExistingSecret && !openaiBindingChanged && !openaiDraft.clearSecret"
+          class="ink-page-actions"
+        >
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="clear-openai-secret"
+            @click="handleClearOpenAiSecret"
+          >
+            <SvgIcon name="trash" :size="12" />
+            <span>清除已保存密钥</span>
+          </InkButton>
+        </div>
       </div>
 
       <div class="ink-page-actions">
@@ -2217,6 +2998,60 @@ const isInSubPage = computed(() =>
         <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
         <div class="ink-callout-body">
           <span>由浏览器直连目标接口，需目标站点开启 CORS 跨域或通过同源反代访问。</span>
+        </div>
+      </div>
+
+      <div class="ink-advanced-box" data-ink-advanced="openai">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="advancedOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="openai"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>高级参数 · {{ openaiAdvancedSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': advancedOpen }"
+          />
+        </button>
+
+        <div v-if="advancedOpen" class="ink-advanced-body">
+          <InkInput
+            v-model="openaiDraft.timeoutSec"
+            type="number"
+            label="超时时间（秒）"
+            :min="1"
+            :max="3600"
+            step="10"
+          />
+
+          <InkSwitch
+            :model-value="openaiDraft.autoAppendPath"
+            label="自动补全 /images/generations 或 /chat/completions"
+            data-ink-switch="openai-auto-append"
+            @update:model-value="handleOpenAiAutoAppendChange"
+          />
+
+          <div class="ink-endpoint-preview ink-endpoint-preview--stack" data-ink-openai-resolved>
+            <template v-if="openaiResolvedPreview.ok">
+              <div class="ink-endpoint-preview-row">
+                <span class="ink-endpoint-preview-label">Images API 预览</span>
+                <span class="ink-endpoint-preview-url" data-ink-openai-preview-images>
+                  {{ openaiResolvedPreview.imagesUrl }}
+                </span>
+              </div>
+              <div class="ink-endpoint-preview-row">
+                <span class="ink-endpoint-preview-label">Chat 生图预览</span>
+                <span class="ink-endpoint-preview-url" data-ink-openai-preview-chat>
+                  {{ openaiResolvedPreview.chatUrl }}
+                </span>
+              </div>
+            </template>
+            <span v-else class="ink-endpoint-preview-err">{{ openaiResolvedPreview.error }}</span>
+          </div>
         </div>
       </div>
 
@@ -2276,24 +3111,6 @@ const isInSubPage = computed(() =>
         />
       </div>
 
-      <InkSwitch
-        :model-value="ttsDraft.autoAppendPath"
-        :label="TTS_AUTO_APPEND_LABELS[ttsDraft.type]"
-        data-ink-switch="tts-auto-append"
-        @update:model-value="handleTtsAutoAppendChange"
-      />
-
-      <div class="ink-endpoint-preview" data-ink-tts-resolved>
-        <span class="ink-endpoint-preview-label">实际请求地址预览</span>
-        <span
-          :class="
-            ttsResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
-          "
-        >
-          {{ ttsResolvedPreview.text }}
-        </span>
-      </div>
-
       <div
         v-if="ttsBindingChanged"
         class="ink-callout ink-callout--warning"
@@ -2305,46 +3122,35 @@ const isInSubPage = computed(() =>
         </div>
       </div>
 
-      <div class="ink-editor-grid ink-editor-grid--2">
-        <div class="ink-field">
-          <InkInput
-            :model-value="ttsDraft.secret"
-            type="password"
-            label="API Key / 鉴权令牌（本机保存）"
-            :placeholder="ttsSecretPlaceholder"
-            autocomplete="off"
-            :hint="
-              ttsDraft.clearSecret && !ttsDraft.secretDirty
-                ? '保存后将移除本机已保存的密钥'
-                : '仅存本机 localStorage，不随配置导出；GPT-SoVITS 与部分本地 OpenAI 兼容服务可留空'
-            "
-            data-ink-input="tts-secret"
-            @update:model-value="handleTtsSecretInput"
-          />
-          <div
-            v-if="!ttsDraft.isNew && ttsDraft.hasExistingSecret && !ttsBindingChanged && !ttsDraft.clearSecret"
-            class="ink-page-actions"
-          >
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="clear-tts-secret"
-              @click="handleClearTtsSecret"
-            >
-              <SvgIcon name="trash" :size="12" />
-              <span>清除已保存密钥</span>
-            </InkButton>
-          </div>
-        </div>
+      <div class="ink-field">
         <InkInput
-          v-model="ttsDraft.timeoutSec"
-          type="number"
-          label="超时时间（秒）"
-          :min="1"
-          :max="3600"
-          step="10"
-          data-ink-input="tts-timeout"
+          :model-value="ttsDraft.secret"
+          type="password"
+          label="API Key / 鉴权令牌（本机保存）"
+          :placeholder="ttsSecretPlaceholder"
+          autocomplete="off"
+          :hint="
+            ttsDraft.clearSecret && !ttsDraft.secretDirty
+              ? '保存后将移除本机已保存的密钥'
+              : '仅存本机 localStorage，不随配置导出；GPT-SoVITS 与部分本地 OpenAI 兼容服务可留空'
+          "
+          data-ink-input="tts-secret"
+          @update:model-value="handleTtsSecretInput"
         />
+        <div
+          v-if="!ttsDraft.isNew && ttsDraft.hasExistingSecret && !ttsBindingChanged && !ttsDraft.clearSecret"
+          class="ink-page-actions"
+        >
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="clear-tts-secret"
+            @click="handleClearTtsSecret"
+          >
+            <SvgIcon name="trash" :size="12" />
+            <span>清除已保存密钥</span>
+          </InkButton>
+        </div>
       </div>
 
       <InkInput
@@ -2363,6 +3169,54 @@ const isInSubPage = computed(() =>
           <span>
             语音请求由浏览器直连目标接口。若本地 GPT-SoVITS 或第三方站点遇到 CORS 跨域拦截，请在本地服务端开启 CORS 跨域头，或填写同源反代地址。
           </span>
+        </div>
+      </div>
+
+      <div class="ink-advanced-box" data-ink-advanced="tts">
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="advancedOpen ? 'true' : 'false'"
+          data-ink-advanced-trigger="tts"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>高级参数 · {{ ttsAdvancedSummary }}</span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': advancedOpen }"
+          />
+        </button>
+
+        <div v-if="advancedOpen" class="ink-advanced-body">
+          <InkInput
+            v-model="ttsDraft.timeoutSec"
+            type="number"
+            label="超时时间（秒）"
+            :min="1"
+            :max="3600"
+            step="10"
+            data-ink-input="tts-timeout"
+          />
+
+          <InkSwitch
+            :model-value="ttsDraft.autoAppendPath"
+            :label="TTS_AUTO_APPEND_LABELS[ttsDraft.type]"
+            data-ink-switch="tts-auto-append"
+            @update:model-value="handleTtsAutoAppendChange"
+          />
+
+          <div class="ink-endpoint-preview" data-ink-tts-resolved>
+            <span class="ink-endpoint-preview-label">实际请求地址预览</span>
+            <span
+              :class="
+                ttsResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
+              "
+            >
+              {{ ttsResolvedPreview.text }}
+            </span>
+          </div>
         </div>
       </div>
 

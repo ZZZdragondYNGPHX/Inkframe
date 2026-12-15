@@ -139,6 +139,7 @@ async function handlePushToChronoWeave(): Promise<void> {
 // ============================================================================
 
 const newPresetName = ref('');
+const savePresetOpen = ref(false);
 
 const allPresets = computed<TextCleanPreset[]>(() => [
   ...BUILTIN_TEXT_CLEAN_PRESETS,
@@ -192,6 +193,7 @@ function handleSaveAsPreset(): void {
   }
 
   newPresetName.value = '';
+  savePresetOpen.value = false;
   toast.success(`已保存自定义预设「${nextPreset.name}」`);
 }
 
@@ -435,262 +437,285 @@ function formatSegmentExcerpt(raw: string): string {
         </div>
       </header>
 
-    <!-- 1. Global Cleaning Toggles -->
-    <section class="ink-section ink-section--flush" data-ink-section="cleaning-switches">
-      <div class="ink-setting-row">
-        <InkSwitch
-          :model-value="settings.textCleaning.enabled"
-          label="启用正文清洗"
-          description="关闭时直接向提示词模型发送原文"
-          data-ink-switch="cleaning-enabled"
-          @update:model-value="handleEnabledChange"
-        />
-      </div>
-      <div class="ink-setting-row">
-        <InkSwitch
-          :model-value="settings.textCleaning.stripInvisibleChars"
-          label="剥离不可见零宽字符"
-          description="清除零宽与不可见控制字符"
-          data-ink-switch="cleaning-strip-invisible"
-          @update:model-value="handleStripInvisibleChange"
-        />
-      </div>
-    </section>
-
-    <!-- 2. ChronoWeave One-Click Sync Bar -->
-    <section class="ink-section" data-ink-section="chronoweave-sync">
-      <div class="ink-section-head">
-        <div class="ink-section-heading">
-          <h3 class="ink-section-title">
-            <SvgIcon name="refresh" :size="15" />
-            <span>ChronoWeave 规则同步</span>
-            <span class="ink-badge" :class="peerBadgeClass" data-ink-cw-status>
-              {{ peerBadgeText }}
-            </span>
-          </h3>
-          <p class="ink-section-desc">
-            同步当前清洗规则与不可见字符设置，推送时自动保留 ChronoWeave 的 MVU/状态栏分流通道
-          </p>
-        </div>
-        <div class="ink-page-actions">
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="refresh-cw-peer"
-            @click="refreshPeerStatus"
-          >
-            <SvgIcon name="refresh" :size="13" />
-            <span>刷新</span>
-          </InkButton>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="pull-cw"
-            @click="handlePullFromChronoWeave"
-          >
-            <SvgIcon name="download" :size="13" />
-            <span>从 ChronoWeave 拉取</span>
-          </InkButton>
-          <InkButton
-            variant="secondary"
-            size="sm"
-            :loading="pushingSync"
-            :disabled="pushingSync"
-            data-ink-action="push-cw"
-            @click="handlePushToChronoWeave"
-          >
-            <SvgIcon name="upload" :size="13" />
-            <span>推送到 ChronoWeave</span>
-          </InkButton>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. Quick Presets -->
-    <section class="ink-section" data-ink-section="cleaning-presets">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="layers" :size="15" />
-          <span>快速布置预设</span>
-        </h3>
-      </div>
-
-      <div class="ink-cleaning-preset-grid">
-        <div
-          v-for="preset in allPresets"
-          :key="preset.id"
-          class="ink-cleaning-preset-card"
-          :data-ink-clean-preset-id="preset.id"
-        >
-          <div class="ink-cleaning-preset-info">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">{{ preset.name }}</span>
-              <span
-                class="ink-badge"
-                :class="preset.builtin ? 'ink-badge--muted' : 'ink-badge--accent'"
-              >
-                {{ preset.builtin ? '内置' : '自定义' }}
+      <!-- 1 & 2. Global Cleaning Toggles + ChronoWeave Sync in Card Group -->
+      <section class="ink-card-group-block" data-ink-section="cleaning-switches">
+        <div class="ink-card-group">
+          <div class="ink-setting-row">
+            <InkSwitch
+              :model-value="settings.textCleaning.enabled"
+              label="启用正文清洗"
+              description="关闭时直接向提示词模型发送原文"
+              data-ink-switch="cleaning-enabled"
+              @update:model-value="handleEnabledChange"
+            />
+          </div>
+          <div class="ink-setting-row">
+            <InkSwitch
+              :model-value="settings.textCleaning.stripInvisibleChars"
+              label="剥离不可见零宽字符"
+              description="清除零宽与不可见控制字符"
+              data-ink-switch="cleaning-strip-invisible"
+              @update:model-value="handleStripInvisibleChange"
+            />
+          </div>
+          <div class="ink-setting-row" data-ink-section="chronoweave-sync">
+            <div class="ink-setting-info">
+              <div class="ink-list-title-line">
+                <span class="ink-setting-label">ChronoWeave 规则同步</span>
+                <span class="ink-badge" :class="peerBadgeClass" data-ink-cw-status>
+                  {{ peerBadgeText }}
+                </span>
+              </div>
+              <span class="ink-setting-desc">
+                同步当前清洗规则与零宽字符设置，推送时自动保留 ChronoWeave 分流通道
               </span>
             </div>
-            <div class="ink-list-meta">
-              <span>{{ preset.rules.length }} 条规则</span>
-              <span>{{ preset.stripInvisibleChars ? '去零宽字符' : '保留零宽字符' }}</span>
+            <div class="ink-page-actions">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                aria-label="刷新 ChronoWeave 状态"
+                title="刷新状态"
+                data-ink-action="refresh-cw-peer"
+                @click="refreshPeerStatus"
+              >
+                <SvgIcon name="refresh" :size="13" />
+              </InkButton>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="pull-cw"
+                @click="handlePullFromChronoWeave"
+              >
+                <SvgIcon name="download" :size="13" />
+                <span>拉取</span>
+              </InkButton>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                :loading="pushingSync"
+                :disabled="pushingSync"
+                data-ink-action="push-cw"
+                @click="handlePushToChronoWeave"
+              >
+                <SvgIcon name="upload" :size="13" />
+                <span>推送</span>
+              </InkButton>
             </div>
           </div>
+        </div>
+      </section>
 
-          <div class="ink-list-actions">
+      <!-- 3. Quick Presets (Compact Single-Line Strip + Collapsible Save Row) -->
+      <section class="ink-section" data-ink-section="cleaning-presets">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="layers" :size="15" />
+            <span>快速布置预设</span>
+          </h3>
+        </div>
+
+        <div class="ink-cleaning-preset-strip">
+          <div
+            v-for="preset in allPresets"
+            :key="preset.id"
+            class="ink-cleaning-preset-row"
+            :data-ink-clean-preset-id="preset.id"
+          >
+            <div class="ink-cleaning-preset-main">
+              <span class="ink-list-title">{{ preset.name }}</span>
+              <span
+                v-if="!preset.builtin"
+                class="ink-meta-tag ink-meta-tag--accent"
+              >
+                自定义
+              </span>
+              <span class="ink-cleaning-preset-meta">
+                {{ preset.rules.length }} 条规则{{ preset.stripInvisibleChars ? ' · 去零宽' : '' }}
+              </span>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="apply-clean-preset"
+                @click="handleApplyPreset(preset)"
+              >
+                一键应用
+              </InkButton>
+              <InkButton
+                v-if="!preset.builtin"
+                variant="ghost"
+                size="sm"
+                icon-only
+                aria-label="删除预设"
+                title="删除预设"
+                data-ink-action="delete-clean-preset"
+                @click="handleDeletePreset(preset)"
+              >
+                <SvgIcon name="trash" :size="13" />
+              </InkButton>
+            </div>
+          </div>
+        </div>
+
+        <div class="ink-advanced-box" data-ink-clean-save-preset-box>
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="savePresetOpen ? 'true' : 'false'"
+            data-ink-action="toggle-save-clean-preset"
+            @click="savePresetOpen = !savePresetOpen"
+          >
+            <span class="ink-advanced-trigger-main">
+              <span>将当前规则另存为预设</span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="15"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': savePresetOpen }"
+            />
+          </button>
+
+          <div v-if="savePresetOpen" class="ink-advanced-body">
+            <div class="ink-inline-row ink-cleaning-save-preset">
+              <div class="ink-inline-grow">
+                <InkInput
+                  v-model="newPresetName"
+                  size="sm"
+                  placeholder="输入自定义预设名称..."
+                  data-ink-input="clean-preset-name"
+                  @enter="handleSaveAsPreset"
+                />
+              </div>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="save-clean-preset"
+                @click="handleSaveAsPreset"
+              >
+                <SvgIcon name="plus" :size="13" />
+                <span>保存为预设</span>
+              </InkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Active Rules List -->
+      <section class="ink-section" data-ink-section="cleaning-rules">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="sliders" :size="15" />
+            <span>清洗规则列表</span>
+            <span class="ink-meta-tag">{{ sortedRules.length }} 条</span>
+          </h3>
+          <div class="ink-page-actions">
             <InkButton
               variant="secondary"
               size="sm"
-              data-ink-action="apply-clean-preset"
-              @click="handleApplyPreset(preset)"
+              data-ink-action="open-clean-sandbox"
+              @click="openSandboxSubPage"
             >
-              一键应用
+              <SvgIcon name="terminal" :size="13" />
+              <span>测试清洗</span>
             </InkButton>
             <InkButton
-              v-if="!preset.builtin"
-              variant="ghost"
+              variant="primary"
               size="sm"
-              data-ink-action="delete-clean-preset"
-              @click="handleDeletePreset(preset)"
+              data-ink-action="open-add-clean-rule"
+              @click="openAddRuleSubPage"
             >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
+              <SvgIcon name="plus" :size="13" />
+              <span>添加规则</span>
             </InkButton>
           </div>
         </div>
-      </div>
 
-      <div class="ink-inline-row ink-cleaning-save-preset">
-        <div class="ink-inline-grow">
-          <InkInput
-            v-model="newPresetName"
-            size="sm"
-            placeholder="将当前规则另存为预设，输入预设名称..."
-            data-ink-input="clean-preset-name"
-            @enter="handleSaveAsPreset"
-          />
-        </div>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="save-clean-preset"
-          @click="handleSaveAsPreset"
-        >
-          <SvgIcon name="plus" :size="13" />
-          <span>保存为预设</span>
-        </InkButton>
-      </div>
-    </section>
+        <InkEmptyState
+          v-if="sortedRules.length === 0"
+          compact
+          icon="sliders"
+          title="暂无清洗规则"
+          description="可以从上方快速布置一套内置预设，或点击右上角「添加规则」添加自定义规则。"
+        />
 
-    <!-- 4. Active Rules List -->
-    <section class="ink-section" data-ink-section="cleaning-rules">
-      <div class="ink-section-head">
-        <h3 class="ink-section-title">
-          <SvgIcon name="sliders" :size="15" />
-          <span>清洗规则列表</span>
-          <span class="ink-badge ink-badge--muted">{{ sortedRules.length }} 条</span>
-        </h3>
-        <div class="ink-page-actions">
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="open-clean-sandbox"
-            @click="openSandboxSubPage"
+        <div v-else class="ink-list" data-ink-clean-rule-list>
+          <div
+            v-for="(rule, idx) in sortedRules"
+            :key="rule.id"
+            class="ink-list-row"
+            :data-ink-clean-rule-id="rule.id"
           >
-            <SvgIcon name="terminal" :size="13" />
-            <span>测试清洗</span>
-          </InkButton>
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="open-add-clean-rule"
-            @click="openAddRuleSubPage"
-          >
-            <SvgIcon name="plus" :size="13" />
-            <span>添加规则</span>
-          </InkButton>
-        </div>
-      </div>
-
-      <InkEmptyState
-        v-if="sortedRules.length === 0"
-        compact
-        icon="sliders"
-        title="暂无清洗规则"
-        description="可以从上方快速布置一套内置预设，或点击右上角「添加规则」添加自定义规则。"
-      />
-
-      <div v-else class="ink-list" data-ink-clean-rule-list>
-        <div
-          v-for="(rule, idx) in sortedRules"
-          :key="rule.id"
-          class="ink-list-row"
-          :data-ink-clean-rule-id="rule.id"
-        >
-          <div class="ink-cleaning-rule-left">
-            <InkSwitch
-              :model-value="rule.enabled"
-              data-ink-action="toggle-clean-rule"
-              @update:model-value="(val) => handleToggleRule(rule.id, val)"
-            />
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ rule.name }}</span>
-                <span
-                  class="ink-badge"
-                  :class="rule.builtin ? 'ink-badge--muted' : 'ink-badge--accent'"
-                >
-                  {{ rule.builtin ? '内置' : '自定义' }}
-                </span>
-                <span
-                  class="ink-badge"
-                  :class="rule.action === 'drop_block' ? 'ink-badge--warning' : 'ink-badge--info'"
-                >
-                  {{ rule.action === 'drop_block' ? '整块排除' : '去壳保留' }}
-                </span>
-              </div>
-              <div class="ink-list-meta">
-                <span class="ink-list-mono">{{ ruleMatchSummary(rule) }}</span>
+            <div class="ink-cleaning-rule-left">
+              <InkSwitch
+                :model-value="rule.enabled"
+                data-ink-action="toggle-clean-rule"
+                @update:model-value="(val) => handleToggleRule(rule.id, val)"
+              />
+              <div class="ink-list-main">
+                <div class="ink-list-title-line">
+                  <span class="ink-list-title">{{ rule.name }}</span>
+                  <span
+                    v-if="!rule.builtin"
+                    class="ink-meta-tag ink-meta-tag--accent"
+                  >
+                    自定义
+                  </span>
+                  <span class="ink-meta-tag">
+                    {{ rule.action === 'drop_block' ? '整块排除' : '去壳保留' }}
+                  </span>
+                </div>
+                <div class="ink-list-meta">
+                  <span class="ink-list-mono">{{ ruleMatchSummary(rule) }}</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="ink-list-actions">
-            <InkButton
-              variant="ghost"
-              size="sm"
-              :disabled="idx === 0"
-              aria-label="上移优先级"
-              data-ink-action="move-rule-up"
-              @click="handleMoveRule(idx, -1)"
-            >
-              上移
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              :disabled="idx === sortedRules.length - 1"
-              aria-label="下移优先级"
-              data-ink-action="move-rule-down"
-              @click="handleMoveRule(idx, 1)"
-            >
-              下移
-            </InkButton>
-            <InkButton
-              v-if="!rule.builtin"
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-clean-rule"
-              @click="handleDeleteRule(rule)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
+            <div class="ink-list-actions">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                :disabled="idx === 0"
+                aria-label="上移优先级"
+                title="上移优先级"
+                data-ink-action="move-rule-up"
+                @click="handleMoveRule(idx, -1)"
+              >
+                <SvgIcon name="arrow-up" :size="14" />
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                :disabled="idx === sortedRules.length - 1"
+                aria-label="下移优先级"
+                title="下移优先级"
+                data-ink-action="move-rule-down"
+                @click="handleMoveRule(idx, 1)"
+              >
+                <SvgIcon name="arrow-down" :size="14" />
+              </InkButton>
+              <InkButton
+                v-if="!rule.builtin"
+                variant="ghost"
+                size="sm"
+                icon-only
+                aria-label="删除规则"
+                title="删除规则"
+                data-ink-action="delete-clean-rule"
+                @click="handleDeleteRule(rule)"
+              >
+                <SvgIcon name="trash" :size="13" />
+              </InkButton>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
     </template>
 
     <!-- 5. Add Custom Rule Sub-page -->
@@ -847,7 +872,7 @@ function formatSegmentExcerpt(raw: string): string {
         <div class="ink-cleaning-sandbox-pane" data-ink-sandbox-cleaned>
           <div class="ink-cleaning-pane-head">
             <span class="ink-detail-label">送入 LLM 的清洗后正文</span>
-            <span class="ink-badge ink-badge--muted ink-badge--mono">
+            <span class="ink-meta-tag ink-meta-tag--mono">
               {{ sandboxResult.cleanedText.length }} 字
             </span>
           </div>
@@ -857,7 +882,7 @@ function formatSegmentExcerpt(raw: string): string {
         <div class="ink-cleaning-sandbox-pane" data-ink-sandbox-removed>
           <div class="ink-cleaning-pane-head">
             <span class="ink-detail-label">命中的移除 / 去壳片段</span>
-            <span class="ink-badge ink-badge--muted ink-badge--mono">
+            <span class="ink-meta-tag ink-meta-tag--mono">
               {{ sandboxResult.removedSegments.length }} 处
             </span>
           </div>
@@ -877,10 +902,7 @@ function formatSegmentExcerpt(raw: string): string {
             >
               <div class="ink-list-title-line">
                 <span class="ink-cleaning-hit-rule">{{ seg.ruleName }}</span>
-                <span
-                  class="ink-badge"
-                  :class="seg.action === 'drop_block' ? 'ink-badge--warning' : 'ink-badge--info'"
-                >
+                <span class="ink-meta-tag">
                   {{ seg.action === 'drop_block' ? '整块排除' : '去壳保留' }}
                 </span>
               </div>

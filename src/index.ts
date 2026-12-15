@@ -1,4 +1,4 @@
-import { createApp, watch } from 'vue';
+import { createApp, nextTick, watch } from 'vue';
 import {
   annotationSession,
   clearPendingSelections,
@@ -9,6 +9,7 @@ import {
   selectPendingSelection,
   setAnnotationProfile,
 } from './annotation/mode';
+import { audioPlayerState, stop, stopIfPlaylistInvalid } from './audio/player';
 import { isVisibleMessage } from './core/continuity';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
@@ -29,10 +30,10 @@ import App from './ui/App.vue';
 import { resetConfirmState } from './ui/components/confirmState';
 import { clearToasts, useToast } from './ui/components/toastState';
 import { createShadowHost, ensureHostStyles, removeHostStyles, setThemeMode, startAutoThemeSync } from './ui/shadow';
-import { closeBookReaderModal, closeComicViewerModal, closeIllustrationStudioModal, closeStoryboardModal,
+import { closeComicViewerModal, closeIllustrationStudioModal, closeStoryboardModal,
   jumpToChatMessage, openComicViewerModal, openIllustrationStudioModal, openStoryboardModal } from './ui/studioState';
 import { appCss, closeSettings, openSettings, toggleSettings } from './ui/uiState';
-import { resetVoiceWorkbench, syncVoiceWorkbenchOnFloorChange, syncVoiceWorkbenchOnSwipeDeleted } from './ui/voiceWorkbenchState';
+import { floorStageState, resetFloorStageState, syncFloorStageOnFloorChange, syncFloorStageOnSwipeDeleted } from './state/floorStageState';
 
 let cleanups: Array<() => void> | undefined;
 let stopWaiting: (() => void) | undefined;
@@ -64,7 +65,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
   stopWaiting?.();
   let context = options.context ?? getStContext();
   const owned: Array<() => void> = [];
-  owned.push(resetVoiceWorkbench);
+  owned.push(resetFloorStageState);
   cleanups = owned;
   try {
     loadSettings(context);
@@ -111,21 +112,116 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
 
     const pendingFailedBatches: BatchPromptFailure[] = [];
-    function restoreFailedBatch(failure: BatchPromptFailure): boolean {
-      if (annotationSession.active || !failure.selections.length || getChatId(context) !== failure.chatId) return false;
+    const inFlightFailedBatches = new Set<BatchPromptFailure>();
+    const failedBatchEpochs = new WeakMap<BatchPromptFailure, number>();
+    function isFailedBatchStillValid(failure: BatchPromptFailure): boolean {
+      if (!failure.selections.length || getChatId(context) !== failure.chatId) return false;
       const message = context.chat?.[failure.messageId];
-      if (!message || getSwipeId(message) !== failure.swipeId || message.mes !== failure.expectedMessageText) return false;
+      return Boolean(
+        isVisibleMessage(message) &&
+          message === failure.messageRef &&
+          getSwipeId(message) === failure.swipeId &&
+          message.mes === failure.expectedMessageText,
+      );
+    }
+    function matchesActiveAnnotation(failure: BatchPromptFailure): boolean {
+      const expectedMode = failure.mode ?? failure.sessionConfig?.mode ?? 'illustration';
+      return (
+        annotationSession.active &&
+        annotationSession.chatId === failure.chatId &&
+        annotationSession.messageId === failure.messageId &&
+        annotationSession.swipeId === failure.swipeId &&
+        annotationSession.mode === expectedMode
+      );
+    }
+    function removePendingFailedBatch(failure: BatchPromptFailure): void {
+      const idx = pendingFailedBatches.indexOf(failure);
+      if (idx >= 0) pendingFailedBatches.splice(idx, 1);
+    }
+    function restoreFailedBatch(failure: BatchPromptFailure): 'restored' | 'pending' | 'deferred' | 'invalid' {
+      if (!isFailedBatchStillValid(failure)) return 'invalid';
+      if (annotationSession.active || hydrator.isAnnotationTransitioning() || inFlightFailedBatches.has(failure)) {
+        return 'deferred';
+      }
+      const message = context.chat![failure.messageId]!;
       const element = document.querySelector<HTMLElement>(`#chat .mes[mesid="${failure.messageId}"]`);
-      if (!element?.querySelector('.mes_text')) return false;
-      handlers.onEnterAnnotation(failure.messageId, element, {
-        ...failure.sessionConfig, mode: failure.mode ?? failure.sessionConfig?.mode, initialSelections: failure.selections,
-      });
-      return annotationSession.active;
+      if (!element?.querySelector('.mes_text')) return 'deferred';
+      const options = {
+        ...failure.sessionConfig,
+        mode: failure.mode ?? failure.sessionConfig?.mode,
+        initialSelections: failure.selections,
+        chatId: failure.chatId,
+        swipeId: failure.swipeId,
+      };
+      // Always sync the floor record with live swipe & message before entering annotation (H4).
+      hydrator.hydrateMessage(element, failure.chatId, failure.messageId, message);
+      floors.set(failure.messageId, element);
+      const epochAtStart = failedBatchEpochs.get(failure) ?? 0;
+      const res = hydrator.enterAnnotation(failure.messageId, options);
+      if (res && typeof (res as PromiseLike<'entered' | 'cancelled' | 'failed'>).then === 'function') {
+        if (!pendingFailedBatches.includes(failure)) {
+          pendingFailedBatches.push(failure);
+        }
+        inFlightFailedBatches.add(failure);
+        const onRestoreSettled = (outcome: 'entered' | 'cancelled' | 'failed'): void => {
+          inFlightFailedBatches.delete(failure);
+          const stillQueued = pendingFailedBatches.includes(failure);
+          if (stillQueued) {
+            const epochChanged = (failedBatchEpochs.get(failure) ?? 0) !== epochAtStart;
+            if (outcome === 'entered' && matchesActiveAnnotation(failure)) {
+              removePendingFailedBatch(failure);
+            } else if (!epochChanged && !isFailedBatchStillValid(failure)) {
+              removePendingFailedBatch(failure);
+            } else if (
+              outcome === 'failed' &&
+              !epochChanged &&
+              !annotationSession.active &&
+              !hydrator.isAnnotationTransitioning() &&
+              element.isConnected
+            ) {
+              // This restore attempt itself ran on the connected .mes without preemption and failed:
+              // discard to prevent an infinite retry loop.
+              removePendingFailedBatch(failure);
+            }
+            // Otherwise (preempted/cancelled by another annotation or swipe deletion, or .mes detached/replaced),
+            // retain in pendingFailedBatches for retry.
+          }
+          if (!annotationSession.active && !hydrator.isAnnotationTransitioning() && pendingFailedBatches.length) {
+            drainPendingFailedBatches();
+          }
+        };
+        void Promise.resolve(res).then(
+          (outcome) => onRestoreSettled(outcome),
+          () => onRestoreSettled('failed'),
+        );
+        return 'pending';
+      }
+      if (res === 'entered' && matchesActiveAnnotation(failure)) return 'restored';
+      if (res === 'cancelled' && isFailedBatchStillValid(failure)) return 'deferred';
+      return 'invalid';
     }
     function drainPendingFailedBatches(): void {
-      while (!annotationSession.active && pendingFailedBatches.length) {
-        const next = pendingFailedBatches.shift()!;
-        if (restoreFailedBatch(next)) return;
+      if (annotationSession.active || hydrator.isAnnotationTransitioning()) return;
+      for (let i = 0; i < pendingFailedBatches.length;) {
+        const candidate = pendingFailedBatches[i]!;
+        if (inFlightFailedBatches.has(candidate)) {
+          i += 1;
+          continue;
+        }
+        const outcome = restoreFailedBatch(candidate);
+        if (outcome === 'restored') {
+          removePendingFailedBatch(candidate);
+          return;
+        }
+        if (outcome === 'pending') {
+          return;
+        }
+        if (outcome === 'invalid') {
+          removePendingFailedBatch(candidate);
+          continue;
+        }
+        // Temporarily missing DOM while message is still valid: keep queued for next hydrateFloor.
+        i += 1;
       }
     }
     const handlers = createFloorActionHandlers({
@@ -138,7 +234,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
           return;
         }
         toast.error(`${prefix}：${failure.errorMessage}`);
-        restoreFailedBatch(failure);
+        if (restoreFailedBatch(failure) === 'deferred') {
+          pendingFailedBatches.push(failure);
+        }
       },
       onSelectExisting: (_id, annotationId) => { hydrator.scrollToAnnotation(annotationId); },
       onNotice: message => { toast.info(message); },
@@ -153,55 +251,164 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         }
       },
     });
-    owned.push(watch(() => annotationSession.active, active => {
-      if (active || !pendingFailedBatches.length) return;
-      // Wait for confirm/exit to finish. Chat changes and disposal can still invalidate queued batches.
-      queueMicrotask(() => {
-        drainPendingFailedBatches();
-      });
-    }, { flush: 'sync' }), () => { pendingFailedBatches.length = 0; });
     const hydrator = createFloorHydrator(handlers);
+    owned.push(watch(() => annotationSession.active || hydrator.isAnnotationTransitioning(), busy => {
+      if (busy || !pendingFailedBatches.length) return;
+      // Wait for confirm/exit/transition to settle. Chat changes and disposal can still invalidate queued batches.
+      queueMicrotask(() => {
+        if (!annotationSession.active && !hydrator.isAnnotationTransitioning()) {
+          drainPendingFailedBatches();
+        }
+      });
+    }, { flush: 'sync' }), () => { pendingFailedBatches.length = 0; inFlightFailedBatches.clear(); });
     const floors = new Map<number, HTMLElement>();
+    let pendingAnnotationRefreshSeq = 0;
+    let generating = false, ended = false, suppressedInFlight = 0;
+    let streamingKind: string | undefined;
+    let before: { message: STMessage; version: string } | undefined;
+    let received: { id: number; message: STMessage; chatId: string; swipeId: string; text: string } | undefined;
+    const version = (message: STMessage) => `${getSwipeId(message)}:${hashMessageText(message.mes)}`;
+    function computeStreamingMessageId(): number | null {
+      if (!generating || ended) return null;
+      const sp = (tryGetStContext() ?? context).streamingProcessor;
+      if (sp && (sp.isFinished || sp.isStopped || sp.abortController?.signal?.aborted)) return null;
+      const spId = sp && typeof (sp as { messageId?: unknown }).messageId === 'number'
+        ? (sp as { messageId: number }).messageId
+        : undefined;
+      if (spId !== undefined && Number.isSafeInteger(spId) && spId >= 0) return spId;
+      const chat = context.chat;
+      if (!chat?.length) return null;
+      const lastId = chat.length - 1;
+      const last = chat[lastId];
+      if (!last || last.is_user || last.is_system) return null;
+      if (
+        before?.message !== last ||
+        before.version !== version(last) ||
+        streamingKind === 'regenerate' ||
+        streamingKind === 'swipe' ||
+        streamingKind === 'continue' ||
+        Boolean(sp)
+      ) {
+        return lastId;
+      }
+      return null;
+    }
+    function syncStreamingState(): void {
+      hydrator.setStreamingMessageId(computeStreamingMessageId());
+    }
     function hydrateFloor(id?: number): void {
+      stopIfPlaylistInvalid();
+      syncStreamingState();
+      const currentChatId = getChatId(context);
+      if (!currentChatId) {
+        if (floors.size > 0) {
+          hydrator.disposeAll();
+          for (const element of floors.values()) element.querySelector('.ink-floor-actions')?.remove();
+          floors.clear();
+        }
+        for (const element of document.querySelectorAll<HTMLElement>('#chat .mes .ink-floor-actions')) {
+          element.remove();
+        }
+        return;
+      }
       const elements = new Map<number, HTMLElement>();
       for (const element of document.querySelectorAll<HTMLElement>('#chat .mes[mesid]')) {
         const raw = element.getAttribute('mesid')!;
         if (!/^\d+$/.test(raw)) continue;
         const currentId = Number(raw);
-        if (context.chat?.[currentId]) elements.set(currentId, element);
+        if (isVisibleMessage(context.chat?.[currentId])) elements.set(currentId, element);
         else element.querySelector('.ink-floor-actions')?.remove();
       }
       for (const [oldId, element] of floors) {
-        if (elements.get(oldId) === element) continue;
-        hydrator.disposeMessage(oldId);
+        const nextEl = elements.get(oldId);
+        if (nextEl === element) continue;
+        if (nextEl && (id === undefined || id === oldId)) {
+          // Replaced .mes node will be cleanly re-bound in-place by hydrateMessage below.
+          continue;
+        }
+        hydrator.disposeMessage(oldId, { deferWindowSync: true });
         element.querySelector('.ink-floor-actions')?.remove();
         floors.delete(oldId);
       }
       for (const [currentId, element] of elements) {
         if (id !== undefined && id !== currentId) continue;
-        hydrator.hydrateMessage(element, getChatId(context), currentId, context.chat![currentId]!);
+        hydrator.hydrateMessage(element, currentChatId, currentId, context.chat![currentId]!, { deferWindowSync: true });
         floors.set(currentId, element);
       }
-      if (annotationSession.active && (id === undefined || annotationSession.messageId === id)) {
-        refreshAnnotationMode();
+      hydrator.flushHydrationWindow();
+      const activeAnnotationId = annotationSession.messageId;
+      const activeAnnMessage = activeAnnotationId !== null ? context.chat?.[activeAnnotationId] : undefined;
+      if (
+        activeAnnotationId !== null &&
+        (!isVisibleMessage(activeAnnMessage) ||
+          getChatId(context) !== annotationSession.chatId ||
+          getSwipeId(activeAnnMessage) !== annotationSession.swipeId)
+      ) {
+        pendingAnnotationRefreshSeq += 1;
+        exitAnnotationMode();
+      } else if (
+        annotationSession.active &&
+        activeAnnotationId !== null &&
+        (id === undefined || activeAnnotationId === id)
+      ) {
+        if (!elements.has(activeAnnotationId)) {
+          // Host temporarily detached .mes across frames while message remains valid in chat: preserve selections.
+          pendingAnnotationRefreshSeq += 1;
+        } else if (hydrator.isStagePendingRender(activeAnnotationId)) {
+          const seq = ++pendingAnnotationRefreshSeq;
+          const expectedChatId = annotationSession.chatId;
+          const expectedSwipeId = annotationSession.swipeId;
+          const attemptRefresh = (retriesLeft: number): void => {
+            if (pendingAnnotationRefreshSeq !== seq) return;
+            if (
+              !annotationSession.active ||
+              annotationSession.messageId !== activeAnnotationId ||
+              annotationSession.chatId !== expectedChatId ||
+              annotationSession.swipeId !== expectedSwipeId
+            ) {
+              return;
+            }
+            if (!isVisibleMessage(context.chat?.[activeAnnotationId])) {
+              exitAnnotationMode();
+              return;
+            }
+            if (retriesLeft > 0 && hydrator.isStagePendingRender(activeAnnotationId)) {
+              void nextTick(() => attemptRefresh(retriesLeft - 1));
+              return;
+            }
+            refreshAnnotationMode();
+          };
+          void nextTick(() => attemptRefresh(1));
+        } else {
+          pendingAnnotationRefreshSeq += 1;
+          refreshAnnotationMode();
+        }
+      }
+      if (!annotationSession.active && !hydrator.isAnnotationTransitioning() && pendingFailedBatches.length) {
+        queueMicrotask(() => {
+          if (!annotationSession.active && !hydrator.isAnnotationTransitioning() && pendingFailedBatches.length) {
+            drainPendingFailedBatches();
+          }
+        });
       }
     }
     owned.push(() => {
+      pendingAnnotationRefreshSeq += 1;
       hydrator.disposeAll();
       for (const element of floors.values()) element.querySelector('.ink-floor-actions')?.remove();
       floors.clear();
     });
     owned.push(onFloorRefresh(hydrateFloor));
     owned.push(observeChat(() => hydrateFloor()));
+    owned.push(watch(() => floorStageState.locateRequest?.seq ?? 0, (seq) => {
+      if (seq > 0) closeSettings();
+    }));
 
     const gate = createGenerationGate();
-    let generating = false, ended = false, suppressedInFlight = 0;
-    let before: { message: STMessage; version: string } | undefined;
-    let received: { id: number; message: STMessage; chatId: string; swipeId: string; text: string } | undefined;
-    const version = (message: STMessage) => `${getSwipeId(message)}:${hashMessageText(message.mes)}`;
     const resetGeneration = () => {
       gate.reset();
-      generating = false; ended = false; suppressedInFlight = 0; received = undefined; before = undefined;
+      generating = false; ended = false; suppressedInFlight = 0; streamingKind = undefined; received = undefined; before = undefined;
+      syncStreamingState();
     };
     const isStreamingError = () => {
       const sp = (tryGetStContext() ?? context).streamingProcessor;
@@ -240,8 +447,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     function mutateMessage(value: unknown): void {
       const id = messageId(value);
+      hydrator.cancelAnnotationTransition({ messageId: id });
       cancelVoiceTasks(getChatId(context), id);
-      syncVoiceWorkbenchOnFloorChange(getChatId(context), id);
+      syncFloorStageOnFloorChange(getChatId(context), id);
       cancelMessageRuntime(id);
       refreshBranchImpacts(context);
       if (id === undefined || annotationSession.messageId === id) exitAnnotationMode();
@@ -251,8 +459,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       CHAT_CHANGED: () => {
         resetConfirmState();
         pendingFailedBatches.length = 0;
+        hydrator.cancelAnnotationTransition({ restoreTheater: false });
         cancelVoiceTasks();
-        resetVoiceWorkbench();
+        resetFloorStageState();
         resetAudioCacheState({ closeDb: false });
         exitAnnotationMode(); cancelAllRuntime();
         // ST getContext() returns a snapshot; chatMetadata is replaced on chat changes.
@@ -267,8 +476,9 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       USER_MESSAGE_RENDERED: refreshMessage,
       MESSAGE_DELETED: () => {
         pendingFailedBatches.length = 0;
+        hydrator.cancelAnnotationTransition({ restoreTheater: true });
         cancelVoiceTasks(getChatId(context));
-        syncVoiceWorkbenchOnFloorChange(getChatId(context));
+        syncFloorStageOnFloorChange(getChatId(context));
         resetAudioCacheState({ closeDb: false });
         // SillyTavern emits the new chat.length after deleting ANY message (including middle floors),
         // which shifts all subsequent indices; cancel all in-flight tasks for this chat & exit annotation mode.
@@ -282,12 +492,30 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         if (!event) return;
         const active = tryGetStContext() ?? context;
         const chatId = getChatId(active), message = active.chat?.[event.messageId];
+        // Cancel any in-flight async annotation transition on this floor before migrating swipe indices.
+        hydrator.cancelAnnotationTransition({ messageId: event.messageId });
+        // Move queued selections before exiting annotation mode can schedule their recovery.
+        for (let i = pendingFailedBatches.length - 1; i >= 0; i--) {
+          const failure = pendingFailedBatches[i]!;
+          if (failure.chatId !== chatId || failure.messageId !== event.messageId) continue;
+          const swipe = Number(failure.swipeId);
+          if (failure.messageRef !== message || swipe === event.swipeId) {
+            pendingFailedBatches.splice(i, 1);
+          } else {
+            if (swipe > event.swipeId) failure.swipeId = String(swipe - 1);
+            // Every surviving batch on this floor whose in-flight transition was cancelled must retry.
+            failedBatchEpochs.set(failure, (failedBatchEpochs.get(failure) ?? 0) + 1);
+          }
+        }
         cancelVoiceTasks(chatId, event.messageId);
         if (message) rollbackVoiceBeforeSwipeDelete(message, event.swipeId);
         if (annotationSession.messageId === event.messageId) exitAnnotationMode();
         void handleSwipeDeleted(event).catch(error => toast.error(errorMessage(error)));
-        if (isVisibleMessage(message)) syncVoiceWorkbenchOnSwipeDeleted(chatId, message, event.swipeId, event.newSwipeId);
-        else syncVoiceWorkbenchOnFloorChange(chatId);
+        if (isVisibleMessage(message)) {
+          syncFloorStageOnSwipeDeleted(chatId, message, event.swipeId, event.newSwipeId);
+        } else {
+          syncFloorStageOnFloorChange(chatId);
+        }
       },
       GENERATION_STARTED: (type, options, dryRun) => {
         const kind = typeof type === 'string' ? type : undefined;
@@ -302,24 +530,43 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
           return;
         }
         gate.start({ type: kind, dryRun: false, quiet: false });
-        generating = true; ended = false; suppressedInFlight = 0; received = undefined;
+        generating = true; ended = false; suppressedInFlight = 0; streamingKind = kind; received = undefined;
         const last = context.chat?.at(-1);
         before = last ? { message: last, version: version(last) } : undefined;
+        // A continuation targets the existing tail even before the first streamed token arrives.
+        if (kind === 'continue' && last && audioPlayerState.chatId === getChatId(context) &&
+          audioPlayerState.messageId === context.chat!.length - 1) stop();
+        else stopIfPlaylistInvalid();
+        syncStreamingState();
       },
-      GENERATION_STOPPED: () => { gate.stop(); generating = false; suppressedInFlight = 0; received = undefined; },
+      GENERATION_STOPPED: () => {
+        gate.stop();
+        generating = false;
+        suppressedInFlight = 0;
+        streamingKind = undefined;
+        received = undefined;
+        syncStreamingState();
+      },
       MESSAGE_RECEIVED: (value, type) => {
         if (type === 'quiet' || type === 'dry-run' || type === 'impersonate') return;
+        stopIfPlaylistInvalid();
         if (isStreamingError()) { resetGeneration(); return; }
         const id = messageId(value), message = id === undefined ? undefined : context.chat?.[id];
         if (!generating || id === undefined || id !== (context.chat?.length ?? 0) - 1 || !message || message.is_user || message.is_system || !message.mes.trim() || type === 'first_message' || (before?.message === message && before.version === version(message))) return;
         received = { id, message, chatId: getChatId(context), swipeId: getSwipeId(message), text: message.mes };
         // ST versions differ: streaming may end the UI before MESSAGE_RECEIVED.
         // Both signals are required; neither rendering nor stream progress can pay.
-        if (ended) queueMicrotask(completeGeneration);
+        if (ended) {
+          syncStreamingState();
+          queueMicrotask(completeGeneration);
+        } else {
+          syncStreamingState();
+        }
       },
       // stopGeneration() hides the Stop button (ENDED) before emitting STOPPED.
       // Let that synchronous cancellation win before dispatching a paid request.
       GENERATION_ENDED: () => {
+        stopIfPlaylistInvalid();
         if (!generating) return;
         const stream = (tryGetStContext() ?? context).streamingProcessor;
         if (suppressedInFlight > 0 && (!received || (stream && !stream.isFinished))) {
@@ -327,6 +574,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
           return;
         }
         ended = true;
+        streamingKind = undefined;
+        syncStreamingState();
         if (received) queueMicrotask(completeGeneration);
       },
     }, context));
@@ -357,7 +606,6 @@ export function disposeInkframe(): void {
   closeIllustrationStudioModal();
   closeComicViewerModal();
   closeStoryboardModal();
-  closeBookReaderModal();
   branchImpacts.clear();
   resetConfirmState();
   clearToasts();

@@ -40,11 +40,16 @@ export function parseComfyWorkflowJson(workflowJson: string): unknown {
   try { return JSON.parse(normalized); } catch { workflowError('工作流不是有效 JSON，请导出 ComfyUI API 格式'); }
 }
 
+export function validateComfyWorkflowStructure(workflowJson: string): Record<string, unknown> {
+  const workflow = parseComfyWorkflowJson(workflowJson);
+  if (!record(workflow) || !Object.keys(workflow).length || Object.values(workflow).some(node => !record(node) || typeof node.class_type !== 'string' || !record(node.inputs))) workflowError('工作流必须为 ComfyUI API 节点对象（含 class_type 和 inputs）');
+  return workflow;
+}
+
 export function substituteWorkflow(workflowJson: string, prompt: FinalPromptSnapshot, dimensions: ImageDimensions, seed: number, extras?: WorkflowExtras): Record<string, unknown> {
   if (!Number.isSafeInteger(seed) || seed < 0 || seed >= Number.MAX_SAFE_INTEGER) workflowError('seed 必须是有效的非负安全整数');
   if (![dimensions.width, dimensions.height].every(value => Number.isInteger(value) && value > 0)) workflowError('画幅宽高必须为正整数');
-  const workflow = parseComfyWorkflowJson(workflowJson);
-  if (!record(workflow) || !Object.keys(workflow).length || Object.values(workflow).some(node => !record(node) || typeof node.class_type !== 'string' || !record(node.inputs))) workflowError('工作流必须为 ComfyUI API 节点对象（含 class_type 和 inputs）');
+  const workflow = validateComfyWorkflowStructure(workflowJson);
   if (!/%(?:prompt|nl)%/i.test(workflowJson)) workflowError('工作流至少需要 %prompt% 或 %nl% 占位符');
   const values: WorkflowExtras = {
     '%prompt%': /%nl%/i.test(workflowJson) ? prompt.positive : joinPromptParts(prompt.positive, prompt.nl),

@@ -56,6 +56,7 @@ import {
   useToast,
 } from './components';
 import DraftPromptEditor from './DraftPromptEditor.vue';
+import { isImeComposing } from './shadow';
 import {
   closeIllustrationStudioModal,
   illustrationStudioState,
@@ -120,6 +121,7 @@ let sessionSeq = 0;
 let critiqueOpSeq = 0;
 let deleteOpSeq = 0;
 let detachFloorRefresh: (() => void) | null = null;
+let detachMenuListeners: (() => void) | null = null;
 
 const bucketRevision = ref(0);
 const activeSession = ref<StudioSession | null>(null);
@@ -130,6 +132,9 @@ const critiqueBusy = ref(false);
 const editorTabRequest = ref<IllustrationStudioTabId>('basic');
 const editorSectionRequest = ref<IllustrationStudioAdvancedSection | null>(null);
 const editorSectionTrigger = ref(0);
+const openMenu = ref<'header' | 'stage' | null>(null);
+const headerMenuAnchorRef = ref<HTMLElement | null>(null);
+const stageMenuAnchorRef = ref<HTMLElement | null>(null);
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -158,6 +163,82 @@ function isSessionStillLive(session: StudioSession | null): boolean {
   return Boolean(bucket?.annotations.some((item) => item.id === session.annotationId));
 }
 
+function closeOpenMenu(): void {
+  openMenu.value = null;
+}
+
+function toggleMenu(which: 'header' | 'stage'): void {
+  openMenu.value = openMenu.value === which ? null : which;
+}
+
+function runMenuAction(action: () => void): void {
+  closeOpenMenu();
+  action();
+}
+
+function handleMenuOutsidePointerDown(event: Event): void {
+  const anchor =
+    openMenu.value === 'header'
+      ? headerMenuAnchorRef.value
+      : openMenu.value === 'stage'
+        ? stageMenuAnchorRef.value
+        : null;
+  if (!anchor) {
+    closeOpenMenu();
+    return;
+  }
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (path.length > 0) {
+    if (path.includes(anchor)) return;
+  } else if (event.target instanceof Node && anchor.contains(event.target)) {
+    return;
+  }
+  closeOpenMenu();
+}
+
+function handleMenuKeydown(event: Event): void {
+  if (!openMenu.value) return;
+  const keyEvent = event as KeyboardEvent;
+  if (keyEvent.key !== 'Escape' || isImeComposing(keyEvent)) return;
+  keyEvent.preventDefault();
+  keyEvent.stopPropagation();
+  closeOpenMenu();
+}
+
+function attachMenuListeners(which: 'header' | 'stage'): void {
+  detachMenuListeners?.();
+  const anchor = which === 'header' ? headerMenuAnchorRef.value : stageMenuAnchorRef.value;
+  const rootNode = anchor?.getRootNode();
+  const targets = new Set<EventTarget>();
+  if (rootNode && (rootNode instanceof ShadowRoot || rootNode instanceof Document)) {
+    targets.add(rootNode);
+  }
+  if (typeof document !== 'undefined') {
+    targets.add(document);
+  }
+  for (const target of targets) {
+    target.addEventListener('pointerdown', handleMenuOutsidePointerDown, true);
+    target.addEventListener('mousedown', handleMenuOutsidePointerDown, true);
+    target.addEventListener('keydown', handleMenuKeydown, true);
+  }
+  detachMenuListeners = () => {
+    for (const target of targets) {
+      target.removeEventListener('pointerdown', handleMenuOutsidePointerDown, true);
+      target.removeEventListener('mousedown', handleMenuOutsidePointerDown, true);
+      target.removeEventListener('keydown', handleMenuKeydown, true);
+    }
+    detachMenuListeners = null;
+  };
+}
+
+watch(openMenu, (menu) => {
+  if (menu) {
+    attachMenuListeners(menu);
+  } else {
+    detachMenuListeners?.();
+  }
+});
+
 function resetLocalState(): void {
   ++critiqueOpSeq;
   ++deleteOpSeq;
@@ -165,6 +246,7 @@ function resetLocalState(): void {
   deleting.value = false;
   previewOpen.value = false;
   closingForDeleteToken.value = null;
+  closeOpenMenu();
 }
 
 function invalidateSession(message: string): void {
@@ -247,6 +329,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   detachFloorRefresh?.();
   detachFloorRefresh = null;
+  detachMenuListeners?.();
 });
 
 watch(activeChatIdRef, (nextChatId) => {
@@ -350,6 +433,12 @@ const selectedCandidate = computed(() => {
   const ann = annotation.value;
   if (!ann || !ann.selectedCandidateId) return null;
   return ann.candidates.find((item) => item.id === ann.selectedCandidateId) ?? null;
+});
+
+watch(selectedCandidate, (cand) => {
+  if (!cand && openMenu.value === 'stage') {
+    closeOpenMenu();
+  }
 });
 
 const selectedIndex = computed(() => {
@@ -955,28 +1044,54 @@ function handleFooterPrimaryAction(): void {
               <span>{{ isRetryPromptSave ? '重试保存' : '重写提示词' }}</span>
             </InkButton>
 
-            <InkButton
-              v-if="selectedCandidate"
-              variant="secondary"
-              size="sm"
-              data-ink-action="studio-open-storyboard"
-              @click="handleOpenStoryboard"
-            >
-              <SvgIcon name="layout" :size="13" />
-              <span>编为分镜</span>
-            </InkButton>
+            <div ref="headerMenuAnchorRef" class="ink-menu-anchor">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                title="更多操作"
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                :aria-expanded="openMenu === 'header' ? 'true' : 'false'"
+                data-ink-action="studio-header-more"
+                @click="toggleMenu('header')"
+              >
+                <SvgIcon name="more-horizontal" :size="15" />
+              </InkButton>
 
-            <InkButton
-              variant="danger"
-              size="sm"
-              :loading="deleting"
-              :disabled="deleting"
-              data-ink-action="studio-delete"
-              @click="handleDelete"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除标注</span>
-            </InkButton>
+              <Transition name="ink-dropdown">
+                <div
+                  v-if="openMenu === 'header'"
+                  class="ink-dropdown-menu"
+                  role="menu"
+                  aria-label="单图工坊更多操作"
+                >
+                  <button
+                    v-if="selectedCandidate"
+                    type="button"
+                    role="menuitem"
+                    class="ink-dropdown-item"
+                    data-ink-action="studio-open-storyboard"
+                    @click="runMenuAction(handleOpenStoryboard)"
+                  >
+                    <SvgIcon name="layout" :size="14" />
+                    <span>编为分镜</span>
+                  </button>
+                  <div v-if="selectedCandidate" class="ink-dropdown-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="ink-dropdown-item ink-dropdown-item--danger"
+                    :disabled="deleting"
+                    data-ink-action="studio-delete"
+                    @click="runMenuAction(handleDelete)"
+                  >
+                    <SvgIcon name="trash" :size="14" />
+                    <span>{{ deleting ? '删除中…' : '删除标注' }}</span>
+                  </button>
+                </div>
+              </Transition>
+            </div>
           </div>
         </div>
       </template>
@@ -1236,24 +1351,6 @@ function handleFooterPrimaryAction(): void {
                     <InkButton
                       variant="secondary"
                       size="sm"
-                      data-ink-action="download"
-                      @click="handleDownload"
-                    >
-                      <SvgIcon name="download" :size="13" />
-                      <span>下载原图</span>
-                    </InkButton>
-                    <InkButton
-                      variant="ghost"
-                      size="sm"
-                      data-ink-action="hide-image"
-                      @click="handleSelectCandidate(null)"
-                    >
-                      <SvgIcon name="eye-off" :size="13" />
-                      <span>隐藏图片</span>
-                    </InkButton>
-                    <InkButton
-                      variant="secondary"
-                      size="sm"
                       :disabled="isBusy"
                       data-ink-action="start-edit-candidate"
                       @click="handleStartEditCandidate"
@@ -1261,15 +1358,63 @@ function handleFooterPrimaryAction(): void {
                       <SvgIcon name="wand" :size="13" />
                       <span>基于此图修改</span>
                     </InkButton>
-                    <InkButton
-                      variant="ghost"
-                      size="sm"
-                      data-ink-action="set-scene-anchor"
-                      @click="handleSetSceneAnchor"
-                    >
-                      <SvgIcon name="pin" :size="13" />
-                      <span>设为本场基准</span>
-                    </InkButton>
+
+                    <div ref="stageMenuAnchorRef" class="ink-menu-anchor">
+                      <InkButton
+                        variant="ghost"
+                        size="sm"
+                        icon-only
+                        title="更多画面操作"
+                        aria-label="更多画面操作"
+                        aria-haspopup="menu"
+                        :aria-expanded="openMenu === 'stage' ? 'true' : 'false'"
+                        data-ink-action="studio-stage-more"
+                        @click="toggleMenu('stage')"
+                      >
+                        <SvgIcon name="more-horizontal" :size="15" />
+                      </InkButton>
+
+                      <Transition name="ink-dropdown">
+                        <div
+                          v-if="openMenu === 'stage'"
+                          class="ink-dropdown-menu ink-dropdown-menu--up"
+                          role="menu"
+                          aria-label="更多画面操作"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="ink-dropdown-item"
+                            data-ink-action="download"
+                            @click="runMenuAction(handleDownload)"
+                          >
+                            <SvgIcon name="download" :size="14" />
+                            <span>下载原图</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="ink-dropdown-item"
+                            data-ink-action="set-scene-anchor"
+                            @click="runMenuAction(handleSetSceneAnchor)"
+                          >
+                            <SvgIcon name="pin" :size="14" />
+                            <span>设为本场基准</span>
+                          </button>
+                          <div class="ink-dropdown-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="ink-dropdown-item"
+                            data-ink-action="hide-image"
+                            @click="runMenuAction(() => handleSelectCandidate(null))"
+                          >
+                            <SvgIcon name="eye-off" :size="14" />
+                            <span>隐藏图片</span>
+                          </button>
+                        </div>
+                      </Transition>
+                    </div>
                   </div>
                 </div>
               </div>

@@ -10,17 +10,17 @@ import {
   setPlaybackRate,
   stop,
 } from '../audio/player';
+import {
+  floorStageState,
+  requestLocatePlayingSegment,
+  setKaraokeFollowing,
+  setStageMiniPlayerPosition,
+  setStageMiniPlayerView,
+} from '../state/floorStageState';
 import { MissingVoiceScriptError } from '../state/voicePipeline';
 import { SvgIcon, useToast } from './components';
 import { jumpToChatMessage } from './studioState';
 import { closeSettings, formatSpeechEmotionLabel } from './uiState';
-import {
-  openVoiceWorkbench,
-  setMiniPlayerPosition,
-  setMiniPlayerView,
-  voiceWorkbenchState,
-  type MiniPlayerViewMode,
-} from './voiceWorkbenchState';
 
 const toast = useToast();
 
@@ -28,11 +28,11 @@ const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const;
 
 const playerRef = ref<HTMLElement | null>(null);
 const viewportSize = ref({ w: 1280, h: 800 });
-const measuredBox = ref<{ mode: MiniPlayerViewMode; w: number; h: number } | null>(null);
+const measuredBox = ref<{ mode: 'mini' | 'button'; w: number; h: number } | null>(null);
 const isDragging = ref(false);
 
-const isVisible = computed(() => audioPlayerState.status !== 'idle' && !voiceWorkbenchState.open);
-const isButtonMode = computed(() => voiceWorkbenchState.miniPlayerView === 'button');
+const isVisible = computed(() => audioPlayerState.status !== 'idle');
+const isButtonMode = computed(() => floorStageState.miniPlayerView === 'button');
 const isPlaying = computed(() => audioPlayerState.status === 'playing');
 const isLoading = computed(() => audioPlayerState.status === 'loading');
 const isError = computed(() => audioPlayerState.status === 'error');
@@ -52,7 +52,7 @@ const canNext = computed(
     audioPlayerState.currentIndex + 1 < audioPlayerState.segmentIds.length,
 );
 
-const canJumpToFloor = computed(
+const canLocatePlaying = computed(
   () => audioPlayerState.messageId !== null && audioPlayerState.messageId >= 0,
 );
 
@@ -77,7 +77,7 @@ const buttonTitle = computed(() => {
         : isPlaying.value
           ? '播放中'
           : '已暂停';
-  return `${speakerLabel.value} · ${statusText}（点击展开迷你工作台，拖拽移动）`;
+  return `${speakerLabel.value} · ${statusText}（点击展开播放器，拖拽移动）`;
 });
 
 const fabDotClass = computed(() => ({
@@ -108,7 +108,7 @@ function getFallbackSize(buttonMode: boolean, vp: { w: number; h: number }): { w
 }
 
 function getEffectiveSize(vp: { w: number; h: number }): { w: number; h: number } {
-  const mode = voiceWorkbenchState.miniPlayerView;
+  const mode = floorStageState.miniPlayerView;
   if (measuredBox.value && measuredBox.value.mode === mode) {
     return { w: measuredBox.value.w, h: measuredBox.value.h };
   }
@@ -131,7 +131,7 @@ function measurePlayerSize(): void {
   const size = readElementSize(playerRef.value);
   if (size) {
     measuredBox.value = {
-      mode: voiceWorkbenchState.miniPlayerView,
+      mode: floorStageState.miniPlayerView,
       w: size.w,
       h: size.h,
     };
@@ -146,7 +146,7 @@ function syncViewport(): void {
 }
 
 const playerInlineStyle = computed<Record<string, string>>(() => {
-  const saved = voiceWorkbenchState.miniPlayerPosition;
+  const saved = floorStageState.miniPlayerPosition;
   if (!saved) return {} as Record<string, string>;
   const vp = viewportSize.value;
   const size = getEffectiveSize(vp);
@@ -232,7 +232,7 @@ function handlePointerDown(event: PointerEvent): void {
     Number.isFinite(rect.top) &&
     (rect.width > 0 || rect.height > 0 || rect.left !== 0 || rect.top !== 0);
   const size = readElementSize(el) ?? getFallbackSize(isButtonMode.value, vp);
-  const saved = voiceWorkbenchState.miniPlayerPosition;
+  const saved = floorStageState.miniPlayerPosition;
   const defaultLeft = isButtonMode.value
     ? Math.max(8, vp.w - size.w - 20)
     : Math.max(8, Math.round((vp.w - size.w) / 2));
@@ -271,7 +271,7 @@ function handleWindowPointerMove(event: PointerEvent): void {
   const size = readElementSize(playerRef.value) ?? getFallbackSize(isButtonMode.value, vp);
   const nextLeft = Math.round(clamp(dragState.initLeft + dx, 8, Math.max(8, vp.w - size.w - 8)));
   const nextTop = Math.round(clamp(dragState.initTop + dy, 8, Math.max(8, vp.h - size.h - 8)));
-  voiceWorkbenchState.miniPlayerPosition = { left: nextLeft, top: nextTop };
+  floorStageState.miniPlayerPosition = { left: nextLeft, top: nextTop };
 }
 
 function handleWindowPointerUp(event: PointerEvent): void {
@@ -287,8 +287,8 @@ function handleWindowPointerUp(event: PointerEvent): void {
       suppressNextClick = false;
       suppressClickTimer = null;
     }, 0);
-    if (voiceWorkbenchState.miniPlayerPosition) {
-      setMiniPlayerPosition(voiceWorkbenchState.miniPlayerPosition);
+    if (floorStageState.miniPlayerPosition) {
+      setStageMiniPlayerPosition(floorStageState.miniPlayerPosition);
     }
   }
 }
@@ -299,7 +299,11 @@ function handleExpandMini(): void {
     clearSuppressClickTimer();
     return;
   }
-  setMiniPlayerView('mini');
+  setStageMiniPlayerView('mini');
+}
+
+function handleMinimizeToButton(): void {
+  setStageMiniPlayerView('button');
 }
 
 watch(playerRef, (el) => {
@@ -314,7 +318,7 @@ watch(playerRef, (el) => {
 watch(
   () =>
     [
-      voiceWorkbenchState.miniPlayerView,
+      floorStageState.miniPlayerView,
       isVisible.value,
       isError.value,
       audioPlayerState.autoplayBlocked,
@@ -407,24 +411,17 @@ function handleCycleRate(): void {
   setPlaybackRate(nextRate);
 }
 
-function handleJumpToFloor(): void {
-  if (!canJumpToFloor.value || audioPlayerState.messageId === null) return;
+function handleLocatePlayingSegment(): void {
+  if (!canLocatePlaying.value || audioPlayerState.messageId === null) return;
   closeSettings();
-  if (!jumpToChatMessage(audioPlayerState.messageId)) {
-    toast.info('当前页面未找到对应楼层');
-  }
-}
-
-function handleCycleFromMini(): void {
-  if (canJumpToFloor.value && audioPlayerState.messageId !== null) {
-    closeSettings();
-    if (!openVoiceWorkbench(audioPlayerState.messageId)) {
+  setKaraokeFollowing(true);
+  const beforeSeq = floorStageState.locateRequest?.seq ?? 0;
+  requestLocatePlayingSegment();
+  if ((floorStageState.locateRequest?.seq ?? 0) === beforeSeq) {
+    if (!jumpToChatMessage(audioPlayerState.messageId)) {
       toast.info('当前页面未找到对应楼层');
-      setMiniPlayerView('button');
     }
-    return;
   }
-  setMiniPlayerView('button');
 }
 
 function handleStop(): void {
@@ -439,7 +436,7 @@ function handleStop(): void {
     class="ink-mini-player"
     :class="{
       'ink-mini-player--button': isButtonMode,
-      'ink-mini-player--positioned': voiceWorkbenchState.miniPlayerPosition !== null,
+      'ink-mini-player--positioned': floorStageState.miniPlayerPosition !== null,
       'ink-mini-player--dragging': isDragging,
       'ink-mini-player--error': isError,
       'ink-mini-player--blocked': audioPlayerState.autoplayBlocked,
@@ -448,11 +445,11 @@ function handleStop(): void {
     role="region"
     aria-label="语音播放器"
     data-ink-mini-player
-    :data-ink-mini-player-mode="voiceWorkbenchState.miniPlayerView"
+    :data-ink-mini-player-mode="floorStageState.miniPlayerView"
     :data-ink-player-status="audioPlayerState.status"
     @pointerdown="handlePointerDown"
   >
-    <!-- Pure Button (Minimized) Mode -->
+    <!-- Minimized Floating Button Mode -->
     <button
       v-if="isButtonMode"
       type="button"
@@ -466,9 +463,8 @@ function handleStop(): void {
       <span class="ink-mp-fab-dot" :class="fabDotClass" aria-hidden="true" />
     </button>
 
-    <!-- Mini Workbench Mode -->
+    <!-- Compact Cross-Floor Mini Player -->
     <template v-else>
-      <!-- Autoplay Blocked Prompt -->
       <button
         v-if="audioPlayerState.autoplayBlocked"
         type="button"
@@ -480,7 +476,6 @@ function handleStop(): void {
         <span>浏览器已阻止自动播放，点击继续播放</span>
       </button>
 
-      <!-- Error Banner -->
       <div
         v-else-if="isError"
         class="ink-mp-banner ink-mp-banner--danger"
@@ -490,7 +485,6 @@ function handleStop(): void {
         <span>{{ audioPlayerState.errorMessage || '音频播放失败' }}</span>
       </div>
 
-      <!-- Top Info Row: Speaker, Emotion, Subtitle, Actions -->
       <div class="ink-mp-header">
         <div class="ink-mp-meta">
           <span class="ink-mp-speaker" data-ink-player-speaker>{{ speakerLabel }}</span>
@@ -515,30 +509,31 @@ function handleStop(): void {
         </div>
 
         <button
+          v-if="canLocatePlaying"
           type="button"
-          class="ink-mp-icon-btn"
-          :title="canJumpToFloor ? '切换为完整工作台' : '切换为纯按钮'"
-          :aria-label="canJumpToFloor ? '切换为完整工作台' : '切换为纯按钮'"
-          data-ink-action="player-open-workbench"
-          @click="handleCycleFromMini"
+          class="ink-mp-locate-btn"
+          :class="{ 'ink-mp-locate-btn--attention': !floorStageState.karaokeFollowing }"
+          title="回到正在朗读的段落"
+          aria-label="回到朗读段"
+          data-ink-action="player-locate-playing"
+          @click="handleLocatePlayingSegment"
         >
-          <SvgIcon name="headphones" :size="14" />
+          <SvgIcon name="target" :size="13" />
+          <span>回到朗读段</span>
         </button>
 
         <button
-          v-if="canJumpToFloor"
           type="button"
           class="ink-mp-icon-btn"
-          title="定位到原楼层"
-          aria-label="定位到原楼层"
-          data-ink-action="player-jump-floor"
-          @click="handleJumpToFloor"
+          title="收起为悬浮图标"
+          aria-label="收起为悬浮图标"
+          data-ink-action="player-minimize"
+          @click="handleMinimizeToButton"
         >
-          <SvgIcon name="target" :size="14" />
+          <SvgIcon name="minimize-2" :size="14" />
         </button>
       </div>
 
-      <!-- Progress Row -->
       <div class="ink-mp-progress-row">
         <span class="ink-mp-time" data-ink-player-time>
           {{ formatTime(audioPlayerState.currentTime) }}
@@ -561,7 +556,6 @@ function handleStop(): void {
         </span>
       </div>
 
-      <!-- Controls Row -->
       <div class="ink-mp-controls">
         <div class="ink-mp-transport">
           <button

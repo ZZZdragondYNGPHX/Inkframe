@@ -938,8 +938,22 @@ async function handleSubmitEvent(): Promise<void> {
               {{ continuityStatusLabel }}
             </span>
           </div>
-          <p class="ink-page-desc">
-            沿当前聊天有效分支确定性重放场景、服装与道具事实，前文修改或切换 swipe 时自动定位受影响插画。
+          <p
+            v-if="impactList.length === 0"
+            class="ink-continuity-clean-note"
+            data-ink-continuity-clean
+          >
+            <SvgIcon :name="continuityActive ? 'shield-check' : 'info'" :size="13" />
+            <span>
+              {{
+                continuityActive
+                  ? '当前剧情分支所有定稿插画均与视觉事实一致'
+                  : '当前聊天已暂停因果视觉追踪（未进行一致性检测）'
+              }}
+            </span>
+          </p>
+          <p v-else class="ink-page-desc">
+            前文修改或切换分支已影响下方定稿插画，可直接定位核对。
           </p>
         </div>
 
@@ -966,440 +980,431 @@ async function handleSubmitEvent(): Promise<void> {
         </div>
       </header>
 
-    <!-- Ripple Impact Console -->
-    <section class="ink-section ink-section--flush">
-      <div class="ink-section-head">
-        <div class="ink-section-heading">
-          <h3 class="ink-section-title">
-            <SvgIcon name="git-branch" :size="15" />
-            <span>跨楼受影响插画清单</span>
-            <span
-              v-if="impactList.length > 0"
-              class="ink-badge ink-badge--warning"
-              data-ink-continuity-impact-count
-            >
-              {{ impactList.length }} 处受影响
-            </span>
-          </h3>
-        </div>
-      </div>
-
-      <div
-        v-if="impactList.length > 0"
-        class="ink-continuity-impact-list"
-        data-ink-continuity-impacts
-      >
-        <article
-          v-for="impact in impactList"
-          :key="impact.annotationId"
-          class="ink-continuity-impact-card"
-          :class="{
-            'ink-continuity-impact-card--high': impact.severity === 'high',
-          }"
-          :data-ink-impact-id="impact.annotationId"
-        >
-          <div class="ink-continuity-impact-head">
-            <div class="ink-list-title-line">
-              <span
-                class="ink-badge"
-                :class="impact.severity === 'high' ? 'ink-badge--danger' : 'ink-badge--warning'"
-              >
-                {{ impact.severity === 'high' ? '高影响' : '中影响' }}
-              </span>
-              <span class="ink-badge ink-badge--muted ink-badge--mono">
-                第 {{ impact.messageId }} 楼
-              </span>
-              <span class="ink-list-title">{{ impact.summary }}</span>
-            </div>
-
-            <div class="ink-list-actions">
-              <InkButton
-                variant="secondary"
-                size="sm"
-                data-ink-action="jump-impact-target"
-                @click="handleJumpToFloor(impact.messageId, impact.annotationId)"
-              >
-                <SvgIcon name="target" :size="13" />
-                <span>定位该楼</span>
-              </InkButton>
-              <InkButton
-                v-if="firstSourceFloor(impact) !== undefined"
-                variant="ghost"
-                size="sm"
-                data-ink-action="jump-impact-source"
-                @click="handleJumpToFloor(firstSourceFloor(impact)!)"
-              >
-                <SvgIcon name="external-link" :size="13" />
-                <span>定位来源楼</span>
-              </InkButton>
-            </div>
-          </div>
-
-          <ul class="ink-continuity-reasons">
-            <li
-              v-for="(reason, idx) in impact.reasons"
-              :key="`${reason.factId}-${idx}`"
-              class="ink-continuity-reason-item"
-            >
-              <span class="ink-continuity-reason-key">
-                {{ reason.entityLabel }} · {{ formatFieldLabel(reason.field) }}
-              </span>
-              <span class="ink-continuity-reason-diff">
-                <del>{{ reason.previousValue }}</del>
-                <span aria-hidden="true">→</span>
-                <strong>{{ reason.currentValue || '已清除' }}</strong>
-              </span>
-              <span v-if="reason.sourceMessageId !== undefined" class="ink-list-mono">
-                (源自第 {{ reason.sourceMessageId }} 楼)
-              </span>
-            </li>
-          </ul>
-        </article>
-      </div>
-
-      <div
-        v-else
-        class="ink-callout ink-callout--accent"
-        data-ink-continuity-clean
-      >
-        <SvgIcon name="shield-check" :size="16" class="ink-callout-icon" />
-        <div class="ink-callout-body">
-          <span class="ink-callout-title">当前剧情分支所有定稿插画均与视觉事实一致</span>
-          <span v-if="!continuityActive">
-            当前聊天已暂停因果视觉追踪；如需自动检测前文改写涟漪，请在「通用设置」中启用。
-          </span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Active Visual State Grouped by 3 Layers -->
-    <InkEmptyState
-      v-if="lastFloorId < 0"
-      icon="git-branch"
-      title="当前没有打开的聊天记录"
-      description="生成插画或写入视觉事实后，将在此展示视觉账本。"
-    />
-
-    <template v-else>
-      <section class="ink-section" data-ink-continuity-group="scene">
+      <!-- Ripple Impact Console (Only rendered when impacts exist) -->
+      <section v-if="impactList.length > 0" class="ink-section ink-section--flush">
         <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="compass" :size="15" />
-            <span>场景环境</span>
-            <span class="ink-filter-count">({{ sceneFacts.length }})</span>
-          </h3>
-          <span class="ink-field-hint">
-            已追踪 {{ selectableFloors.length }} 层楼 · 共 {{ activeFactCount }} 条生效事实
-          </span>
-        </div>
-
-        <div v-if="sceneFacts.length === 0" class="ink-continuity-empty-line">
-          暂未记录场景环境事实（地点、时间、天气、光线或氛围）。
-        </div>
-
-        <div v-else class="ink-list">
-          <div
-            v-for="fact in sceneFacts"
-            :key="fact.id"
-            class="ink-list-row"
-            :data-ink-fact-id="fact.id"
-          >
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-badge ink-badge--muted">
-                  {{ formatFieldLabel(fact.field, fact.category) }}
-                </span>
-                <span class="ink-list-title">{{ fact.value }}</span>
-                <span v-if="fact.pinned || fact.source === 'user'" class="ink-badge ink-badge--accent">
-                  <SvgIcon name="pin" :size="11" />
-                  <span>人工锁定</span>
-                </span>
-              </div>
-              <div class="ink-list-meta">
-                <button
-                  v-if="fact.evidence?.messageId !== undefined"
-                  type="button"
-                  class="ink-continuity-floor-link"
-                  @click="handleJumpToFloor(fact.evidence.messageId)"
-                >
-                  源自第 {{ fact.evidence.messageId }} 楼
-                </button>
-                <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
-              </div>
-            </div>
-
-            <div class="ink-list-actions">
-              <InkButton
-                v-if="findManualEventForFact(fact)"
-                variant="ghost"
-                size="sm"
-                :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
-                data-ink-action="delete-manual-event"
-                @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删人工事件</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                :loading="busyFactKey === fact.id"
-                data-ink-action="clear-fact"
-                @click="handleClearFact(fact)"
-              >
-                <SvgIcon name="x-circle" :size="13" />
-                <span>清除</span>
-              </InkButton>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="ink-section" data-ink-continuity-group="characters">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="user" :size="15" />
-            <span>角色持续状态</span>
-            <span class="ink-filter-count">({{ characterGroups.length }})</span>
-          </h3>
-        </div>
-
-        <div v-if="characterGroups.length === 0" class="ink-continuity-empty-line">
-          暂未记录角色服装、发型、战损或持有物变化。
-        </div>
-
-        <div v-else class="ink-continuity-char-groups">
-          <div
-            v-for="group in characterGroups"
-            :key="group.entityId"
-            class="ink-continuity-char-card"
-            :data-ink-continuity-char="group.entityId"
-          >
-            <div class="ink-continuity-char-head">
-              <span class="ink-list-title">@{{ group.label }}</span>
-              <span class="ink-filter-count">{{ group.facts.length }} 项生效</span>
-            </div>
-
-            <div v-if="group.facts.length > 0" class="ink-list">
-              <div
-                v-for="fact in group.facts"
-                :key="fact.id"
-                class="ink-list-row"
-                :data-ink-fact-id="fact.id"
-              >
-                <div class="ink-list-main">
-                  <div class="ink-list-title-line">
-                    <span class="ink-badge ink-badge--muted">
-                      {{ formatFieldLabel(fact.field, fact.category) }}
-                    </span>
-                    <span class="ink-list-title">{{ fact.value }}</span>
-                    <span
-                      v-if="fact.pinned || fact.source === 'user'"
-                      class="ink-badge ink-badge--accent"
-                    >
-                      <SvgIcon name="pin" :size="11" />
-                      <span>人工锁定</span>
-                    </span>
-                  </div>
-                  <div class="ink-list-meta">
-                    <button
-                      v-if="fact.evidence?.messageId !== undefined"
-                      type="button"
-                      class="ink-continuity-floor-link"
-                      @click="handleJumpToFloor(fact.evidence.messageId)"
-                    >
-                      源自第 {{ fact.evidence.messageId }} 楼
-                    </button>
-                    <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
-                  </div>
-                </div>
-
-                <div class="ink-list-actions">
-                  <InkButton
-                    v-if="findManualEventForFact(fact)"
-                    variant="ghost"
-                    size="sm"
-                    :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
-                    data-ink-action="delete-manual-event"
-                    @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
-                  >
-                    <SvgIcon name="trash" :size="13" />
-                    <span>删人工事件</span>
-                  </InkButton>
-                  <InkButton
-                    variant="ghost"
-                    size="sm"
-                    :loading="busyFactKey === fact.id"
-                    data-ink-action="clear-fact"
-                    @click="handleClearFact(fact)"
-                  >
-                    <SvgIcon name="x-circle" :size="13" />
-                    <span>清除</span>
-                  </InkButton>
-                </div>
-              </div>
-            </div>
-
-            <div
-              v-if="group.clearedFields.length > 0"
-              class="ink-continuity-cleared-bar"
-              data-ink-continuity-cleared
-            >
+          <div class="ink-section-heading">
+            <h3 class="ink-section-title">
+              <SvgIcon name="git-branch" :size="15" />
+              <span>跨楼受影响插画清单</span>
               <span
-                v-for="field in group.clearedFields"
-                :key="field"
                 class="ink-badge ink-badge--warning"
+                data-ink-continuity-impact-count
               >
-                <span>{{ formatFieldLabel(field) }} · 已清除（不回退默认常服）</span>
-                <button
-                  v-if="findManualClearEvent(group.entityId, field)"
-                  type="button"
-                  class="ink-continuity-inline-undo"
-                  title="删除人工清除事件"
-                  @click="handleDeleteManualEvent(findManualClearEvent(group.entityId, field)!)"
-                >
-                  撤销
-                </button>
+                {{ impactList.length }} 处受影响
               </span>
-            </div>
+            </h3>
           </div>
+        </div>
+
+        <div
+          class="ink-continuity-impact-list"
+          data-ink-continuity-impacts
+        >
+          <article
+            v-for="impact in impactList"
+            :key="impact.annotationId"
+            class="ink-continuity-impact-card"
+            :class="{
+              'ink-continuity-impact-card--high': impact.severity === 'high',
+            }"
+            :data-ink-impact-id="impact.annotationId"
+          >
+            <div class="ink-continuity-impact-head">
+              <div class="ink-list-title-line">
+                <span
+                  class="ink-badge"
+                  :class="impact.severity === 'high' ? 'ink-badge--danger' : 'ink-badge--warning'"
+                >
+                  {{ impact.severity === 'high' ? '高影响' : '中影响' }}
+                </span>
+                <span class="ink-meta-tag ink-meta-tag--mono">
+                  第 {{ impact.messageId }} 楼
+                </span>
+                <span class="ink-list-title">{{ impact.summary }}</span>
+              </div>
+
+              <div class="ink-list-actions">
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="jump-impact-target"
+                  @click="handleJumpToFloor(impact.messageId, impact.annotationId)"
+                >
+                  <SvgIcon name="target" :size="13" />
+                  <span>定位该楼</span>
+                </InkButton>
+                <InkButton
+                  v-if="firstSourceFloor(impact) !== undefined"
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="jump-impact-source"
+                  @click="handleJumpToFloor(firstSourceFloor(impact)!)"
+                >
+                  <SvgIcon name="external-link" :size="13" />
+                  <span>定位来源楼</span>
+                </InkButton>
+              </div>
+            </div>
+
+            <ul class="ink-continuity-reasons">
+              <li
+                v-for="(reason, idx) in impact.reasons"
+                :key="`${reason.factId}-${idx}`"
+                class="ink-continuity-reason-item"
+              >
+                <span class="ink-continuity-reason-key">
+                  {{ reason.entityLabel }} · {{ formatFieldLabel(reason.field) }}
+                </span>
+                <span class="ink-continuity-reason-diff">
+                  <del>{{ reason.previousValue }}</del>
+                  <span aria-hidden="true">→</span>
+                  <strong>{{ reason.currentValue || '已清除' }}</strong>
+                </span>
+                <span
+                  v-if="reason.sourceMessageId !== undefined"
+                  class="ink-meta-tag ink-meta-tag--mono"
+                >
+                  源自第 {{ reason.sourceMessageId }} 楼
+                </span>
+              </li>
+            </ul>
+          </article>
         </div>
       </section>
 
-      <section class="ink-section" data-ink-continuity-group="objects">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="bookmark" :size="15" />
-            <span>追踪道具归属</span>
-            <span class="ink-filter-count">({{ objectFacts.length }})</span>
-          </h3>
-        </div>
+      <!-- Active Visual State Grouped by 3 Layers -->
+      <InkEmptyState
+        v-if="lastFloorId < 0"
+        icon="git-branch"
+        title="当前没有打开的聊天记录"
+        description="生成插画或写入视觉事实后，将在此展示视觉账本。"
+      />
 
-        <div v-if="objectFacts.length === 0" class="ink-continuity-empty-line">
-          暂未记录跨角色追踪的道具归属。
-        </div>
+      <template v-else>
+        <section class="ink-section" data-ink-continuity-group="scene">
+          <div class="ink-section-head">
+            <h3 class="ink-section-title">
+              <SvgIcon name="compass" :size="15" />
+              <span>场景环境</span>
+              <span class="ink-filter-count">({{ sceneFacts.length }})</span>
+            </h3>
+            <span class="ink-field-hint">
+              已追踪 {{ selectableFloors.length }} 层楼 · 共 {{ activeFactCount }} 条生效事实
+            </span>
+          </div>
 
-        <div v-else class="ink-list">
-          <div
-            v-for="fact in objectFacts"
-            :key="fact.id"
-            class="ink-list-row"
-            :data-ink-fact-id="fact.id"
-          >
-            <div class="ink-list-main">
-              <div class="ink-list-title-line">
-                <span class="ink-list-title">{{ fact.entityLabel }}</span>
-                <span class="ink-badge ink-badge--info">{{ formatObjectValue(fact) }}</span>
-                <span v-if="fact.pinned || fact.source === 'user'" class="ink-badge ink-badge--accent">
-                  <SvgIcon name="pin" :size="11" />
-                  <span>人工锁定</span>
+          <p v-if="sceneFacts.length === 0" class="ink-continuity-empty-compact">
+            暂未记录场景环境事实（地点、时间、天气、光线或氛围）
+          </p>
+
+          <div v-else class="ink-list">
+            <div
+              v-for="fact in sceneFacts"
+              :key="fact.id"
+              class="ink-list-row"
+              :data-ink-fact-id="fact.id"
+            >
+              <div class="ink-list-main">
+                <div class="ink-list-title-line">
+                  <span class="ink-meta-tag">
+                    {{ formatFieldLabel(fact.field, fact.category) }}
+                  </span>
+                  <span class="ink-list-title">{{ fact.value }}</span>
+                  <span v-if="fact.pinned || fact.source === 'user'" class="ink-badge ink-badge--accent">
+                    <SvgIcon name="pin" :size="11" />
+                    <span>人工锁定</span>
+                  </span>
+                </div>
+                <div class="ink-list-meta">
+                  <button
+                    v-if="fact.evidence?.messageId !== undefined"
+                    type="button"
+                    class="ink-meta-tag ink-meta-tag--mono ink-continuity-floor-tag"
+                    @click="handleJumpToFloor(fact.evidence.messageId)"
+                  >
+                    源自第 {{ fact.evidence.messageId }} 楼
+                  </button>
+                  <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
+                </div>
+              </div>
+
+              <div class="ink-list-actions">
+                <InkButton
+                  v-if="findManualEventForFact(fact)"
+                  variant="ghost"
+                  size="sm"
+                  :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
+                  data-ink-action="delete-manual-event"
+                  @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删人工事件</span>
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  :loading="busyFactKey === fact.id"
+                  data-ink-action="clear-fact"
+                  @click="handleClearFact(fact)"
+                >
+                  <SvgIcon name="x-circle" :size="13" />
+                  <span>清除</span>
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="ink-section" data-ink-continuity-group="characters">
+          <div class="ink-section-head">
+            <h3 class="ink-section-title">
+              <SvgIcon name="user" :size="15" />
+              <span>角色持续状态</span>
+              <span class="ink-filter-count">({{ characterGroups.length }})</span>
+            </h3>
+          </div>
+
+          <p v-if="characterGroups.length === 0" class="ink-continuity-empty-compact">
+            暂未记录角色服装、发型、战损或持有物变化
+          </p>
+
+          <div v-else class="ink-continuity-char-groups">
+            <div
+              v-for="group in characterGroups"
+              :key="group.entityId"
+              class="ink-continuity-char-card"
+              :data-ink-continuity-char="group.entityId"
+            >
+              <div class="ink-continuity-char-head">
+                <span class="ink-list-title">@{{ group.label }}</span>
+                <span class="ink-filter-count">{{ group.facts.length }} 项生效</span>
+              </div>
+
+              <div v-if="group.facts.length > 0" class="ink-list">
+                <div
+                  v-for="fact in group.facts"
+                  :key="fact.id"
+                  class="ink-list-row"
+                  :data-ink-fact-id="fact.id"
+                >
+                  <div class="ink-list-main">
+                    <div class="ink-list-title-line">
+                      <span class="ink-meta-tag">
+                        {{ formatFieldLabel(fact.field, fact.category) }}
+                      </span>
+                      <span class="ink-list-title">{{ fact.value }}</span>
+                      <span
+                        v-if="fact.pinned || fact.source === 'user'"
+                        class="ink-badge ink-badge--accent"
+                      >
+                        <SvgIcon name="pin" :size="11" />
+                        <span>人工锁定</span>
+                      </span>
+                    </div>
+                    <div class="ink-list-meta">
+                      <button
+                        v-if="fact.evidence?.messageId !== undefined"
+                        type="button"
+                        class="ink-meta-tag ink-meta-tag--mono ink-continuity-floor-tag"
+                        @click="handleJumpToFloor(fact.evidence.messageId)"
+                      >
+                        源自第 {{ fact.evidence.messageId }} 楼
+                      </button>
+                      <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
+                    </div>
+                  </div>
+
+                  <div class="ink-list-actions">
+                    <InkButton
+                      v-if="findManualEventForFact(fact)"
+                      variant="ghost"
+                      size="sm"
+                      :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
+                      data-ink-action="delete-manual-event"
+                      @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                      <span>删人工事件</span>
+                    </InkButton>
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      :loading="busyFactKey === fact.id"
+                      data-ink-action="clear-fact"
+                      @click="handleClearFact(fact)"
+                    >
+                      <SvgIcon name="x-circle" :size="13" />
+                      <span>清除</span>
+                    </InkButton>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                v-if="group.clearedFields.length > 0"
+                class="ink-continuity-cleared-bar"
+                data-ink-continuity-cleared
+              >
+                <span
+                  v-for="field in group.clearedFields"
+                  :key="field"
+                  class="ink-badge ink-badge--warning"
+                >
+                  <span>{{ formatFieldLabel(field) }} · 已清除（不回退默认常服）</span>
+                  <button
+                    v-if="findManualClearEvent(group.entityId, field)"
+                    type="button"
+                    class="ink-continuity-inline-undo"
+                    title="删除人工清除事件"
+                    @click="handleDeleteManualEvent(findManualClearEvent(group.entityId, field)!)"
+                  >
+                    撤销
+                  </button>
                 </span>
               </div>
-              <div class="ink-list-meta">
-                <button
-                  v-if="fact.evidence?.messageId !== undefined"
-                  type="button"
-                  class="ink-continuity-floor-link"
-                  @click="handleJumpToFloor(fact.evidence.messageId)"
-                >
-                  源自第 {{ fact.evidence.messageId }} 楼
-                </button>
-                <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
-              </div>
-            </div>
-
-            <div class="ink-list-actions">
-              <InkButton
-                v-if="findManualEventForFact(fact)"
-                variant="ghost"
-                size="sm"
-                :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
-                data-ink-action="delete-manual-event"
-                @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
-              >
-                <SvgIcon name="trash" :size="13" />
-                <span>删人工事件</span>
-              </InkButton>
-              <InkButton
-                variant="ghost"
-                size="sm"
-                :loading="busyFactKey === fact.id"
-                data-ink-action="clear-fact"
-                @click="handleClearFact(fact)"
-              >
-                <SvgIcon name="x-circle" :size="13" />
-                <span>清除</span>
-              </InkButton>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- Collapsible All Manual Events Ledger -->
-      <section v-if="manualEvents.length > 0" class="ink-section">
-        <div class="ink-collapse">
-          <button
-            type="button"
-            class="ink-collapse-trigger"
-            data-ink-action="toggle-manual-events"
-            @click="manualListOpen = !manualListOpen"
-          >
-            <span>已记录的人工视觉事件（{{ manualEvents.length }}）</span>
-            <SvgIcon
-              name="chevron-down"
-              :size="15"
-              class="ink-collapse-chevron"
-              :class="{ 'ink-collapse-chevron--open': manualListOpen }"
-            />
-          </button>
+        <section class="ink-section" data-ink-continuity-group="objects">
+          <div class="ink-section-head">
+            <h3 class="ink-section-title">
+              <SvgIcon name="bookmark" :size="15" />
+              <span>追踪道具归属</span>
+              <span class="ink-filter-count">({{ objectFacts.length }})</span>
+            </h3>
+          </div>
 
-          <div v-if="manualListOpen" class="ink-collapse-body">
-            <div class="ink-list">
-              <div
-                v-for="entry in manualEvents"
-                :key="entry.event.id"
-                class="ink-list-row"
-                :data-ink-manual-event-id="entry.event.id"
-              >
-                <div class="ink-list-main">
-                  <div class="ink-list-title-line">
-                    <span class="ink-badge ink-badge--accent">
-                      {{ formatOperationLabel(entry.event.operation) }}
-                    </span>
-                    <span class="ink-badge ink-badge--muted ink-badge--mono">
-                      第 {{ entry.messageId }} 楼
-                    </span>
-                    <span class="ink-list-title">
-                      {{ entry.event.entityLabel }} · {{ formatFieldLabel(entry.event.field, entry.event.category) }}
-                    </span>
-                    <span v-if="entry.event.value" class="ink-list-meta">
-                      = {{ entry.event.value }}
-                    </span>
-                    <span v-if="entry.event.targetEntityLabel" class="ink-list-meta">
-                      → @{{ entry.event.targetEntityLabel }}
-                    </span>
-                  </div>
-                  <div v-if="entry.event.evidenceQuote" class="ink-list-meta">
-                    {{ entry.event.evidenceQuote }}
-                  </div>
+          <p v-if="objectFacts.length === 0" class="ink-continuity-empty-compact">
+            暂未记录跨角色追踪的道具归属
+          </p>
+
+          <div v-else class="ink-list">
+            <div
+              v-for="fact in objectFacts"
+              :key="fact.id"
+              class="ink-list-row"
+              :data-ink-fact-id="fact.id"
+            >
+              <div class="ink-list-main">
+                <div class="ink-list-title-line">
+                  <span class="ink-list-title">{{ fact.entityLabel }}</span>
+                  <span class="ink-meta-tag">{{ formatObjectValue(fact) }}</span>
+                  <span v-if="fact.pinned || fact.source === 'user'" class="ink-badge ink-badge--accent">
+                    <SvgIcon name="pin" :size="11" />
+                    <span>人工锁定</span>
+                  </span>
                 </div>
-                <div class="ink-list-actions">
-                  <InkButton
-                    variant="ghost"
-                    size="sm"
-                    :loading="busyFactKey === entry.event.id"
-                    @click="handleDeleteManualEvent(entry)"
+                <div class="ink-list-meta">
+                  <button
+                    v-if="fact.evidence?.messageId !== undefined"
+                    type="button"
+                    class="ink-meta-tag ink-meta-tag--mono ink-continuity-floor-tag"
+                    @click="handleJumpToFloor(fact.evidence.messageId)"
                   >
-                    <SvgIcon name="trash" :size="13" />
-                    <span>删除</span>
-                  </InkButton>
+                    源自第 {{ fact.evidence.messageId }} 楼
+                  </button>
+                  <span v-if="fact.evidence?.quote">{{ fact.evidence.quote }}</span>
+                </div>
+              </div>
+
+              <div class="ink-list-actions">
+                <InkButton
+                  v-if="findManualEventForFact(fact)"
+                  variant="ghost"
+                  size="sm"
+                  :loading="busyFactKey === findManualEventForFact(fact)?.event.id"
+                  data-ink-action="delete-manual-event"
+                  @click="handleDeleteManualEvent(findManualEventForFact(fact)!)"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删人工事件</span>
+                </InkButton>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  :loading="busyFactKey === fact.id"
+                  data-ink-action="clear-fact"
+                  @click="handleClearFact(fact)"
+                >
+                  <SvgIcon name="x-circle" :size="13" />
+                  <span>清除</span>
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Collapsible All Manual Events Ledger -->
+        <section v-if="manualEvents.length > 0" class="ink-section">
+          <div class="ink-advanced-box">
+            <button
+              type="button"
+              class="ink-advanced-trigger"
+              :aria-expanded="manualListOpen ? 'true' : 'false'"
+              data-ink-action="toggle-manual-events"
+              @click="manualListOpen = !manualListOpen"
+            >
+              <span class="ink-advanced-trigger-main">
+                <span>已记录的人工视觉事件</span>
+                <span class="ink-meta-tag ink-meta-tag--mono">{{ manualEvents.length }}</span>
+              </span>
+              <SvgIcon
+                name="chevron-down"
+                :size="15"
+                class="ink-collapse-chevron"
+                :class="{ 'ink-collapse-chevron--open': manualListOpen }"
+              />
+            </button>
+
+            <div v-if="manualListOpen" class="ink-advanced-body">
+              <div class="ink-list">
+                <div
+                  v-for="entry in manualEvents"
+                  :key="entry.event.id"
+                  class="ink-list-row"
+                  :data-ink-manual-event-id="entry.event.id"
+                >
+                  <div class="ink-list-main">
+                    <div class="ink-list-title-line">
+                      <span class="ink-meta-tag ink-meta-tag--accent">
+                        {{ formatOperationLabel(entry.event.operation) }}
+                      </span>
+                      <span class="ink-meta-tag ink-meta-tag--mono">
+                        第 {{ entry.messageId }} 楼
+                      </span>
+                      <span class="ink-list-title">
+                        {{ entry.event.entityLabel }} · {{ formatFieldLabel(entry.event.field, entry.event.category) }}
+                      </span>
+                      <span v-if="entry.event.value" class="ink-list-meta">
+                        = {{ entry.event.value }}
+                      </span>
+                      <span v-if="entry.event.targetEntityLabel" class="ink-list-meta">
+                        → @{{ entry.event.targetEntityLabel }}
+                      </span>
+                    </div>
+                    <div v-if="entry.event.evidenceQuote" class="ink-list-meta">
+                      {{ entry.event.evidenceQuote }}
+                    </div>
+                  </div>
+                  <div class="ink-list-actions">
+                    <InkButton
+                      variant="ghost"
+                      size="sm"
+                      :loading="busyFactKey === entry.event.id"
+                      @click="handleDeleteManualEvent(entry)"
+                    >
+                      <SvgIcon name="trash" :size="13" />
+                      <span>删除</span>
+                    </InkButton>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
-    </template>
+        </section>
+      </template>
     </template>
   </div>
 </template>

@@ -30,11 +30,11 @@ import {
   useToast,
   type InkSelectOption,
 } from '../ui/components';
-import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
+import { jumpToChatMessage, openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import {
   closeSettings,
+  commitChatCharacterImage,
   copyTextToClipboard,
-  persistChatSettings,
   persistSettings,
 } from '../ui/uiState';
 import {
@@ -585,18 +585,15 @@ async function confirmBindCharField(field: 'avatarImage' | 'referenceImage'): Pr
     toast.warning('请选择目标角色卡');
     return;
   }
-  const previous = card[field];
-  card[field] = item.path;
-
   if (scope === 'chat') {
-    const saved = await persistChatSettings(toast);
-    if (!saved) {
+    if (!await commitChatCharacterImage(card, field, item.path, toast)) return;
+  } else {
+    const previous = card[field];
+    card[field] = item.path;
+    if (!persistSettings(toast)) {
       card[field] = previous;
       return;
     }
-  } else if (!persistSettings(toast)) {
-    card[field] = previous;
-    return;
   }
   bindMode.value = null;
   toast.success(`已设为「@${card.name}」${labelText}`);
@@ -925,33 +922,25 @@ function handleLocateFloor(): void {
   closeLightbox();
   closeSettings();
 
-  let targetEl: HTMLElement | null = null;
-  if (entry.annotationId) {
-    const candidates = document.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
-    for (const el of candidates) {
-      if (el.getAttribute('data-inkframe-card-id') === entry.annotationId) {
-        targetEl = el;
-        break;
-      }
+  let targetMessageId = entry.messageId;
+  if (entry.annotationId && ctx?.chat) {
+    const liveIdx = ctx.chat.findIndex((msg) => {
+      if (!msg) return false;
+      const bucket = getMessageBucket(msg, getSwipeId(msg));
+      return Boolean(
+        bucket?.annotations.some((ann) => ann.id === entry.annotationId) ||
+          bucket?.storyboards?.some((page) =>
+            page.panels.some((panel) => panel.annotationId === entry.annotationId),
+          ),
+      );
+    });
+    if (liveIdx >= 0) {
+      targetMessageId = liveIdx;
     }
   }
-  if (!targetEl) {
-    targetEl = document.querySelector<HTMLElement>(`#chat .mes[mesid="${entry.messageId}"]`);
-  }
 
-  if (!targetEl) {
+  if (!jumpToChatMessage(targetMessageId, entry.annotationId)) {
     toast.info('当前页面未找到对应楼层');
-    return;
-  }
-
-  if (typeof targetEl.scrollIntoView === 'function') {
-    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-  const cardEl = targetEl.shadowRoot?.querySelector<HTMLElement>('.ink-card');
-  if (cardEl) {
-    cardEl.classList.remove('ink-card--flash');
-    cardEl.classList.add('ink-card--flash');
-    setTimeout(() => cardEl.classList.remove('ink-card--flash'), 1200);
   }
 }
 

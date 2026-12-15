@@ -96,12 +96,6 @@ const KIND_LABEL: Record<DebugLogEntry['kind'], string> = {
   tts: '语音 TTS',
 };
 
-const KIND_CLASS: Record<DebugLogEntry['kind'], string> = {
-  llm: 'ink-badge--accent',
-  image: 'ink-badge--info',
-  tts: 'ink-badge--warning',
-};
-
 const STATUS_LABEL: Record<DebugLogStatus, string> = {
   running: '进行中',
   success: '成功',
@@ -184,10 +178,7 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
           <div class="ink-log-summary-main">
             <div class="ink-log-summary-top">
               <span class="ink-log-time">{{ formatTime(entry.timestamp) }}</span>
-              <span
-                class="ink-badge"
-                :class="KIND_CLASS[entry.kind]"
-              >
+              <span class="ink-meta-tag">
                 {{ KIND_LABEL[entry.kind] }}
               </span>
               <span class="ink-badge" :class="STATUS_CLASS[entry.status]">
@@ -195,21 +186,24 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
               </span>
               <span
                 v-if="entry.messageId !== undefined"
-                class="ink-badge ink-badge--muted ink-badge--mono"
+                class="ink-meta-tag ink-meta-tag--mono"
               >
                 #{{ entry.messageId
                 }}{{ entry.swipeId !== undefined ? ` · swipe ${entry.swipeId}` : '' }}
               </span>
               <span
                 v-if="entry.durationMs !== undefined"
-                class="ink-badge ink-badge--muted ink-badge--mono"
+                class="ink-meta-tag ink-meta-tag--mono"
               >
                 {{ entry.durationMs }}ms
               </span>
               <span
                 v-if="entry.httpStatus !== undefined"
-                class="ink-badge ink-badge--mono"
-                :class="entry.httpStatus >= 400 ? 'ink-badge--danger' : 'ink-badge--muted'"
+                :class="
+                  entry.httpStatus >= 400
+                    ? 'ink-badge ink-badge--danger ink-badge--mono'
+                    : 'ink-meta-tag ink-meta-tag--mono'
+                "
               >
                 HTTP {{ entry.httpStatus }}
               </span>
@@ -224,11 +218,13 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             <InkButton
               variant="secondary"
               size="sm"
+              title="复制脱敏诊断 JSON"
+              aria-label="复制脱敏诊断 JSON"
               data-ink-action="copy-log-json"
               @click="handleCopyEntry(entry)"
             >
               <SvgIcon name="copy" :size="13" />
-              <span>复制脱敏诊断 JSON</span>
+              <span>复制 JSON</span>
             </InkButton>
             <SvgIcon
               name="chevron-down"

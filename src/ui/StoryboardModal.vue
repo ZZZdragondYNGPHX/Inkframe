@@ -76,6 +76,7 @@ import {
   type InkSelectOption,
 } from './components';
 import DraftPromptEditor from './DraftPromptEditor.vue';
+import { isImeComposing } from './shadow';
 import {
   closeStoryboardModal,
   setStoryboardHasUnsavedDraft,
@@ -160,6 +161,7 @@ let pageConfigOpSeq = 0;
 let critiqueOpSeq = 0;
 let deletingPageTarget: { sessionToken: number; pageId: string } | null = null;
 let detachFloorRefresh: (() => void) | null = null;
+let detachHeaderMenuListeners: (() => void) | null = null;
 const syncedBindings = new Map<string, PanelBindingBaseline>();
 
 const bucketRevision = ref(0);
@@ -172,6 +174,9 @@ const draftPage = ref<StoryboardPage | null>(null);
 const stashedPanels = ref<StoryboardPanel[]>([]);
 const activePanelIndex = ref(0);
 const activeEditorTab = ref<StoryboardEditorTab>('prompt');
+const lastPanelSubTab = ref<'prompt' | 'panel'>('prompt');
+const headerMenuOpen = ref(false);
+const headerMenuAnchorRef = ref<HTMLElement | null>(null);
 const stageTheme = ref<'paper' | 'ink'>('paper');
 const stageZoom = ref<StoryboardStageZoom>('fit');
 const guidedMode = ref(false);
@@ -244,6 +249,94 @@ function hasGeneratingPanelKeysForPage(sessionToken: number, pageId: string): bo
   return false;
 }
 
+function closeHeaderMenu(): void {
+  headerMenuOpen.value = false;
+}
+
+function toggleHeaderMenu(): void {
+  headerMenuOpen.value = !headerMenuOpen.value;
+}
+
+function runHeaderMenuAction(action: () => void): void {
+  closeHeaderMenu();
+  action();
+}
+
+function handleHeaderMenuOutsidePointerDown(event: Event): void {
+  const anchor = headerMenuAnchorRef.value;
+  if (!anchor) {
+    closeHeaderMenu();
+    return;
+  }
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (path.length > 0) {
+    if (path.includes(anchor)) return;
+  } else if (event.target instanceof Node && anchor.contains(event.target)) {
+    return;
+  }
+  closeHeaderMenu();
+}
+
+function handleHeaderMenuKeydown(event: Event): void {
+  if (!headerMenuOpen.value) return;
+  const keyEvent = event as KeyboardEvent;
+  if (keyEvent.key !== 'Escape' || isImeComposing(keyEvent)) return;
+  keyEvent.preventDefault();
+  keyEvent.stopPropagation();
+  closeHeaderMenu();
+}
+
+function attachHeaderMenuListeners(): void {
+  detachHeaderMenuListeners?.();
+  const rootNode = headerMenuAnchorRef.value?.getRootNode();
+  const targets = new Set<EventTarget>();
+  if (rootNode && (rootNode instanceof ShadowRoot || rootNode instanceof Document)) {
+    targets.add(rootNode);
+  }
+  if (typeof document !== 'undefined') {
+    targets.add(document);
+  }
+  for (const target of targets) {
+    target.addEventListener('pointerdown', handleHeaderMenuOutsidePointerDown, true);
+    target.addEventListener('mousedown', handleHeaderMenuOutsidePointerDown, true);
+    target.addEventListener('keydown', handleHeaderMenuKeydown, true);
+  }
+  detachHeaderMenuListeners = () => {
+    for (const target of targets) {
+      target.removeEventListener('pointerdown', handleHeaderMenuOutsidePointerDown, true);
+      target.removeEventListener('mousedown', handleHeaderMenuOutsidePointerDown, true);
+      target.removeEventListener('keydown', handleHeaderMenuKeydown, true);
+    }
+    detachHeaderMenuListeners = null;
+  };
+}
+
+watch(headerMenuOpen, (open) => {
+  if (open) {
+    attachHeaderMenuListeners();
+  } else {
+    detachHeaderMenuListeners?.();
+  }
+});
+
+function toggleStageZoom(): void {
+  stageZoom.value = stageZoom.value === 'fit' ? 'wide' : 'fit';
+}
+
+function toggleStageTheme(): void {
+  stageTheme.value = stageTheme.value === 'paper' ? 'ink' : 'paper';
+}
+
+const isPageEditorGroup = computed<boolean>(() => activeEditorTab.value === 'page');
+
+function selectPrimaryEditorGroup(group: 'panel-group' | 'page'): void {
+  if (group === 'page') {
+    activeEditorTab.value = 'page';
+  } else if (activeEditorTab.value === 'page') {
+    activeEditorTab.value = lastPanelSubTab.value;
+  }
+}
+
 function resetTransientOps(): void {
   ++saveOpSeq;
   ++uploadOpSeq;
@@ -263,6 +356,7 @@ function resetTransientOps(): void {
   rerunningPanelKeys.clear();
   critiqueBusy.value = false;
   activePanelPreviewOpen.value = false;
+  closeHeaderMenu();
   deletingPageTarget = null;
 }
 
@@ -350,6 +444,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   detachFloorRefresh?.();
   detachFloorRefresh = null;
+  detachHeaderMenuListeners?.();
 });
 
 watch(activeChatIdRef, (nextChatId) => {
@@ -983,6 +1078,9 @@ const activePanelGenerateLabel = computed<string>(() => {
 });
 
 watch(activeEditorTab, (tab) => {
+  if (tab === 'prompt' || tab === 'panel') {
+    lastPanelSubTab.value = tab;
+  }
   if (tab !== 'prompt') {
     activePanelPreviewOpen.value = false;
   }
@@ -2520,19 +2618,7 @@ async function handleUploadPngToHost(): Promise<void> {
               <span>停止生图</span>
             </InkButton>
             <InkButton
-              v-if="isDraftPageSaved && missingPanelCount > 0 && nextMissingPanelInfo"
-              variant="secondary"
-              size="sm"
-              :loading="generatingNextPanel"
-              :disabled="!activeSession || targetInvalidated || saving || uploadingPng || isComicPlanning || anyPanelGenerating"
-              data-ink-action="generate-next-panel"
-              @click="handleGenerateNextMissingPanel"
-            >
-              <SvgIcon name="sparkles" :size="13" />
-              <span>生第 {{ nextMissingPanelInfo.index + 1 }} 格</span>
-            </InkButton>
-            <InkButton
-              v-if="isDraftPageSaved && missingPanelCount > 0"
+              v-else-if="isDraftPageSaved && missingPanelCount > 0"
               variant="secondary"
               size="sm"
               :loading="generatingMissing"
@@ -2543,26 +2629,69 @@ async function handleUploadPngToHost(): Promise<void> {
               <SvgIcon name="image" :size="13" />
               <span>补图 ({{ missingPanelCount }})</span>
             </InkButton>
-            <InkButton
-              variant="secondary"
-              size="sm"
-              :disabled="floorCandidates.length === 0 || anyPanelGenerating"
-              data-ink-action="sb-mode-single"
-              @click="handleSwitchToSingleImage"
-            >
-              <SvgIcon name="wand" :size="13" />
-              <span>一图多格</span>
-            </InkButton>
-            <InkButton
-              variant="secondary"
-              size="sm"
-              :disabled="floorCandidates.length === 0 || anyPanelGenerating"
-              data-ink-action="sb-mode-multi"
-              @click="handleSwitchToMultiAnnotation"
-            >
-              <SvgIcon name="columns" :size="13" />
-              <span>多镜成页</span>
-            </InkButton>
+
+            <div ref="headerMenuAnchorRef" class="ink-menu-anchor">
+              <InkButton
+                variant="secondary"
+                size="sm"
+                aria-haspopup="menu"
+                :aria-expanded="headerMenuOpen ? 'true' : 'false'"
+                data-ink-action="sb-header-more"
+                @click="toggleHeaderMenu"
+              >
+                <SvgIcon name="more-horizontal" :size="14" />
+                <span>更多</span>
+              </InkButton>
+
+              <Transition name="ink-dropdown">
+                <div
+                  v-if="headerMenuOpen"
+                  class="ink-dropdown-menu"
+                  role="menu"
+                  aria-label="漫画工坊更多操作"
+                >
+                  <button
+                    v-if="isDraftPageSaved && missingPanelCount > 0 && nextMissingPanelInfo"
+                    type="button"
+                    role="menuitem"
+                    class="ink-dropdown-item"
+                    :disabled="!activeSession || targetInvalidated || saving || uploadingPng || isComicPlanning || anyPanelGenerating"
+                    data-ink-action="generate-next-panel"
+                    @click="runHeaderMenuAction(handleGenerateNextMissingPanel)"
+                  >
+                    <SvgIcon name="sparkles" :size="14" />
+                    <span>生第 {{ nextMissingPanelInfo.index + 1 }} 格</span>
+                  </button>
+                  <div
+                    v-if="isDraftPageSaved && missingPanelCount > 0 && nextMissingPanelInfo"
+                    class="ink-dropdown-sep"
+                    role="separator"
+                  />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="ink-dropdown-item"
+                    :disabled="floorCandidates.length === 0 || anyPanelGenerating"
+                    data-ink-action="sb-mode-single"
+                    @click="runHeaderMenuAction(handleSwitchToSingleImage)"
+                  >
+                    <SvgIcon name="wand" :size="14" />
+                    <span>一图多格</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="ink-dropdown-item"
+                    :disabled="floorCandidates.length === 0 || anyPanelGenerating"
+                    data-ink-action="sb-mode-multi"
+                    @click="runHeaderMenuAction(handleSwitchToMultiAnnotation)"
+                  >
+                    <SvgIcon name="columns" :size="14" />
+                    <span>多镜成页</span>
+                  </button>
+                </div>
+              </Transition>
+            </div>
           </div>
         </div>
       </template>
@@ -2625,49 +2754,29 @@ async function handleUploadPngToHost(): Promise<void> {
             </div>
 
             <div class="ink-sb-stage-actions">
-              <div class="ink-segmented" role="radiogroup" aria-label="舞台缩放">
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': stageZoom === 'fit' }"
-                  :aria-pressed="stageZoom === 'fit' ? 'true' : 'false'"
-                  data-ink-sb-zoom="fit"
-                  @click="stageZoom = 'fit'"
-                >
-                  适应
-                </button>
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': stageZoom === 'wide' }"
-                  :aria-pressed="stageZoom === 'wide' ? 'true' : 'false'"
-                  data-ink-sb-zoom="wide"
-                  @click="stageZoom = 'wide'"
-                >
-                  放大
-                </button>
-              </div>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                :aria-pressed="stageZoom === 'wide' ? 'true' : 'false'"
+                :title="stageZoom === 'fit' ? '点击放大预览' : '点击恢复适应画布'"
+                :data-ink-sb-zoom="stageZoom"
+                @click="toggleStageZoom"
+              >
+                <SvgIcon :name="stageZoom === 'fit' ? 'search' : 'minimize-2'" :size="13" />
+                <span>{{ stageZoom === 'fit' ? '适应' : '放大' }}</span>
+              </InkButton>
 
-              <div class="ink-segmented" role="radiogroup" aria-label="画页底色">
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': stageTheme === 'paper' }"
-                  data-ink-sb-theme="paper"
-                  @click="stageTheme = 'paper'"
-                >
-                  暖纸
-                </button>
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': stageTheme === 'ink' }"
-                  data-ink-sb-theme="ink"
-                  @click="stageTheme = 'ink'"
-                >
-                  暗墨
-                </button>
-              </div>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                :aria-pressed="stageTheme === 'ink' ? 'true' : 'false'"
+                :title="stageTheme === 'paper' ? '点击切换暗墨底色' : '点击切换暖纸底色'"
+                :data-ink-sb-theme="stageTheme"
+                @click="toggleStageTheme"
+              >
+                <SvgIcon :name="stageTheme === 'paper' ? 'sun' : 'moon'" :size="13" />
+                <span>{{ stageTheme === 'paper' ? '暖纸' : '暗墨' }}</span>
+              </InkButton>
 
               <InkButton
                 v-if="canOpenActivePanelLightbox"
@@ -2738,7 +2847,7 @@ async function handleUploadPngToHost(): Promise<void> {
             </div>
           </div>
 
-          <!-- 3-Segment Navigation Bar -->
+          <!-- 2-Segment Primary Group Navigation Bar -->
           <div
             class="ink-sb-editor-tabs ink-card-editor-tabs"
             role="tablist"
@@ -2749,45 +2858,30 @@ async function handleUploadPngToHost(): Promise<void> {
               type="button"
               role="tab"
               class="ink-card-editor-tab"
-              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'prompt' }"
-              :aria-selected="activeEditorTab === 'prompt' ? 'true' : 'false'"
-              data-ink-sb-tab="prompt"
-              @click="activeEditorTab = 'prompt'"
+              :class="{ 'ink-card-editor-tab--active': !isPageEditorGroup }"
+              :aria-selected="!isPageEditorGroup ? 'true' : 'false'"
+              data-ink-sb-group="panel"
+              @click="selectPrimaryEditorGroup('panel-group')"
             >
-              <span>画格提示词</span>
+              <span>当前画格</span>
             </button>
             <button
               type="button"
               role="tab"
               class="ink-card-editor-tab"
-              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'panel' }"
-              :aria-selected="activeEditorTab === 'panel' ? 'true' : 'false'"
-              data-ink-sb-tab="panel"
-              @click="activeEditorTab = 'panel'"
-            >
-              <span>画面与气泡</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="ink-card-editor-tab"
-              :class="{ 'ink-card-editor-tab--active': activeEditorTab === 'page' }"
-              :aria-selected="activeEditorTab === 'page' ? 'true' : 'false'"
+              :class="{ 'ink-card-editor-tab--active': isPageEditorGroup }"
+              :aria-selected="isPageEditorGroup ? 'true' : 'false'"
+              data-ink-sb-group="page"
               data-ink-sb-tab="page"
-              @click="activeEditorTab = 'page'"
+              @click="selectPrimaryEditorGroup('page')"
             >
               <span>整页排版</span>
             </button>
           </div>
 
-          <!-- Tab 1: Per-Panel Prompt Editor -->
-          <div
-            v-if="activeEditorTab === 'prompt'"
-            class="ink-sb-tab-pane"
-            role="tabpanel"
-            data-ink-sb-pane="prompt"
-          >
-            <div class="ink-sb-block">
+          <!-- Primary Group 1: Current Panel (Unified Panel Selector + Secondary Subnav) -->
+          <template v-if="!isPageEditorGroup">
+            <div class="ink-sb-panel-strip" data-ink-sb-panel-strip>
               <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
                 <button
                   v-for="(panel, idx) in draftPage.panels"
@@ -2803,409 +2897,429 @@ async function handleUploadPngToHost(): Promise<void> {
                   格 {{ idx + 1 }}
                 </button>
               </div>
-
-              <template v-if="activePanel">
-                <div class="ink-sb-panel-prompt-head">
-                  <div class="ink-sb-panel-prompt-title">
-                    <span class="ink-card-badge ink-card-badge--accent">格 {{ activePanelIndex + 1 }}</span>
-                    <span
-                      class="ink-card-badge"
-                      :class="{
-                        'ink-comic-progress--busy': activePanelStatus.state === 'busy',
-                        'ink-comic-progress--done': activePanelStatus.state === 'done',
-                        'ink-sb-status-error': activePanelStatus.state === 'error',
-                      }"
-                      data-ink-sb-panel-status
-                    >
-                      {{ activePanelStatus.label }}
-                    </span>
-                  </div>
-                </div>
-
-                <p
-                  v-if="activePanelQuote"
-                  class="ink-sb-panel-prompt-quote"
-                  :title="activePanelQuote"
-                  data-ink-sb-panel-quote
-                >
-                  {{ activePanelQuote }}
-                </p>
-
-                <p
-                  v-if="activePanelRuntime?.phase === 'error' && activePanelRuntime.errorMessage"
-                  class="ink-sb-panel-prompt-error"
-                  role="alert"
-                  data-ink-sb-panel-error
-                >
-                  {{ activePanelRuntime.errorMessage }}
-                </p>
-
-                <div v-if="activePanelAnnotation" class="ink-sb-panel-prompt-actions">
-                  <InkButton
-                    variant="secondary"
-                    size="sm"
-                    :loading="isRerunningActivePanelPrompt"
-                    :disabled="
-                      !activeSession ||
-                      targetInvalidated ||
-                      isActivePanelBusy ||
-                      isRerunningActivePanelPrompt ||
-                      isComicPlanning ||
-                      isStoryboardBatchActive ||
-                      generatingMissing ||
-                      generatingNextPanel
-                    "
-                    data-ink-action="rerun-active-panel-prompt"
-                    @click="handleRerunActivePanelPrompt"
-                  >
-                    <SvgIcon name="refresh" :size="13" />
-                    <span>{{ activePanelNeedsRetryPromptSave ? '重试保存' : '重写提示词' }}</span>
-                  </InkButton>
-
-                  <InkButton
-                    variant="primary"
-                    size="sm"
-                    :loading="isActivePanelBusy"
-                    :disabled="
-                      !activeSession ||
-                      targetInvalidated ||
-                      isComicPlanning ||
-                      !isDraftPageSaved ||
-                      isStoryboardBatchActive ||
-                      generatingMissing ||
-                      generatingNextPanel ||
-                      isRerunningActivePanelPrompt
-                    "
-                    :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
-                    data-ink-action="generate-active-panel"
-                    @click="handleGenerateActivePanel"
-                  >
-                    <SvgIcon :name="activePanel.imagePath || activePanelNeedsRetrySave ? 'refresh' : 'sparkles'" :size="13" />
-                    <span>{{ activePanelGenerateLabel }}</span>
-                  </InkButton>
-
-                  <InkButton
-                    v-if="canCancelActivePanel"
-                    variant="secondary"
-                    size="sm"
-                    data-ink-action="cancel-active-panel"
-                    @click="handleCancelActivePanel"
-                  >
-                    <SvgIcon name="x-circle" :size="13" />
-                    <span>取消</span>
-                  </InkButton>
-
-                  <InkButton
-                    v-if="canOpenActivePanelLightbox"
-                    variant="ghost"
-                    size="sm"
-                    data-ink-action="sb-open-panel-lightbox"
-                    @click="handleOpenActivePanelLightbox"
-                  >
-                    <SvgIcon name="expand" :size="13" />
-                    <span>看原图</span>
-                  </InkButton>
-                </div>
-
-                <DraftPromptEditor
-                  v-if="activePanelAnnotation"
-                  :annotation="activePanelAnnotation"
-                  :profiles="settings.profiles"
-                  :style-presets="settings.stylePresets"
-                  :llm-presets="settings.llmPresets"
-                  :global-characters="settings.globalCharacters"
-                  :chat-characters="chatSettings.characters"
-                  :connection="activePanelConnection"
-                  :previous-shot="activePanelPreviousShot"
-                  :ledger-state="activePanelLedgerState"
-                  :selected-candidate="activePanelCandidate"
-                  :critique-busy="critiqueBusy"
-                  :busy="isActivePanelBusy || isRerunningActivePanelPrompt"
-                  :show-profile-selector="false"
-                  :on-save-draft="handleUpdateActivePanelDraft"
-                  @run-vision-critique="handleRunActivePanelVisionCritique"
-                  @save-manual-critique="handleSaveActivePanelManualCritique"
-                  @apply-critique-repair="handleApplyActivePanelCritiqueRepair"
-                  @save-and-apply-critique-repair="handleSaveAndApplyActivePanelCritiqueRepair"
-                  @preview-change="handleActivePanelPreviewChange"
-                />
-
-                <div v-else class="ink-sb-panel-prompt-empty" data-ink-sb-panel-prompt-empty>
-                  此画格未关联独立提示词草稿，可在「画面与气泡」中选择楼层已有候选图
-                </div>
-              </template>
-            </div>
-          </div>
-
-          <!-- Tab 2: Panel Image, Crop & Vector Overlays -->
-          <div
-            v-else-if="activeEditorTab === 'panel'"
-            class="ink-sb-tab-pane"
-            role="tabpanel"
-            data-ink-sb-pane="panel"
-          >
-            <!-- Panel Tabs & Crop Focus Editor -->
-            <div class="ink-sb-block">
-              <div class="ink-sb-block-head">
-                <span class="ink-field-label">画格编辑</span>
-                <div class="ink-page-actions">
-                  <InkButton
-                    variant="ghost"
-                    size="sm"
-                    :disabled="anyPanelGenerating"
-                    data-ink-action="sb-add-panel"
-                    @click="handleAddPanel"
-                  >
-                    <SvgIcon name="plus" :size="13" />
-                    <span>加一格</span>
-                  </InkButton>
-                  <InkButton
-                    v-if="draftPage.panels.length > 1"
-                    variant="ghost"
-                    size="sm"
-                    :disabled="anyPanelGenerating"
-                    data-ink-action="sb-remove-panel"
-                    @click="handleRemoveActivePanel"
-                  >
-                    <SvgIcon name="trash" :size="13" />
-                    <span>删此格</span>
-                  </InkButton>
-                </div>
-              </div>
-
-              <div class="ink-sb-panel-tabs" role="tablist" aria-label="分镜画格切换">
-                <button
-                  v-for="(panel, idx) in draftPage.panels"
-                  :key="panel.id"
-                  type="button"
-                  role="tab"
-                  class="ink-filter-pill"
-                  :class="{ 'ink-filter-pill--active': activePanelIndex === idx }"
-                  :aria-selected="activePanelIndex === idx ? 'true' : 'false'"
-                  :data-ink-sb-panel-tab="idx"
-                  @click="selectPanelIndex(idx)"
-                >
-                  格 {{ idx + 1 }}
-                </button>
-              </div>
-
-              <template v-if="activePanel">
-                <InkSelect
-                  :model-value="activePanelImageKey"
-                  :options="panelImageSelectOptions"
-                  label="当前格画面（可替换本楼候选）"
+              <div class="ink-sb-panel-strip-actions">
+                <InkButton
+                  variant="ghost"
                   size="sm"
                   :disabled="anyPanelGenerating"
-                  data-ink-select="sb-panel-image"
-                  @update:model-value="handlePanelImageChange"
-                />
-
-                <div v-if="activePanel.annotationId" class="ink-sb-panel-gen-row">
-                  <InkButton
-                    variant="secondary"
-                    size="sm"
-                    :loading="isActivePanelBusy"
-                    :disabled="
-                      !activeSession ||
-                      targetInvalidated ||
-                      isComicPlanning ||
-                      !isDraftPageSaved ||
-                      isStoryboardBatchActive ||
-                      generatingMissing ||
-                      generatingNextPanel ||
-                      isRerunningActivePanelPrompt
-                    "
-                    :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
-                    data-ink-action="generate-active-panel"
-                    @click="handleGenerateActivePanel"
-                  >
-                    <SvgIcon :name="activePanel.imagePath ? 'refresh' : 'sparkles'" :size="13" />
-                    <span>{{ activePanelGenerateLabel }}</span>
-                  </InkButton>
-                  <InkButton
-                    v-if="canCancelActivePanel"
-                    variant="secondary"
-                    size="sm"
-                    data-ink-action="cancel-active-panel"
-                    @click="handleCancelActivePanel"
-                  >
-                    <SvgIcon name="x-circle" :size="13" />
-                    <span>取消</span>
-                  </InkButton>
-                </div>
-
-                <div class="ink-sb-crop-grid">
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">水平焦点 X</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      :value="activePanel.crop.cx"
-                      aria-label="水平焦点"
-                      data-ink-range="sb-crop-cx"
-                      @input="handleCropInput('cx', $event)"
-                    />
-                    <span class="ink-range-value">{{ Math.round(activePanel.crop.cx * 100) }}%</span>
-                  </div>
-
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">垂直焦点 Y</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      :value="activePanel.crop.cy"
-                      aria-label="垂直焦点"
-                      data-ink-range="sb-crop-cy"
-                      @input="handleCropInput('cy', $event)"
-                    />
-                    <span class="ink-range-value">{{ Math.round(activePanel.crop.cy * 100) }}%</span>
-                  </div>
-
-                  <div class="ink-sb-slider-row">
-                    <span class="ink-sb-slider-label">缩放倍率</span>
-                    <input
-                      type="range"
-                      class="ink-range"
-                      min="1"
-                      max="3"
-                      step="0.05"
-                      :value="activePanel.crop.zoom"
-                      aria-label="缩放倍率"
-                      data-ink-range="sb-crop-zoom"
-                      @input="handleCropInput('zoom', $event)"
-                    />
-                    <span class="ink-range-value">{{ activePanel.crop.zoom.toFixed(2) }}×</span>
-                  </div>
-
-                  <div class="ink-sb-crop-foot">
-                    <InkButton variant="ghost" size="sm" @click="resetActiveCrop">
-                      重置裁切
-                    </InkButton>
-                  </div>
-                </div>
-              </template>
-            </div>
-
-            <!-- Vector Text Overlays Editor -->
-            <div v-if="activePanel" class="ink-sb-block">
-              <div class="ink-sb-block-head">
-                <span class="ink-field-label">
-                  矢量文字层（{{ activePanel.overlays.length }}）
-                </span>
-                <InkButton
-                  variant="secondary"
-                  size="sm"
-                  data-ink-action="sb-add-overlay"
-                  @click="handleAddOverlay"
+                  data-ink-action="sb-add-panel"
+                  @click="handleAddPanel"
                 >
-                  <SvgIcon name="message-circle" :size="13" />
-                  <span>新增文字层</span>
+                  <SvgIcon name="plus" :size="13" />
+                  <span>加一格</span>
+                </InkButton>
+                <InkButton
+                  v-if="draftPage.panels.length > 1"
+                  variant="ghost"
+                  size="sm"
+                  :disabled="anyPanelGenerating"
+                  data-ink-action="sb-remove-panel"
+                  @click="handleRemoveActivePanel"
+                >
+                  <SvgIcon name="trash" :size="13" />
+                  <span>删此格</span>
                 </InkButton>
               </div>
+            </div>
 
-              <div v-if="activePanel.overlays.length === 0" class="ink-continuity-empty-line">
-                当前画格暂无对白、旁白或拟声词。
-              </div>
+            <div
+              class="ink-hub-subnav ink-sb-panel-subnav"
+              role="tablist"
+              aria-label="当前画格编辑视图"
+              data-ink-sb-panel-subnav
+            >
+              <button
+                type="button"
+                role="tab"
+                class="ink-hub-subnav-btn"
+                :class="{ 'ink-hub-subnav-btn--active': activeEditorTab === 'prompt' }"
+                :aria-selected="activeEditorTab === 'prompt' ? 'true' : 'false'"
+                data-ink-sb-tab="prompt"
+                @click="activeEditorTab = 'prompt'"
+              >
+                <span>提示词与导演</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="ink-hub-subnav-btn"
+                :class="{ 'ink-hub-subnav-btn--active': activeEditorTab === 'panel' }"
+                :aria-selected="activeEditorTab === 'panel' ? 'true' : 'false'"
+                data-ink-sb-tab="panel"
+                @click="activeEditorTab = 'panel'"
+              >
+                <span>画面与气泡</span>
+              </button>
+            </div>
 
-              <div v-else class="ink-sb-overlay-list">
-                <div
-                  v-for="(overlay, oIdx) in activePanel.overlays"
-                  :key="overlay.id"
-                  class="ink-sb-overlay-card"
-                  :data-ink-sb-overlay-idx="oIdx"
-                >
-                  <div class="ink-sb-overlay-head">
-                    <div class="ink-sb-overlay-styles">
-                      <button
-                        v-for="styleOpt in OVERLAY_STYLE_OPTIONS"
-                        :key="styleOpt.value"
-                        type="button"
-                        class="ink-continuity-chip"
-                        :class="{ 'ink-continuity-chip--active': overlay.style === styleOpt.value }"
-                        :data-ink-sb-overlay-style="styleOpt.value"
-                        @click="handleOverlayStyleChange(overlay, styleOpt.value)"
+            <!-- Sub-Tab 1: Per-Panel Prompt & Director Editor -->
+            <div
+              v-if="activeEditorTab === 'prompt'"
+              class="ink-sb-tab-pane"
+              role="tabpanel"
+              data-ink-sb-pane="prompt"
+            >
+              <div class="ink-sb-block">
+                <template v-if="activePanel">
+                  <div class="ink-sb-panel-prompt-head">
+                    <div class="ink-sb-panel-prompt-title">
+                      <span class="ink-card-badge ink-card-badge--accent">格 {{ activePanelIndex + 1 }}</span>
+                      <span
+                        class="ink-card-badge"
+                        :class="{
+                          'ink-comic-progress--busy': activePanelStatus.state === 'busy',
+                          'ink-comic-progress--done': activePanelStatus.state === 'done',
+                          'ink-sb-status-error': activePanelStatus.state === 'error',
+                        }"
+                        data-ink-sb-panel-status
                       >
-                        {{ styleOpt.label }}
-                      </button>
-                    </div>
-                    <InkButton
-                      variant="ghost"
-                      size="sm"
-                      icon-only
-                      aria-label="删除文字层"
-                      data-ink-action="sb-remove-overlay"
-                      @click="handleRemoveOverlay(overlay.id)"
-                    >
-                      <SvgIcon name="trash" :size="13" />
-                    </InkButton>
-                  </div>
-
-                  <InkTextarea
-                    :model-value="overlay.text"
-                    :rows="2"
-                    placeholder="输入对白、旁白、拟声词或墨签..."
-                    data-ink-input="sb-overlay-text"
-                    @update:model-value="handleOverlayTextInput(overlay, $event)"
-                  />
-
-                  <div class="ink-sb-overlay-sliders">
-                    <div class="ink-sb-slider-row">
-                      <span class="ink-sb-slider-label">横坐标 X</span>
-                      <input
-                        type="range"
-                        class="ink-range"
-                        min="0"
-                        max="1"
-                        step="0.01"
-                        :value="overlay.x"
-                        aria-label="文字横坐标"
-                        @input="handleOverlayNumberInput(overlay, 'x', $event)"
-                      />
-                      <span class="ink-range-value">{{ Math.round(overlay.x * 100) }}%</span>
-                    </div>
-                    <div class="ink-sb-slider-row">
-                      <span class="ink-sb-slider-label">纵坐标 Y</span>
-                      <input
-                        type="range"
-                        class="ink-range"
-                        min="0"
-                        max="1"
-                        step="0.01"
-                        :value="overlay.y"
-                        aria-label="文字纵坐标"
-                        @input="handleOverlayNumberInput(overlay, 'y', $event)"
-                      />
-                      <span class="ink-range-value">{{ Math.round(overlay.y * 100) }}%</span>
-                    </div>
-                    <div class="ink-sb-slider-row">
-                      <span class="ink-sb-slider-label">气泡宽度</span>
-                      <input
-                        type="range"
-                        class="ink-range"
-                        min="0.2"
-                        max="0.95"
-                        step="0.01"
-                        :value="overlay.maxWidth ?? 0.72"
-                        aria-label="文字宽度"
-                        @input="handleOverlayNumberInput(overlay, 'maxWidth', $event)"
-                      />
-                      <span class="ink-range-value">
-                        {{ Math.round((overlay.maxWidth ?? 0.72) * 100) }}%
+                        {{ activePanelStatus.label }}
                       </span>
                     </div>
                   </div>
+
+                  <p
+                    v-if="activePanelQuote"
+                    class="ink-sb-panel-prompt-quote"
+                    :title="activePanelQuote"
+                    data-ink-sb-panel-quote
+                  >
+                    {{ activePanelQuote }}
+                  </p>
+
+                  <p
+                    v-if="activePanelRuntime?.phase === 'error' && activePanelRuntime.errorMessage"
+                    class="ink-sb-panel-prompt-error"
+                    role="alert"
+                    data-ink-sb-panel-error
+                  >
+                    {{ activePanelRuntime.errorMessage }}
+                  </p>
+
+                  <div v-if="activePanelAnnotation" class="ink-sb-panel-prompt-actions">
+                    <InkButton
+                      variant="secondary"
+                      size="sm"
+                      :loading="isRerunningActivePanelPrompt"
+                      :disabled="
+                        !activeSession ||
+                        targetInvalidated ||
+                        isActivePanelBusy ||
+                        isRerunningActivePanelPrompt ||
+                        isComicPlanning ||
+                        isStoryboardBatchActive ||
+                        generatingMissing ||
+                        generatingNextPanel
+                      "
+                      data-ink-action="rerun-active-panel-prompt"
+                      @click="handleRerunActivePanelPrompt"
+                    >
+                      <SvgIcon name="refresh" :size="13" />
+                      <span>{{ activePanelNeedsRetryPromptSave ? '重试保存' : '重写提示词' }}</span>
+                    </InkButton>
+
+                    <InkButton
+                      variant="primary"
+                      size="sm"
+                      :loading="isActivePanelBusy"
+                      :disabled="
+                        !activeSession ||
+                        targetInvalidated ||
+                        isComicPlanning ||
+                        !isDraftPageSaved ||
+                        isStoryboardBatchActive ||
+                        generatingMissing ||
+                        generatingNextPanel ||
+                        isRerunningActivePanelPrompt
+                      "
+                      :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
+                      data-ink-action="generate-active-panel"
+                      @click="handleGenerateActivePanel"
+                    >
+                      <SvgIcon :name="activePanel.imagePath || activePanelNeedsRetrySave ? 'refresh' : 'sparkles'" :size="13" />
+                      <span>{{ activePanelGenerateLabel }}</span>
+                    </InkButton>
+
+                    <InkButton
+                      v-if="canCancelActivePanel"
+                      variant="secondary"
+                      size="sm"
+                      data-ink-action="cancel-active-panel"
+                      @click="handleCancelActivePanel"
+                    >
+                      <SvgIcon name="x-circle" :size="13" />
+                      <span>取消</span>
+                    </InkButton>
+
+                    <InkButton
+                      v-if="canOpenActivePanelLightbox"
+                      variant="ghost"
+                      size="sm"
+                      data-ink-action="sb-open-panel-lightbox"
+                      @click="handleOpenActivePanelLightbox"
+                    >
+                      <SvgIcon name="expand" :size="13" />
+                      <span>看原图</span>
+                    </InkButton>
+                  </div>
+
+                  <DraftPromptEditor
+                    v-if="activePanelAnnotation"
+                    :annotation="activePanelAnnotation"
+                    :profiles="settings.profiles"
+                    :style-presets="settings.stylePresets"
+                    :llm-presets="settings.llmPresets"
+                    :global-characters="settings.globalCharacters"
+                    :chat-characters="chatSettings.characters"
+                    :connection="activePanelConnection"
+                    :previous-shot="activePanelPreviousShot"
+                    :ledger-state="activePanelLedgerState"
+                    :selected-candidate="activePanelCandidate"
+                    :critique-busy="critiqueBusy"
+                    :busy="isActivePanelBusy || isRerunningActivePanelPrompt"
+                    :show-profile-selector="false"
+                    :on-save-draft="handleUpdateActivePanelDraft"
+                    @run-vision-critique="handleRunActivePanelVisionCritique"
+                    @save-manual-critique="handleSaveActivePanelManualCritique"
+                    @apply-critique-repair="handleApplyActivePanelCritiqueRepair"
+                    @save-and-apply-critique-repair="handleSaveAndApplyActivePanelCritiqueRepair"
+                    @preview-change="handleActivePanelPreviewChange"
+                  />
+
+                  <div v-else class="ink-sb-panel-prompt-empty" data-ink-sb-panel-prompt-empty>
+                    此画格未关联独立提示词草稿，可在「画面与气泡」中选择楼层已有候选图
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Sub-Tab 2: Panel Image, Crop & Vector Overlays -->
+            <div
+              v-else
+              class="ink-sb-tab-pane"
+              role="tabpanel"
+              data-ink-sb-pane="panel"
+            >
+              <!-- Panel Image & Crop Focus Editor -->
+              <div class="ink-sb-block">
+                <template v-if="activePanel">
+                  <InkSelect
+                    :model-value="activePanelImageKey"
+                    :options="panelImageSelectOptions"
+                    label="当前格画面（可替换本楼候选）"
+                    size="sm"
+                    :disabled="anyPanelGenerating"
+                    data-ink-select="sb-panel-image"
+                    @update:model-value="handlePanelImageChange"
+                  />
+
+                  <div v-if="activePanel.annotationId" class="ink-sb-panel-gen-row">
+                    <InkButton
+                      variant="secondary"
+                      size="sm"
+                      :loading="isActivePanelBusy"
+                      :disabled="
+                        !activeSession ||
+                        targetInvalidated ||
+                        isComicPlanning ||
+                        !isDraftPageSaved ||
+                        isStoryboardBatchActive ||
+                        generatingMissing ||
+                        generatingNextPanel ||
+                        isRerunningActivePanelPrompt
+                      "
+                      :title="!isDraftPageSaved ? '请先保存后再生成' : undefined"
+                      data-ink-action="generate-active-panel"
+                      @click="handleGenerateActivePanel"
+                    >
+                      <SvgIcon :name="activePanel.imagePath ? 'refresh' : 'sparkles'" :size="13" />
+                      <span>{{ activePanelGenerateLabel }}</span>
+                    </InkButton>
+                    <InkButton
+                      v-if="canCancelActivePanel"
+                      variant="secondary"
+                      size="sm"
+                      data-ink-action="cancel-active-panel"
+                      @click="handleCancelActivePanel"
+                    >
+                      <SvgIcon name="x-circle" :size="13" />
+                      <span>取消</span>
+                    </InkButton>
+                  </div>
+
+                  <div class="ink-sb-crop-grid">
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">水平焦点 X</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        :value="activePanel.crop.cx"
+                        aria-label="水平焦点"
+                        data-ink-range="sb-crop-cx"
+                        @input="handleCropInput('cx', $event)"
+                      />
+                      <span class="ink-range-value">{{ Math.round(activePanel.crop.cx * 100) }}%</span>
+                    </div>
+
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">垂直焦点 Y</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        :value="activePanel.crop.cy"
+                        aria-label="垂直焦点"
+                        data-ink-range="sb-crop-cy"
+                        @input="handleCropInput('cy', $event)"
+                      />
+                      <span class="ink-range-value">{{ Math.round(activePanel.crop.cy * 100) }}%</span>
+                    </div>
+
+                    <div class="ink-sb-slider-row">
+                      <span class="ink-sb-slider-label">缩放倍率</span>
+                      <input
+                        type="range"
+                        class="ink-range"
+                        min="1"
+                        max="3"
+                        step="0.05"
+                        :value="activePanel.crop.zoom"
+                        aria-label="缩放倍率"
+                        data-ink-range="sb-crop-zoom"
+                        @input="handleCropInput('zoom', $event)"
+                      />
+                      <span class="ink-range-value">{{ activePanel.crop.zoom.toFixed(2) }}×</span>
+                    </div>
+
+                    <div class="ink-sb-crop-foot">
+                      <InkButton variant="ghost" size="sm" @click="resetActiveCrop">
+                        重置裁切
+                      </InkButton>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Vector Text Overlays Editor -->
+              <div v-if="activePanel" class="ink-sb-block">
+                <div class="ink-sb-block-head">
+                  <span class="ink-field-label">
+                    矢量文字层（{{ activePanel.overlays.length }}）
+                  </span>
+                  <InkButton
+                    variant="secondary"
+                    size="sm"
+                    data-ink-action="sb-add-overlay"
+                    @click="handleAddOverlay"
+                  >
+                    <SvgIcon name="message-circle" :size="13" />
+                    <span>新增文字层</span>
+                  </InkButton>
+                </div>
+
+                <div v-if="activePanel.overlays.length === 0" class="ink-continuity-empty-line">
+                  当前画格暂无对白、旁白或拟声词。
+                </div>
+
+                <div v-else class="ink-sb-overlay-list">
+                  <div
+                    v-for="(overlay, oIdx) in activePanel.overlays"
+                    :key="overlay.id"
+                    class="ink-sb-overlay-card"
+                    :data-ink-sb-overlay-idx="oIdx"
+                  >
+                    <div class="ink-sb-overlay-head">
+                      <div class="ink-sb-overlay-styles">
+                        <button
+                          v-for="styleOpt in OVERLAY_STYLE_OPTIONS"
+                          :key="styleOpt.value"
+                          type="button"
+                          class="ink-continuity-chip"
+                          :class="{ 'ink-continuity-chip--active': overlay.style === styleOpt.value }"
+                          :data-ink-sb-overlay-style="styleOpt.value"
+                          @click="handleOverlayStyleChange(overlay, styleOpt.value)"
+                        >
+                          {{ styleOpt.label }}
+                        </button>
+                      </div>
+                      <InkButton
+                        variant="ghost"
+                        size="sm"
+                        icon-only
+                        aria-label="删除文字层"
+                        data-ink-action="sb-remove-overlay"
+                        @click="handleRemoveOverlay(overlay.id)"
+                      >
+                        <SvgIcon name="trash" :size="13" />
+                      </InkButton>
+                    </div>
+
+                    <InkTextarea
+                      :model-value="overlay.text"
+                      :rows="2"
+                      placeholder="输入对白、旁白、拟声词或墨签..."
+                      data-ink-input="sb-overlay-text"
+                      @update:model-value="handleOverlayTextInput(overlay, $event)"
+                    />
+
+                    <div class="ink-sb-overlay-sliders">
+                      <div class="ink-sb-slider-row">
+                        <span class="ink-sb-slider-label">横坐标 X</span>
+                        <input
+                          type="range"
+                          class="ink-range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          :value="overlay.x"
+                          aria-label="文字横坐标"
+                          @input="handleOverlayNumberInput(overlay, 'x', $event)"
+                        />
+                        <span class="ink-range-value">{{ Math.round(overlay.x * 100) }}%</span>
+                      </div>
+                      <div class="ink-sb-slider-row">
+                        <span class="ink-sb-slider-label">纵坐标 Y</span>
+                        <input
+                          type="range"
+                          class="ink-range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          :value="overlay.y"
+                          aria-label="文字纵坐标"
+                          @input="handleOverlayNumberInput(overlay, 'y', $event)"
+                        />
+                        <span class="ink-range-value">{{ Math.round(overlay.y * 100) }}%</span>
+                      </div>
+                      <div class="ink-sb-slider-row">
+                        <span class="ink-sb-slider-label">气泡宽度</span>
+                        <input
+                          type="range"
+                          class="ink-range"
+                          min="0.2"
+                          max="0.95"
+                          step="0.01"
+                          :value="overlay.maxWidth ?? 0.72"
+                          aria-label="文字宽度"
+                          @input="handleOverlayNumberInput(overlay, 'maxWidth', $event)"
+                        />
+                        <span class="ink-range-value">
+                          {{ Math.round((overlay.maxWidth ?? 0.72) * 100) }}%
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          </template>
 
-          <!-- Tab 3: Page Layout, Reading Order & Page Profile Config -->
+          <!-- Primary Group 2: Page Layout, Reading Order & Page Profile Config -->
           <div
             v-else
             class="ink-sb-tab-pane"

@@ -290,32 +290,79 @@ watch(
   { deep: true, flush: 'sync' },
 );
 
-const editorTab = ref<IllustrationStudioTabId>('basic');
-const hasMountedAdvanced = ref(false);
-const isDirectorOpen = ref(false);
-const isCritiqueOpen = ref(false);
+type ActiveEditorTab = 'basic' | 'characters' | 'director' | 'critique';
+
+const resolvedSelectedCandidate = computed<ImageCandidate | null>(() => {
+  if (props.selectedCandidate !== undefined) {
+    return props.selectedCandidate;
+  }
+  const selectedId = props.annotation.selectedCandidateId;
+  if (!selectedId) return null;
+  return props.annotation.candidates.find((item) => item.id === selectedId) ?? null;
+});
+
+const editorTab = ref<ActiveEditorTab>('basic');
+const hasMountedDirector = ref(false);
+const hasMountedCritique = ref(false);
+const isNegativeOpen = ref(false);
 const isPreviewOpen = ref(false);
 
 function syncFromInitialProps(): void {
   const section = props.initialOpenSection ?? null;
-  if (section) {
-    editorTab.value = 'advanced';
-    hasMountedAdvanced.value = true;
-    isDirectorOpen.value = section === 'director';
-    isCritiqueOpen.value = section === 'critique';
-    isPreviewOpen.value = section === 'preview';
+  if (section === 'director') {
+    editorTab.value = 'director';
+    hasMountedDirector.value = true;
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = false;
     return;
   }
-  const targetTab = props.initialTab ?? 'basic';
-  editorTab.value =
-    targetTab === 'characters' && localDraft.value.characters.length === 0
-      ? 'basic'
-      : targetTab;
-  if (editorTab.value === 'advanced') {
-    hasMountedAdvanced.value = true;
+  if (section === 'critique') {
+    editorTab.value = resolvedSelectedCandidate.value ? 'critique' : 'basic';
+    if (editorTab.value === 'critique') {
+      hasMountedCritique.value = true;
+    }
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = false;
+    return;
   }
-  isDirectorOpen.value = false;
-  isCritiqueOpen.value = false;
+  if (section === 'preview') {
+    editorTab.value = 'basic';
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = true;
+    return;
+  }
+
+  const targetTab = props.initialTab ?? 'basic';
+  if (targetTab === 'negative') {
+    editorTab.value = 'basic';
+    isNegativeOpen.value = true;
+    isPreviewOpen.value = false;
+    return;
+  }
+  if (targetTab === 'director' || targetTab === 'advanced') {
+    editorTab.value = 'director';
+    hasMountedDirector.value = true;
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = false;
+    return;
+  }
+  if (targetTab === 'critique') {
+    editorTab.value = resolvedSelectedCandidate.value ? 'critique' : 'basic';
+    if (editorTab.value === 'critique') {
+      hasMountedCritique.value = true;
+    }
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = false;
+    return;
+  }
+  if (targetTab === 'characters') {
+    editorTab.value = localDraft.value.characters.length > 0 ? 'characters' : 'basic';
+    isNegativeOpen.value = false;
+    isPreviewOpen.value = false;
+    return;
+  }
+  editorTab.value = 'basic';
+  isNegativeOpen.value = false;
   isPreviewOpen.value = false;
 }
 
@@ -324,8 +371,10 @@ syncFromInitialProps();
 watch(
   editorTab,
   (tab) => {
-    if (tab === 'advanced') {
-      hasMountedAdvanced.value = true;
+    if (tab === 'director') {
+      hasMountedDirector.value = true;
+    } else if (tab === 'critique') {
+      hasMountedCritique.value = true;
     }
   },
   { flush: 'sync', immediate: true },
@@ -336,18 +385,16 @@ watch(
   () => {
     const section = props.initialOpenSection ?? null;
     if (section) {
-      editorTab.value = 'advanced';
-      hasMountedAdvanced.value = true;
-      isDirectorOpen.value = section === 'director';
-      isCritiqueOpen.value = section === 'critique';
-      isPreviewOpen.value = section === 'preview';
+      syncFromInitialProps();
       return;
     }
     if (editorTab.value === 'characters' && localDraft.value.characters.length === 0) {
       editorTab.value = 'basic';
     }
-    isDirectorOpen.value = false;
-    isCritiqueOpen.value = false;
+    if (editorTab.value === 'critique' && !resolvedSelectedCandidate.value) {
+      editorTab.value = 'basic';
+    }
+    isNegativeOpen.value = false;
     isPreviewOpen.value = false;
   },
   { flush: 'sync' },
@@ -372,7 +419,17 @@ watch(
 );
 
 watch(
-  () => editorTab.value === 'advanced' && isPreviewOpen.value,
+  resolvedSelectedCandidate,
+  (candidate) => {
+    if (!candidate && editorTab.value === 'critique') {
+      editorTab.value = 'basic';
+    }
+  },
+  { flush: 'sync' },
+);
+
+watch(
+  () => editorTab.value === 'basic' && isPreviewOpen.value,
   (open, prevOpen) => {
     if (prevOpen === undefined && !open) return;
     emit('preview-change', open);
@@ -462,15 +519,6 @@ const dimensions = computed(() =>
   ),
 );
 
-const resolvedSelectedCandidate = computed<ImageCandidate | null>(() => {
-  if (props.selectedCandidate !== undefined) {
-    return props.selectedCandidate;
-  }
-  const selectedId = props.annotation.selectedCandidateId;
-  if (!selectedId) return null;
-  return props.annotation.candidates.find((item) => item.id === selectedId) ?? null;
-});
-
 const profileOptions = computed<InkSelectOption<string>[]>(() => {
   const mode = lockedMode.value;
   const backend = lockedBackend.value;
@@ -513,7 +561,7 @@ const selectedCritiqueHasFail = computed<boolean>(() =>
 
 const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
   if (
-    editorTab.value !== 'advanced' ||
+    editorTab.value !== 'basic' ||
     !isPreviewOpen.value ||
     !activeProfile.value
   ) {
@@ -650,7 +698,7 @@ function updateCharacterField(
     aria-label="插图提示词微调面板"
     data-ink-editor
   >
-    <!-- Top Segmented Pill Tab Bar -->
+    <!-- Top Flat Segmented Pill Tab Bar -->
     <div class="ink-card-editor-tabs" role="tablist" aria-label="微调面板分组">
       <button
         type="button"
@@ -661,7 +709,7 @@ function updateCharacterField(
         data-ink-editor-tab="basic"
         @click="editorTab = 'basic'"
       >
-        <span>基础</span>
+        <span>提示词</span>
       </button>
 
       <button
@@ -682,33 +730,36 @@ function updateCharacterField(
         type="button"
         role="tab"
         class="ink-card-editor-tab"
-        :class="{ 'ink-card-editor-tab--active': editorTab === 'negative' }"
-        :aria-selected="editorTab === 'negative' ? 'true' : 'false'"
-        data-ink-editor-tab="negative"
-        @click="editorTab = 'negative'"
+        :class="{ 'ink-card-editor-tab--active': editorTab === 'director' }"
+        :aria-selected="editorTab === 'director' ? 'true' : 'false'"
+        data-ink-editor-tab="director"
+        @click="editorTab = 'director'"
       >
-        <span>负面</span>
-        <span v-if="hasNegativeCustom" class="ink-card-tab-dot" aria-hidden="true" />
+        <span>导演台</span>
+        <span v-if="shotSummary" class="ink-card-tab-dot" aria-hidden="true" />
       </button>
 
       <button
+        v-if="resolvedSelectedCandidate"
         type="button"
         role="tab"
         class="ink-card-editor-tab"
-        :class="{ 'ink-card-editor-tab--active': editorTab === 'advanced' }"
-        :aria-selected="editorTab === 'advanced' ? 'true' : 'false'"
-        data-ink-editor-tab="advanced"
-        @click="editorTab = 'advanced'"
+        :class="{ 'ink-card-editor-tab--active': editorTab === 'critique' }"
+        :aria-selected="editorTab === 'critique' ? 'true' : 'false'"
+        data-ink-editor-tab="critique"
+        @click="editorTab = 'critique'"
       >
-        <span>高级</span>
+        <span>质检</span>
+        <span
+          v-if="selectedCritiquePassPct !== null"
+          class="ink-card-tab-badge"
+          :class="{ 'ink-card-tab-badge--alert': selectedCritiqueHasFail }"
+        >
+          {{ selectedCritiquePassPct }}%
+        </span>
         <span
           v-if="selectedCritiqueHasFail"
           class="ink-card-tab-dot ink-card-tab-dot--alert"
-          aria-hidden="true"
-        />
-        <span
-          v-else-if="shotSummary"
-          class="ink-card-tab-dot"
           aria-hidden="true"
         />
       </button>
@@ -801,6 +852,133 @@ function updateCharacterField(
         :model-value="localDraft.nlPrompt ?? ''"
         @update:model-value="updateNlPrompt"
       />
+
+      <!-- Lightweight Collapsible 1: Negative Prompts & Secondary NL Description -->
+      <div class="ink-card-preview-box">
+        <button
+          type="button"
+          class="ink-card-preview-toggle"
+          data-ink-action="toggle-negative-section"
+          :aria-expanded="isNegativeOpen ? 'true' : 'false'"
+          @click="isNegativeOpen = !isNegativeOpen"
+        >
+          <span class="ink-card-preview-toggle-left">
+            <SvgIcon name="sliders" :size="14" />
+            <span>负面词与补充</span>
+            <span v-if="hasNegativeCustom" class="ink-card-badge ink-card-badge--accent">已自定义</span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-card-preview-chevron"
+            :class="{ 'ink-card-preview-chevron--open': isNegativeOpen }"
+          />
+        </button>
+
+        <div v-if="isNegativeOpen" class="ink-card-preview-body" data-ink-negative-section>
+          <InkTextarea
+            label="场景负面补充（Scene UC）"
+            :rows="2"
+            monospace
+            data-ink-input="scene-negative"
+            :disabled="isNaiMedium || isOpenAiBackend"
+            :hint="
+              isNaiMedium
+                ? '性能版已锁定官方 Heavy UC'
+                : isOpenAiBackend
+                  ? 'OpenAI 兼容后端不支持负面提示词'
+                  : localDraft.negativeOverride !== undefined
+                    ? '已被下方「负面词覆盖」完全替换'
+                    : '追加到画风负面词之后（分级底线 / 场景排除项）'
+            "
+            placeholder="例如：censored, mosaic 或 nude, completely nude（自动追加到画风负面词后）"
+            :model-value="localDraft.sceneNegative ?? ''"
+            @update:model-value="updateSceneNegative"
+          />
+
+          <InkTextarea
+            label="负面词覆盖"
+            :rows="2"
+            monospace
+            :disabled="isNaiMedium || isOpenAiBackend"
+            :hint="
+              isNaiMedium
+                ? '性能版已锁定官方 Heavy UC'
+                : isOpenAiBackend
+                  ? 'OpenAI 兼容后端不支持负面提示词'
+                  : '留空沿用画风负面词'
+            "
+            placeholder="留空则沿用画风预设负面词..."
+            :model-value="localDraft.negativeOverride ?? ''"
+            @update:model-value="updateNegativeOverride"
+          />
+
+          <InkTextarea
+            v-if="!isPrimaryNlMode && showNlPrompt"
+            label="附加自然语言描述"
+            :rows="2"
+            placeholder="补充自然语言画面描述..."
+            :model-value="localDraft.nlPrompt ?? ''"
+            @update:model-value="updateNlPrompt"
+          />
+        </div>
+      </div>
+
+      <!-- Lightweight Collapsible 2: Readonly Final Assembled Prompt Preview (Single Source of Truth) -->
+      <div class="ink-card-preview-box">
+        <button
+          type="button"
+          class="ink-card-preview-toggle"
+          data-ink-action="toggle-preview"
+          :aria-expanded="isPreviewOpen ? 'true' : 'false'"
+          @click="isPreviewOpen = !isPreviewOpen"
+        >
+          <span class="ink-card-preview-toggle-left">
+            <SvgIcon name="layers" :size="14" />
+            <span>最终展开预览（实际发给生图模型）</span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="14"
+            class="ink-card-preview-chevron"
+            :class="{ 'ink-card-preview-chevron--open': isPreviewOpen }"
+          />
+        </button>
+
+        <div v-if="isPreviewOpen && assembledPreview" class="ink-card-preview-body" data-ink-preview>
+          <div class="ink-card-preview-section">
+            <span class="ink-card-preview-label">Positive</span>
+            <pre class="ink-card-preview-code">{{ assembledPreview.positive || '（空）' }}</pre>
+          </div>
+
+          <div
+            v-if="assembledPreview.nl !== undefined && assembledPreview.nl !== ''"
+            class="ink-card-preview-section"
+          >
+            <span class="ink-card-preview-label">NL</span>
+            <pre class="ink-card-preview-code">{{ assembledPreview.nl }}</pre>
+          </div>
+
+          <div class="ink-card-preview-section">
+            <span class="ink-card-preview-label">Negative</span>
+            <pre class="ink-card-preview-code">{{ assembledPreview.negative || '（空）' }}</pre>
+          </div>
+
+          <div
+            v-if="assembledPreview.charCaptions && assembledPreview.charCaptions.length > 0"
+            class="ink-card-preview-section"
+          >
+            <span class="ink-card-preview-label">
+              角色分栏 (charCaptions · {{ assembledPreview.charCaptions.length }})
+            </span>
+            <pre
+              v-for="(caption, idx) in assembledPreview.charCaptions"
+              :key="idx"
+              class="ink-card-preview-code"
+            >#{{ idx + 1 }} + {{ caption.positive || '（空）' }}{{ caption.negative ? `\n    - ${caption.negative}` : '' }}</pre>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Tab 2: Characters (Static Anchor + Dynamic Override Invariant) -->
@@ -887,67 +1065,13 @@ function updateCharacterField(
       </div>
     </div>
 
-    <!-- Tab 3: Negative Prompts & Secondary NL Description -->
+    <!-- Tab 3: Director Stage (Direct 2D Stage & Shot Summary) -->
     <div
-      v-else-if="editorTab === 'negative'"
+      v-if="hasMountedDirector"
+      v-show="editorTab === 'director'"
       class="ink-card-editor-pane"
       role="tabpanel"
-      data-ink-editor-pane="negative"
-    >
-      <InkTextarea
-        label="场景负面补充（Scene UC）"
-        :rows="2"
-        monospace
-        data-ink-input="scene-negative"
-        :disabled="isNaiMedium || isOpenAiBackend"
-        :hint="
-          isNaiMedium
-            ? '性能版已锁定官方 Heavy UC'
-            : isOpenAiBackend
-              ? 'OpenAI 兼容后端不支持负面提示词'
-              : localDraft.negativeOverride !== undefined
-                ? '已被下方「负面词覆盖」完全替换'
-                : '追加到画风负面词之后（分级底线 / 场景排除项）'
-        "
-        placeholder="例如：censored, mosaic 或 nude, completely nude（自动追加到画风负面词后）"
-        :model-value="localDraft.sceneNegative ?? ''"
-        @update:model-value="updateSceneNegative"
-      />
-
-      <InkTextarea
-        label="负面词覆盖"
-        :rows="2"
-        monospace
-        :disabled="isNaiMedium || isOpenAiBackend"
-        :hint="
-          isNaiMedium
-            ? '性能版已锁定官方 Heavy UC'
-            : isOpenAiBackend
-              ? 'OpenAI 兼容后端不支持负面提示词'
-              : '留空沿用画风负面词'
-        "
-        placeholder="留空则沿用画风预设负面词..."
-        :model-value="localDraft.negativeOverride ?? ''"
-        @update:model-value="updateNegativeOverride"
-      />
-
-      <InkTextarea
-        v-if="!isPrimaryNlMode && showNlPrompt"
-        label="附加自然语言描述"
-        :rows="2"
-        placeholder="补充自然语言画面描述..."
-        :model-value="localDraft.nlPrompt ?? ''"
-        @update:model-value="updateNlPrompt"
-      />
-    </div>
-
-    <!-- Tab 4: Advanced (Director Stage, Critique & Repair, Final Preview) -->
-    <div
-      v-if="hasMountedAdvanced"
-      v-show="editorTab === 'advanced'"
-      class="ink-card-editor-pane"
-      role="tabpanel"
-      data-ink-editor-pane="advanced"
+      data-ink-editor-pane="director"
     >
       <div
         v-if="shotSummary"
@@ -958,143 +1082,40 @@ function updateCharacterField(
         <span>{{ shotSummary }}</span>
       </div>
 
-      <!-- Collapsible Panel 1: Interactive 2D Director Stage -->
-      <div class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-director"
-          :aria-expanded="isDirectorOpen ? 'true' : 'false'"
-          @click="isDirectorOpen = !isDirectorOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="compass" :size="14" />
-            <span>导演台 · 站位与参考</span>
-            <span v-if="shotSummary" class="ink-card-badge ink-card-badge--accent">已自定义</span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isDirectorOpen }"
-          />
-        </button>
+      <DirectorStage
+        :shot="localDraft.shot"
+        :characters="localDraft.characters"
+        :dimensions="dimensions"
+        :profile="activeProfile"
+        :connection="connection"
+        :global-characters="globalCharacters"
+        :chat-characters="chatCharacters"
+        :previous-shot="previousShot"
+        :candidates="annotation.candidates"
+        @update:shot="updateShot"
+      />
+    </div>
 
-        <div v-if="isDirectorOpen" class="ink-card-preview-body">
-          <DirectorStage
-            :shot="localDraft.shot"
-            :characters="localDraft.characters"
-            :dimensions="dimensions"
-            :profile="activeProfile"
-            :connection="connection"
-            :global-characters="globalCharacters"
-            :chat-characters="chatCharacters"
-            :previous-shot="previousShot"
-            :candidates="annotation.candidates"
-            @update:shot="updateShot"
-          />
-        </div>
-      </div>
-
-      <!-- Collapsible Panel 2: Visual Fact Critique & Repair -->
-      <div v-if="resolvedSelectedCandidate" class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-critique"
-          :aria-expanded="isCritiqueOpen ? 'true' : 'false'"
-          @click="isCritiqueOpen = !isCritiqueOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="shield-check" :size="14" />
-            <span>视觉质检与修复</span>
-            <span
-              v-if="selectedCritiquePassPct !== null"
-              class="ink-card-badge"
-              :class="{ 'ink-card-badge--accent': !selectedCritiqueHasFail }"
-            >
-              {{ selectedCritiquePassPct }}% 符合
-            </span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isCritiqueOpen }"
-          />
-        </button>
-
-        <div v-if="isCritiqueOpen" class="ink-card-preview-body">
-          <CritiquePanel
-            :annotation="annotation"
-            :candidate="resolvedSelectedCandidate"
-            :busy="critiqueBusy || busy"
-            @run-vision="emit('run-vision-critique', resolvedSelectedCandidate.id)"
-            @save-manual="(findings) => emit('save-manual-critique', resolvedSelectedCandidate!.id, findings)"
-            @apply-repair="(options) => emit('apply-critique-repair', resolvedSelectedCandidate!.id, options)"
-            @save-and-apply-repair="
-              (findings, options) =>
-                emit('save-and-apply-critique-repair', resolvedSelectedCandidate!.id, findings, options)
-            "
-          />
-        </div>
-      </div>
-
-      <!-- Collapsible Readonly Final Assembled Prompt Preview (Single Source of Truth) -->
-      <div class="ink-card-preview-box">
-        <button
-          type="button"
-          class="ink-card-preview-toggle"
-          data-ink-action="toggle-preview"
-          :aria-expanded="isPreviewOpen ? 'true' : 'false'"
-          @click="isPreviewOpen = !isPreviewOpen"
-        >
-          <span class="ink-card-preview-toggle-left">
-            <SvgIcon name="layers" :size="14" />
-            <span>最终展开预览（实际发给生图模型）</span>
-          </span>
-          <SvgIcon
-            name="chevron-down"
-            :size="14"
-            class="ink-card-preview-chevron"
-            :class="{ 'ink-card-preview-chevron--open': isPreviewOpen }"
-          />
-        </button>
-
-        <div v-if="isPreviewOpen && assembledPreview" class="ink-card-preview-body" data-ink-preview>
-          <div class="ink-card-preview-section">
-            <span class="ink-card-preview-label">Positive</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.positive || '（空）' }}</pre>
-          </div>
-
-          <div
-            v-if="assembledPreview.nl !== undefined && assembledPreview.nl !== ''"
-            class="ink-card-preview-section"
-          >
-            <span class="ink-card-preview-label">NL</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.nl }}</pre>
-          </div>
-
-          <div class="ink-card-preview-section">
-            <span class="ink-card-preview-label">Negative</span>
-            <pre class="ink-card-preview-code">{{ assembledPreview.negative || '（空）' }}</pre>
-          </div>
-
-          <div
-            v-if="assembledPreview.charCaptions && assembledPreview.charCaptions.length > 0"
-            class="ink-card-preview-section"
-          >
-            <span class="ink-card-preview-label">
-              角色分栏 (charCaptions · {{ assembledPreview.charCaptions.length }})
-            </span>
-            <pre
-              v-for="(caption, idx) in assembledPreview.charCaptions"
-              :key="idx"
-              class="ink-card-preview-code"
-            >#{{ idx + 1 }} + {{ caption.positive || '（空）' }}{{ caption.negative ? `\n    - ${caption.negative}` : '' }}</pre>
-          </div>
-        </div>
-      </div>
+    <!-- Tab 4: Visual Fact Critique & Repair (Direct CritiquePanel) -->
+    <div
+      v-if="hasMountedCritique && resolvedSelectedCandidate"
+      v-show="editorTab === 'critique'"
+      class="ink-card-editor-pane"
+      role="tabpanel"
+      data-ink-editor-pane="critique"
+    >
+      <CritiquePanel
+        :annotation="annotation"
+        :candidate="resolvedSelectedCandidate"
+        :busy="critiqueBusy || busy"
+        @run-vision="emit('run-vision-critique', resolvedSelectedCandidate.id)"
+        @save-manual="(findings) => emit('save-manual-critique', resolvedSelectedCandidate!.id, findings)"
+        @apply-repair="(options) => emit('apply-critique-repair', resolvedSelectedCandidate!.id, options)"
+        @save-and-apply-repair="
+          (findings, options) =>
+            emit('save-and-apply-critique-repair', resolvedSelectedCandidate!.id, findings, options)
+        "
+      />
     </div>
   </section>
 </template>

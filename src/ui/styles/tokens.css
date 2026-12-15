@@ -27,28 +27,28 @@
   --ink-accent: #d4a359;
   --ink-accent-hover: #e0b26c;
   --ink-accent-active: #be8e46;
-  --ink-accent-soft: rgba(212, 163, 89, 0.14);
-  --ink-accent-soft-hover: rgba(212, 163, 89, 0.22);
-  --ink-accent-border: rgba(212, 163, 89, 0.36);
+  --ink-accent-soft: rgba(212, 163, 89, 0.11);
+  --ink-accent-soft-hover: rgba(212, 163, 89, 0.18);
+  --ink-accent-border: rgba(212, 163, 89, 0.30);
 
-  /* Semantic Editorial Pigments */
+  /* Semantic Editorial Pigments (Calmed for visual quietness) */
   --ink-success: #79b48a;
-  --ink-success-soft: rgba(121, 180, 138, 0.14);
-  --ink-success-border: rgba(121, 180, 138, 0.34);
+  --ink-success-soft: rgba(121, 180, 138, 0.10);
+  --ink-success-border: rgba(121, 180, 138, 0.26);
 
   --ink-warning: #d8a256;
-  --ink-warning-soft: rgba(216, 162, 86, 0.14);
-  --ink-warning-border: rgba(216, 162, 86, 0.34);
+  --ink-warning-soft: rgba(216, 162, 86, 0.10);
+  --ink-warning-border: rgba(216, 162, 86, 0.26);
 
   --ink-danger: #d4726a;
   --ink-danger-hover: #e0837b;
   --ink-danger-active: #bf615a;
-  --ink-danger-soft: rgba(212, 114, 106, 0.14);
-  --ink-danger-border: rgba(212, 114, 106, 0.36);
+  --ink-danger-soft: rgba(212, 114, 106, 0.10);
+  --ink-danger-border: rgba(212, 114, 106, 0.28);
 
   --ink-info: #7ea3c4;
-  --ink-info-soft: rgba(126, 163, 196, 0.14);
-  --ink-info-border: rgba(126, 163, 196, 0.34);
+  --ink-info-soft: rgba(126, 163, 196, 0.10);
+  --ink-info-border: rgba(126, 163, 196, 0.26);
 
   /* Hairline Borders */
   --ink-border: rgba(255, 255, 255, 0.08);
@@ -87,6 +87,10 @@
   --ink-radius-lg: 14px;
   --ink-radius-xl: 18px;
   --ink-radius-pill: 9999px;
+
+  /* Comfortable Editorial Reading Widths */
+  --ink-content-max: 780px;
+  --ink-content-wide: 960px;
 
   /* Micro-motion */
   --ink-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -129,28 +133,28 @@
   --ink-accent: #9c6e2c;
   --ink-accent-hover: #875d22;
   --ink-accent-active: #724d1a;
-  --ink-accent-soft: rgba(156, 110, 44, 0.11);
-  --ink-accent-soft-hover: rgba(156, 110, 44, 0.18);
-  --ink-accent-border: rgba(156, 110, 44, 0.34);
+  --ink-accent-soft: rgba(156, 110, 44, 0.09);
+  --ink-accent-soft-hover: rgba(156, 110, 44, 0.16);
+  --ink-accent-border: rgba(156, 110, 44, 0.28);
 
   /* Semantic Editorial Pigments */
   --ink-success: #3e7a52;
-  --ink-success-soft: rgba(62, 122, 82, 0.11);
-  --ink-success-border: rgba(62, 122, 82, 0.28);
+  --ink-success-soft: rgba(62, 122, 82, 0.09);
+  --ink-success-border: rgba(62, 122, 82, 0.24);
 
   --ink-warning: #a66c1f;
-  --ink-warning-soft: rgba(166, 108, 31, 0.11);
-  --ink-warning-border: rgba(166, 108, 31, 0.28);
+  --ink-warning-soft: rgba(166, 108, 31, 0.09);
+  --ink-warning-border: rgba(166, 108, 31, 0.24);
 
   --ink-danger: #b54842;
   --ink-danger-hover: #9f3c37;
   --ink-danger-active: #8b332e;
-  --ink-danger-soft: rgba(181, 72, 66, 0.10);
-  --ink-danger-border: rgba(181, 72, 66, 0.28);
+  --ink-danger-soft: rgba(181, 72, 66, 0.09);
+  --ink-danger-border: rgba(181, 72, 66, 0.24);
 
   --ink-info: #3d5a6c;
-  --ink-info-soft: rgba(61, 90, 108, 0.11);
-  --ink-info-border: rgba(61, 90, 108, 0.28);
+  --ink-info-soft: rgba(61, 90, 108, 0.09);
+  --ink-info-border: rgba(61, 90, 108, 0.24);
 
   /* Hairline Borders */
   --ink-border: rgba(43, 38, 35, 0.10);

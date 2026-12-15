@@ -3,7 +3,8 @@ import { ensureHostStyles } from '../ui/shadow';
 export interface MessageActionButtonHandlers {
   onAnnotateImage: (messageId: number, mesEl: HTMLElement) => void;
   onAnnotateComic: (messageId: number, mesEl: HTMLElement) => void;
-  onOpenVoiceWorkbench?: (messageId: number, mesEl: HTMLElement) => void;
+  onSwitchToStory?: (messageId: number, mesEl: HTMLElement) => void;
+  onSwitchToTheater?: (messageId: number, mesEl: HTMLElement) => void;
 }
 
 interface ActionBinding {
@@ -22,6 +23,16 @@ type SvgNodeSpec =
   | { tag: 'line'; x1: number; y1: number; x2: number; y2: number }
   | { tag: 'polygon'; points: string };
 
+const STORY_ICON_NODES: readonly SvgNodeSpec[] = [
+  { tag: 'path', d: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20' },
+];
+
+const THEATER_ICON_NODES: readonly SvgNodeSpec[] = [
+  { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
+  { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
+  { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
+];
+
 const IMAGE_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
   { tag: 'circle', cx: 9, cy: 9, r: 2 },
@@ -32,12 +43,6 @@ const COMIC_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
   { tag: 'line', x1: 3, y1: 11, x2: 21, y2: 11 },
   { tag: 'line', x1: 12, y1: 3, x2: 12, y2: 11 },
-];
-
-const WORKBENCH_ICON_NODES: readonly SvgNodeSpec[] = [
-  { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
-  { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
-  { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
 ];
 
 function createLinearSvg(doc: Document, nodes: readonly SvgNodeSpec[]): SVGSVGElement {
@@ -89,9 +94,10 @@ function resolveActionPlacement(mesEl: HTMLElement): {
 }
 
 type FloorActionName =
+  | 'enter-story'
+  | 'enter-theater'
   | 'annotate-image'
-  | 'annotate-comic'
-  | 'open-voice-workbench';
+  | 'annotate-comic';
 
 function createActionButton(
   doc: Document,
@@ -99,10 +105,11 @@ function createActionButton(
   title: string,
   iconNodes: readonly SvgNodeSpec[],
   wrapper: HTMLElement,
+  label?: string,
 ): HTMLButtonElement {
   const button = doc.createElement('button');
   button.type = 'button';
-  button.className = 'ink-floor-btn';
+  button.className = label ? 'ink-floor-btn ink-floor-btn--pill' : 'ink-floor-btn';
   button.title = title;
   button.setAttribute('aria-label', title);
   button.setAttribute('aria-pressed', 'false');
@@ -110,37 +117,51 @@ function createActionButton(
   button.setAttribute('data-inkframe-ignore', 'true');
 
   button.appendChild(createLinearSvg(doc, iconNodes));
+  if (label) {
+    const span = doc.createElement('span');
+    span.textContent = label;
+    button.appendChild(span);
+  }
 
   button.addEventListener('click', (event) => {
     event.stopPropagation();
     const binding = bindings.get(wrapper);
     if (!binding) return;
-    if (action === 'annotate-image') {
+    if (action === 'enter-story') {
+      binding.handlers.onSwitchToStory?.(binding.messageId, binding.mesEl);
+    } else if (action === 'enter-theater') {
+      binding.handlers.onSwitchToTheater?.(binding.messageId, binding.mesEl);
+    } else if (action === 'annotate-image') {
       binding.handlers.onAnnotateImage(binding.messageId, binding.mesEl);
-    } else if (action === 'annotate-comic') {
-      binding.handlers.onAnnotateComic(binding.messageId, binding.mesEl);
     } else {
-      binding.handlers.onOpenVoiceWorkbench?.(binding.messageId, binding.mesEl);
+      binding.handlers.onAnnotateComic(binding.messageId, binding.mesEl);
     }
   });
 
   return button;
 }
 
-function syncOptionalActionButton(
+function syncOptionalPillButton(
   doc: Document,
   wrapper: HTMLElement,
-  action: 'open-voice-workbench',
+  action: 'enter-story' | 'enter-theater',
   title: string,
+  label: string,
   iconNodes: readonly SvgNodeSpec[],
   enabled: boolean,
+  beforeNode: ChildNode | null,
 ): void {
   const existing = wrapper.querySelector<HTMLButtonElement>(
     `.ink-floor-btn[data-inkframe-action="${action}"]`,
   );
   if (enabled) {
     if (!existing) {
-      wrapper.appendChild(createActionButton(doc, action, title, iconNodes, wrapper));
+      wrapper.insertBefore(
+        createActionButton(doc, action, title, iconNodes, wrapper, label),
+        beforeNode,
+      );
+    } else if (beforeNode && existing.nextSibling !== beforeNode) {
+      wrapper.insertBefore(existing, beforeNode);
     }
   } else if (existing) {
     existing.remove();
@@ -148,9 +169,8 @@ function syncOptionalActionButton(
 }
 
 /**
- * Idempotently injects compact icon-only floor buttons (image, comic, and
- * optional voice workbench entry) on their own right-aligned row
- * above `.mes_text` so native ST header buttons in `.mes_buttons` are never squeezed.
+ * Idempotently injects minimalist floor action buttons for native `.mes_text` mode
+ * (Story / Theater view re-entry + direct Image / Comic annotation triggers) above `.mes_text`.
  */
 export function ensureMessageActionButtons(
   mesEl: HTMLElement,
@@ -161,70 +181,78 @@ export function ensureMessageActionButtons(
   ensureHostStyles(doc);
 
   const { parent, before } = resolveActionPlacement(mesEl);
-  const existing = mesEl.querySelector<HTMLElement>(
+  let wrapper = mesEl.querySelector<HTMLElement>(
     '.ink-floor-actions[data-inkframe-ignore="true"]',
   );
 
-  if (existing) {
-    bindings.set(existing, { messageId, mesEl, handlers });
-    existing
-      .querySelectorAll('.ink-floor-btn[data-inkframe-action="play-voice"], .ink-floor-btn[data-inkframe-action="toggle-voice-theater"]')
-      .forEach((btn) => btn.remove());
-    syncOptionalActionButton(
+  if (!wrapper) {
+    wrapper = doc.createElement('div');
+    wrapper.className = 'ink-floor-actions';
+    wrapper.setAttribute('data-inkframe-ignore', 'true');
+    bindings.set(wrapper, { messageId, mesEl, handlers });
+
+    const imageBtn = createActionButton(
       doc,
-      existing,
-      'open-voice-workbench',
-      '配音工作台',
-      WORKBENCH_ICON_NODES,
-      Boolean(handlers.onOpenVoiceWorkbench),
+      'annotate-image',
+      '单图划词',
+      IMAGE_ICON_NODES,
+      wrapper,
     );
-    if (existing.parentElement !== parent || (before && existing.nextSibling !== before)) {
-      parent.insertBefore(existing, before);
-    }
-    return existing;
+    const comicBtn = createActionButton(
+      doc,
+      'annotate-comic',
+      '分镜漫画划段',
+      COMIC_ICON_NODES,
+      wrapper,
+    );
+    wrapper.append(imageBtn, comicBtn);
+  } else {
+    bindings.set(wrapper, { messageId, mesEl, handlers });
+    wrapper
+      .querySelectorAll(
+        '.ink-floor-btn[data-inkframe-action="play-voice"], .ink-floor-btn[data-inkframe-action="toggle-voice-theater"], .ink-floor-btn[data-inkframe-action="open-voice-workbench"]',
+      )
+      .forEach((btn) => btn.remove());
   }
 
-  const wrapper = doc.createElement('div');
-  wrapper.className = 'ink-floor-actions';
-  wrapper.setAttribute('data-inkframe-ignore', 'true');
-  bindings.set(wrapper, { messageId, mesEl, handlers });
+  const imageBtn = wrapper.querySelector<HTMLElement>(
+    '.ink-floor-btn[data-inkframe-action="annotate-image"]',
+  );
+  syncOptionalPillButton(
+    doc,
+    wrapper,
+    'enter-theater',
+    '切换到剧场视图',
+    '剧场',
+    THEATER_ICON_NODES,
+    Boolean(handlers.onSwitchToTheater),
+    imageBtn,
+  );
+  const theaterBtn = wrapper.querySelector<HTMLElement>(
+    '.ink-floor-btn[data-inkframe-action="enter-theater"]',
+  );
+  syncOptionalPillButton(
+    doc,
+    wrapper,
+    'enter-story',
+    '切换到绘本视图',
+    '绘本',
+    STORY_ICON_NODES,
+    Boolean(handlers.onSwitchToStory),
+    theaterBtn ?? imageBtn,
+  );
 
-  const imageBtn = createActionButton(
-    doc,
-    'annotate-image',
-    '单图划词',
-    IMAGE_ICON_NODES,
-    wrapper,
-  );
-  const comicBtn = createActionButton(
-    doc,
-    'annotate-comic',
-    '分镜漫画划段',
-    COMIC_ICON_NODES,
-    wrapper,
-  );
-
-  wrapper.append(imageBtn, comicBtn);
-  syncOptionalActionButton(
-    doc,
-    wrapper,
-    'open-voice-workbench',
-    '配音工作台',
-    WORKBENCH_ICON_NODES,
-    Boolean(handlers.onOpenVoiceWorkbench),
-  );
-  parent.insertBefore(wrapper, before);
+  if (wrapper.parentElement !== parent || (before && wrapper.nextSibling !== before)) {
+    parent.insertBefore(wrapper, before);
+  }
 
   return wrapper;
 }
 
-export function setVoiceWorkbenchButtonActive(mesEl: HTMLElement, active: boolean): void {
-  const btn = mesEl.querySelector<HTMLElement>(
-    '.ink-floor-btn[data-inkframe-action="open-voice-workbench"]',
-  );
-  if (!btn) return;
-  btn.classList.toggle('ink-floor-btn--active', active);
-  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+export function removeMessageActionButtons(mesEl: HTMLElement): void {
+  mesEl
+    .querySelectorAll<HTMLElement>('.ink-floor-actions[data-inkframe-ignore="true"]')
+    .forEach((el) => el.remove());
 }
 
 export function setAnnotateButtonActive(
@@ -240,12 +268,22 @@ export function setAnnotateButtonActive(
   );
   if (imageBtn) {
     const isImageActive = active && mode === 'illustration';
-    imageBtn.classList.toggle('ink-floor-btn--active', isImageActive);
-    imageBtn.setAttribute('aria-pressed', isImageActive ? 'true' : 'false');
+    if (imageBtn.classList.contains('ink-floor-btn--active') !== isImageActive) {
+      imageBtn.classList.toggle('ink-floor-btn--active', isImageActive);
+    }
+    const nextPressed = isImageActive ? 'true' : 'false';
+    if (imageBtn.getAttribute('aria-pressed') !== nextPressed) {
+      imageBtn.setAttribute('aria-pressed', nextPressed);
+    }
   }
   if (comicBtn) {
     const isComicActive = active && mode === 'comic';
-    comicBtn.classList.toggle('ink-floor-btn--active', isComicActive);
-    comicBtn.setAttribute('aria-pressed', isComicActive ? 'true' : 'false');
+    if (comicBtn.classList.contains('ink-floor-btn--active') !== isComicActive) {
+      comicBtn.classList.toggle('ink-floor-btn--active', isComicActive);
+    }
+    const nextPressed = isComicActive ? 'true' : 'false';
+    if (comicBtn.getAttribute('aria-pressed') !== nextPressed) {
+      comicBtn.setAttribute('aria-pressed', nextPressed);
+    }
   }
 }

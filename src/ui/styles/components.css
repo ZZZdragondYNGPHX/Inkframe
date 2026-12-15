@@ -1243,13 +1243,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: var(--ink-radius-pill);
   background: var(--ink-bg-subtle);
-  color: var(--ink-text-secondary);
-  font-size: 11px;
+  color: var(--ink-text-muted);
+  font-size: 10.5px;
   font-family: var(--ink-font-mono);
   line-height: 1;
 }

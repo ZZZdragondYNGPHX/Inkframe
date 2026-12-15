@@ -60,7 +60,13 @@ export type IconName =
   | 'lock'
   | 'unlock'
   | 'subtitles'
-  | 'minimize-2';
+  | 'minimize-2'
+  | 'more-horizontal'
+  | 'chevron-up'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'check-circle'
+  | 'activity';
 
 type SvgNode =
   | { tag: 'path'; d: string; fill?: string }
@@ -378,6 +384,25 @@ const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
     { tag: 'line', x1: 14, y1: 10, x2: 21, y2: 3 },
     { tag: 'line', x1: 3, y1: 21, x2: 10, y2: 14 },
   ],
+  'more-horizontal': [
+    { tag: 'circle', cx: 12, cy: 12, r: 1, fill: 'currentColor' },
+    { tag: 'circle', cx: 19, cy: 12, r: 1, fill: 'currentColor' },
+    { tag: 'circle', cx: 5, cy: 12, r: 1, fill: 'currentColor' },
+  ],
+  'chevron-up': [{ tag: 'polyline', points: '18 15 12 9 6 15' }],
+  'arrow-up': [
+    { tag: 'line', x1: 12, y1: 19, x2: 12, y2: 5 },
+    { tag: 'polyline', points: '5 12 12 5 19 12' },
+  ],
+  'arrow-down': [
+    { tag: 'line', x1: 12, y1: 5, x2: 12, y2: 19 },
+    { tag: 'polyline', points: '19 12 12 19 5 12' },
+  ],
+  'check-circle': [
+    { tag: 'path', d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' },
+    { tag: 'polyline', points: '22 4 12 14.01 9 11.01' },
+  ],
+  activity: [{ tag: 'polyline', points: '22 12 18 12 15 21 9 3 6 12 2 12' }],
 };
 </script>
 

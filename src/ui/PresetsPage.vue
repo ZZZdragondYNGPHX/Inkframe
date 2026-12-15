@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type {
   BackendType,
   LlmPromptPreset,
@@ -43,11 +43,23 @@ import {
   persistSettings,
 } from './uiState';
 
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean;
+    controlledSubTab?: 'llm' | 'style';
+  }>(),
+  {
+    embedded: false,
+    controlledSubTab: undefined,
+  },
+);
+
 const toast = useToast();
 const { confirm } = useConfirm();
 
 type PresetSubTab = 'llm' | 'style';
-const activeSubTab = ref<PresetSubTab>('llm');
+const internalSubTab = ref<PresetSubTab>('llm');
+const activeSubTab = computed<PresetSubTab>(() => props.controlledSubTab ?? internalSubTab.value);
 
 const subTabs = computed<InkTabItem[]>(() => [
   { id: 'llm', label: '提示词预设', icon: 'sparkles', badge: settings.llmPresets.length },
@@ -88,7 +100,25 @@ interface LlmPresetDraft {
 }
 
 const llmPresetDraft = ref<LlmPresetDraft | null>(null);
+const llmPresetAdvancedOpen = ref(false);
 const selectedLlmTemplateId = ref('');
+
+const llmPresetAdvancedSummary = computed(() => {
+  const draft = llmPresetDraft.value;
+  if (!draft) return '';
+  const configured: string[] = [];
+  if (draft.note.trim()) configured.push('备注');
+  if (draft.extraRules.trim()) configured.push('补充规则');
+  if (draft.contextTemplate.trim()) configured.push('上下文模板');
+  if (configured.length === 0) return '备注、补充规则与上下文模板';
+  return `已配置补充项（${configured.join(' / ')}）`;
+});
+
+function closeLlmPresetEditor(): void {
+  llmPresetAdvancedOpen.value = false;
+  selectedLlmTemplateId.value = '';
+  llmPresetDraft.value = null;
+}
 const protocolPreviewOpen = ref(false);
 const protocolPreviewMode = ref<'manual' | 'auto' | 'comic'>('manual');
 const llmImportOpen = ref(false);
@@ -115,15 +145,13 @@ function closeLlmImport(): void {
 
 function openLlmImport(): void {
   llmImportFileToken += 1;
-  llmPresetDraft.value = null;
-  selectedLlmTemplateId.value = '';
+  closeLlmPresetEditor();
   protocolPreviewOpen.value = false;
   llmImportOpen.value = true;
 }
 
 function openProtocolPreview(): void {
-  llmPresetDraft.value = null;
-  selectedLlmTemplateId.value = '';
+  closeLlmPresetEditor();
   closeLlmImport();
   protocolPreviewOpen.value = true;
 }
@@ -131,6 +159,7 @@ function openProtocolPreview(): void {
 function startCreateLlmPreset(): void {
   closeLlmImport();
   protocolPreviewOpen.value = false;
+  llmPresetAdvancedOpen.value = false;
   selectedLlmTemplateId.value = '';
   llmPresetDraft.value = {
     id: createUid('llm-preset'),
@@ -165,6 +194,7 @@ function applyLlmBuiltinTemplate(val: string | number): void {
 function startEditLlmPreset(preset: LlmPromptPreset): void {
   closeLlmImport();
   protocolPreviewOpen.value = false;
+  llmPresetAdvancedOpen.value = false;
   selectedLlmTemplateId.value = '';
   llmPresetDraft.value = {
     id: preset.id,
@@ -251,7 +281,7 @@ function saveLlmPresetDraft(): void {
   }
 
   toast.success(`已保存「${next.name}」`);
-  llmPresetDraft.value = null;
+  closeLlmPresetEditor();
 }
 
 async function deleteLlmPreset(preset: LlmPromptPreset): Promise<void> {
@@ -289,7 +319,7 @@ async function deleteLlmPreset(preset: LlmPromptPreset): Promise<void> {
     return;
   }
   if (llmPresetDraft.value?.id === preset.id) {
-    llmPresetDraft.value = null;
+    closeLlmPresetEditor();
   }
   toast.success(`已删除「${preset.name}」`);
 }
@@ -718,11 +748,19 @@ async function handleStyleImportFile(event: Event): Promise<void> {
 
 function switchSubTab(id: string | number): void {
   const next = id as PresetSubTab;
-  if (activeSubTab.value === next) return;
+  if (internalSubTab.value === next) return;
   llmImportFileToken += 1;
   styleImportFileToken += 1;
-  activeSubTab.value = next;
+  internalSubTab.value = next;
 }
+
+watch(
+  () => props.controlledSubTab,
+  () => {
+    llmImportFileToken += 1;
+    styleImportFileToken += 1;
+  },
+);
 
 const isInSubPage = computed(() =>
   activeSubTab.value === 'llm'
@@ -738,14 +776,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ink-page" data-ink-page="presets">
-    <header v-if="!isInSubPage" class="ink-page-header">
+    <header v-if="!props.embedded && !isInSubPage" class="ink-page-header">
       <div class="ink-page-heading">
         <h2 class="ink-page-title">预设库</h2>
       </div>
     </header>
 
     <InkTabs
-      v-if="!isInSubPage"
+      v-if="!props.embedded && !isInSubPage"
       :model-value="activeSubTab"
       :tabs="subTabs"
       orientation="horizontal"
@@ -766,7 +804,7 @@ onBeforeUnmount(() => {
         subtitle="提示词预设"
         :title="llmPresetDraft.isNew ? '新建提示词预设' : '编辑提示词预设'"
         data-ink-editor="llm-preset"
-        @back="llmPresetDraft = null"
+        @back="closeLlmPresetEditor"
       >
         <InkSelect
           v-if="llmPresetDraft.isNew"
@@ -802,13 +840,6 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <InkInput
-          v-model="llmPresetDraft.note"
-          label="备注（可选）"
-          placeholder="一句话说明适用场景"
-          data-ink-input="llm-preset-note"
-        />
-
         <InkTextarea
           v-model="llmPresetDraft.systemRules"
           label="系统规则"
@@ -816,22 +847,49 @@ onBeforeUnmount(() => {
           placeholder="描述画面语法、构图与光线要求..."
         />
 
-        <InkTextarea
-          v-model="llmPresetDraft.extraRules"
-          label="补充规则（可选）"
-          :rows="3"
-          placeholder="额外约束或风格偏好，留空忽略..."
-        />
+        <div class="ink-advanced-box" data-ink-advanced="llm-preset">
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="llmPresetAdvancedOpen ? 'true' : 'false'"
+            data-ink-advanced-trigger="llm-preset"
+            @click="llmPresetAdvancedOpen = !llmPresetAdvancedOpen"
+          >
+            <span>补充配置 · {{ llmPresetAdvancedSummary }}</span>
+            <SvgIcon
+              name="chevron-down"
+              :size="14"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': llmPresetAdvancedOpen }"
+            />
+          </button>
 
-        <InkTextarea
-          v-model="llmPresetDraft.contextTemplate"
-          label="上下文模板"
-          :rows="3"
-          placeholder="说明如何结合正文、前文与 @角色名 引用..."
-        />
+          <div v-if="llmPresetAdvancedOpen" class="ink-advanced-body">
+            <InkInput
+              v-model="llmPresetDraft.note"
+              label="备注（可选）"
+              placeholder="一句话说明适用场景"
+              data-ink-input="llm-preset-note"
+            />
+
+            <InkTextarea
+              v-model="llmPresetDraft.extraRules"
+              label="补充规则（可选）"
+              :rows="3"
+              placeholder="额外约束或风格偏好，留空忽略..."
+            />
+
+            <InkTextarea
+              v-model="llmPresetDraft.contextTemplate"
+              label="上下文模板"
+              :rows="3"
+              placeholder="说明如何结合正文、前文与 @角色名 引用..."
+            />
+          </div>
+        </div>
 
         <template #footer>
-          <InkButton variant="ghost" size="sm" @click="llmPresetDraft = null">取消</InkButton>
+          <InkButton variant="ghost" size="sm" @click="closeLlmPresetEditor">取消</InkButton>
           <InkButton
             variant="primary"
             size="sm"
@@ -979,10 +1037,10 @@ onBeforeUnmount(() => {
             <div class="ink-list-main">
               <div class="ink-list-title-line">
                 <span class="ink-list-title">{{ preset.name }}</span>
-                <span class="ink-badge ink-badge--info" data-ink-badge="llm-backend">
+                <span class="ink-meta-tag" data-ink-badge="llm-backend">
                   {{ formatBackendLabel(preset.backendType) }}
                 </span>
-                <span class="ink-badge ink-badge--accent" data-ink-badge="llm-mode">
+                <span class="ink-meta-tag" data-ink-badge="llm-mode">
                   {{ formatWorkflowModeLabel(preset.mode) }}
                 </span>
               </div>
@@ -1224,7 +1282,7 @@ onBeforeUnmount(() => {
             <div class="ink-list-main">
               <div class="ink-list-title-line">
                 <span class="ink-list-title">{{ preset.name }}</span>
-                <span class="ink-badge ink-badge--info" data-ink-badge="style-scope">
+                <span class="ink-meta-tag" data-ink-badge="style-scope">
                   {{ formatBackendLabel(preset.backendType) }} · {{ formatStyleModeScopeLabel(preset.modeScope) }}
                 </span>
               </div>

@@ -1,4 +1,4 @@
-import type { DomTextSegment } from '../core/domText';
+import { isIgnoredDomElement, type DomTextSegment } from '../core/domText';
 
 export interface DomPoint {
   node: Text;
@@ -29,7 +29,7 @@ export type PointToOffsetFn = (
 ) => number | null;
 
 interface CaretApis {
-  caretPositionFromPoint?: (x: number, y: number) => { readonly offsetNode: Node | null; readonly offset: number } | null;
+  caretPositionFromPoint?: (x: number, y: number, options?: { shadowRoots: ShadowRoot[] }) => { readonly offsetNode: Node | null; readonly offset: number } | null;
   caretRangeFromPoint?: (x: number, y: number) => Range | null;
 }
 
@@ -47,15 +47,13 @@ const MIN_TOUCH_Y_OFFSET = 18;
 const MAX_TOUCH_Y_OFFSET = 24;
 
 const IGNORED_PLUGIN_CLASSES = [
-  'ink-floor-card-host',
   'ink-card-host',
-  'ink-orphaned-zone',
   'ink-sel-overlay',
   'ink-sel-handle',
 ] as const;
 
 function isIgnoredPluginElement(el: Element): boolean {
-  if (el.hasAttribute('data-inkframe-ignore')) return true;
+  if (isIgnoredDomElement(el)) return true;
   for (const cls of IGNORED_PLUGIN_CLASSES) {
     if (el.classList.contains(cls)) return true;
   }
@@ -275,7 +273,16 @@ export function pointToOffset(
   let hitIgnored = false;
 
   if (typeof caretDoc.caretPositionFromPoint === 'function') {
-    const pos = caretDoc.caretPositionFromPoint(clientX, clientY);
+    const tree = root.getRootNode();
+    let pos;
+    if (tree instanceof ShadowRoot) {
+      try { pos = caretDoc.caretPositionFromPoint(clientX, clientY, { shadowRoots: [tree] }); }
+      catch { /* Older engines only accept the two-coordinate form. */ }
+    }
+    if (!pos?.offsetNode || !isNodeInRoot(pos.offsetNode, root)) {
+      try { pos = caretDoc.caretPositionFromPoint(clientX, clientY); }
+      catch { /* Fall through to Range and geometry. */ }
+    }
     if (pos?.offsetNode && isNodeInRoot(pos.offsetNode, root)) {
       if (isIgnoredTarget(pos.offsetNode, root)) {
         hitIgnored = true;
@@ -506,7 +513,9 @@ export function createSelectionOverlay(options: SelectionOverlayOptions): Select
 
   function paint(state: OverlayRenderState): void {
     if (disposed) return;
-    const rootRect = root.getBoundingClientRect();
+    const rect = root.getBoundingClientRect();
+    const rootRect = { left: rect.left - root.scrollLeft, top: rect.top - root.scrollTop,
+      width: rect.width, height: rect.height, bottom: rect.bottom, right: rect.right };
 
     savedLayer.replaceChildren();
     for (const item of state.saved) {
@@ -694,6 +703,9 @@ export function createSelectionOverlay(options: SelectionOverlayOptions): Select
 
   win.addEventListener('resize', scheduleSync);
   doc.addEventListener('scroll', scheduleSync, true);
+  // Scroll events from within a shadow tree do not cross its boundary.
+  const tree = root.getRootNode();
+  if (tree instanceof ShadowRoot) tree.addEventListener('scroll', scheduleSync, true);
 
   let resizeObserver: ResizeObserver | undefined;
   if (typeof ResizeObserver === 'function') {
@@ -725,6 +737,7 @@ export function createSelectionOverlay(options: SelectionOverlayOptions): Select
       resizeObserver?.disconnect();
       win.removeEventListener('resize', scheduleSync);
       doc.removeEventListener('scroll', scheduleSync, true);
+      if (tree instanceof ShadowRoot) tree.removeEventListener('scroll', scheduleSync, true);
       startHandle.removeEventListener('touchstart', startTouchHandler);
       endHandle.removeEventListener('touchstart', endTouchHandler);
       startHandle.removeEventListener('mousedown', startMouseHandler);

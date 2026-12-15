@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, toRaw } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import {
   AUDIO_FORMATS,
   DEFAULT_FISH_AUDIO_MODEL,
@@ -18,9 +18,9 @@ import {
   type TtsScriptMode,
 } from '../core/types';
 import { setPlaybackRate } from '../audio/player';
-import { getChatId, tryGetStContext } from '../st/context';
+import { parseOpenAiExtraBody } from '../backends/openai';
 import { clearAudioCache, getAudioCacheStats, pruneAudioCache } from '../state/audioCache';
-import { activeChatIdRef, chatSettings, settings } from '../state/settings';
+import { chatSettings, settings } from '../state/settings';
 import { cancelVoiceTasks, previewVoiceSample } from '../state/voicePipeline';
 import {
   InkButton,
@@ -37,11 +37,13 @@ import {
 import type { InkSelectOption } from './components';
 import {
   buildVoiceLlmConnectionOptions,
+  commitChatOverrides,
   createUid,
   formatTtsBackendLabel,
-  persistChatSettings,
+  navigateSettings,
   persistSettings,
   uiState,
+  type VoiceSubTab,
 } from './uiState';
 
 const toast = useToast();
@@ -127,6 +129,12 @@ const STORAGE_POLICY_OPTIONS: ReadonlyArray<{
   { value: 'auto', label: '智能双层（推荐）' },
   { value: 'server', label: '始终落盘服务端' },
   { value: 'cache_only', label: '仅本机缓存' },
+];
+
+const VOICE_SUB_TABS: ReadonlyArray<{ id: VoiceSubTab; label: string }> = [
+  { id: 'profiles', label: '语音方案' },
+  { id: 'strategy', label: '朗读与导演' },
+  { id: 'storage', label: '存储与缓存' },
 ];
 
 const PLAYBACK_RATE_OPTIONS: readonly number[] = [0.75, 1, 1.25, 1.5, 2];
@@ -239,7 +247,18 @@ interface TtsProfileDraft {
 }
 
 const profileDraft = ref<TtsProfileDraft | null>(null);
+const profileAdvancedOpen = ref(false);
 const previewingProfileId = ref<string | null>(null);
+
+const profileAdvancedSummary = computed(() => {
+  const draft = profileDraft.value;
+  if (!draft) return '高级音频参数';
+  const speedNum = Number(draft.speed);
+  const speedLabel = Number.isFinite(speedNum)
+    ? `${Number.isInteger(speedNum) ? speedNum.toFixed(1) : speedNum}x`
+    : '1.0x';
+  return `高级音频参数 · ${draft.format.toUpperCase()} · ${speedLabel}`;
+});
 
 const matchingConnectionOptions = computed<InkSelectOption<string>[]>(() => {
   const draft = profileDraft.value;
@@ -256,6 +275,7 @@ const matchingConnectionOptions = computed<InkSelectOption<string>[]>(() => {
 });
 
 function startCreateProfile(): void {
+  profileAdvancedOpen.value = false;
   const firstConn = ttsConnections.value[0];
   const backendType: TtsBackendType = firstConn?.type ?? 'openai_tts';
   const defaultConnId =
@@ -304,6 +324,7 @@ function startCreateProfile(): void {
 }
 
 function startEditProfile(profile: TtsProfile): void {
+  profileAdvancedOpen.value = false;
   profileDraft.value = {
     id: profile.id,
     isNew: false,
@@ -397,6 +418,7 @@ const availableAudioFormatOptions = computed<InkSelectOption<AudioFormat>[]>(() 
 });
 
 function cancelProfileEdit(): void {
+  profileAdvancedOpen.value = false;
   profileDraft.value = null;
 }
 
@@ -486,6 +508,15 @@ function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
 function saveProfileDraft(): void {
   const draft = profileDraft.value;
   if (!draft) return;
+  if (draft.backendType === 'openai_tts' && draft.openaiExtraBodyJson.trim()) {
+    try {
+      parseOpenAiExtraBody(draft.openaiExtraBodyJson.trim());
+    } catch (error) {
+      profileAdvancedOpen.value = true;
+      toast.error(error instanceof Error ? error.message : 'extraBodyJson 必须为合法 JSON 对象');
+      return;
+    }
+  }
   const next = buildProfileFromDraft(draft);
 
   if (!settings.ttsProfiles) {
@@ -512,6 +543,7 @@ function saveProfileDraft(): void {
       if (addedIdx >= 0) settings.ttsProfiles.splice(addedIdx, 1);
     }
     settings.activeTtsProfileId = previousActiveId;
+    profileAdvancedOpen.value = true;
     return;
   }
 
@@ -576,8 +608,9 @@ async function handlePreviewProfile(profileId: string): Promise<void> {
 }
 
 function gotoConnectionsTab(): void {
+  profileAdvancedOpen.value = false;
   profileDraft.value = null;
-  uiState.activeTab = 'connections';
+  navigateSettings('connections', 'tts');
 }
 
 // ============================================================================
@@ -585,63 +618,28 @@ function gotoConnectionsTab(): void {
 // ============================================================================
 
 const directorExtraRulesText = ref(settings.ttsDirectorExtraRules ?? '');
+const playbackTuningOpen = ref(false);
+const chatOverridesOpen = ref(false);
+
+const activeChatVoiceOverrideCount = computed(() => {
+  let count = 0;
+  if (chatSettings.ttsReadingModeOverride !== undefined) count += 1;
+  if (chatSettings.ttsScriptModeOverride !== undefined) count += 1;
+  if (chatSettings.autoTtsOverride !== undefined) count += 1;
+  return count;
+});
+
+const playbackTuningSummary = computed(() => {
+  const rate = settings.ttsPlaybackRate ?? 1;
+  const prefetch = settings.ttsPrefetchCount ?? 1;
+  const hasExtra = Boolean((settings.ttsDirectorExtraRules ?? '').trim());
+  return `${rate}x · 预取 ${prefetch} 句${hasExtra ? ' · 含附加规则' : ''}`;
+});
 
 function overrideToTriState(value: boolean | undefined): TriState {
   if (value === true) return 'on';
   if (value === false) return 'off';
   return 'inherit';
-}
-
-type ChatOverrideKey = 'autoTtsOverride' | 'ttsReadingModeOverride' | 'ttsScriptModeOverride';
-
-const chatOverrideVersions: Record<ChatOverrideKey, number> = {
-  autoTtsOverride: 0,
-  ttsReadingModeOverride: 0,
-  ttsScriptModeOverride: 0,
-};
-
-function captureChatSession(): { chatId: string; metadataRef: Record<string, unknown> | undefined } {
-  const ctx = tryGetStContext();
-  return {
-    chatId: ctx ? getChatId(ctx) : activeChatIdRef.value,
-    metadataRef: ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined,
-  };
-}
-
-function isSameChatSession(session: {
-  chatId: string;
-  metadataRef: Record<string, unknown> | undefined;
-}): boolean {
-  const ctx = tryGetStContext();
-  const liveChatId = ctx ? getChatId(ctx) : activeChatIdRef.value;
-  if (liveChatId !== session.chatId) return false;
-  const liveMeta = ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined;
-  if (session.metadataRef !== undefined && liveMeta !== session.metadataRef) return false;
-  return true;
-}
-
-async function updateChatOverride<K extends ChatOverrideKey>(
-  key: K,
-  nextValue: (typeof chatSettings)[K] | undefined,
-): Promise<boolean> {
-  const token = ++chatOverrideVersions[key];
-  const session = captureChatSession();
-  const hadKey = Object.hasOwn(chatSettings, key);
-  const previous = chatSettings[key];
-  if (nextValue === undefined) {
-    delete chatSettings[key];
-  } else {
-    chatSettings[key] = nextValue;
-  }
-  const saved = await persistChatSettings(toast);
-  if (!saved && token === chatOverrideVersions[key] && isSameChatSession(session)) {
-    if (hadKey && previous !== undefined) {
-      chatSettings[key] = previous;
-    } else {
-      delete chatSettings[key];
-    }
-  }
-  return saved;
 }
 
 function handleTtsEnabledChange(checked: boolean): void {
@@ -656,7 +654,10 @@ function handleReadingModeChange(mode: TtsReadingMode): void {
 }
 
 async function handleChatReadingModeOverride(next: ReadingModeOverride): Promise<void> {
-  await updateChatOverride('ttsReadingModeOverride', next === 'inherit' ? undefined : next);
+  await commitChatOverrides(
+    { ttsReadingModeOverride: next === 'inherit' ? undefined : next },
+    toast,
+  );
 }
 
 function handleScriptModeChange(mode: TtsScriptMode): void {
@@ -664,7 +665,10 @@ function handleScriptModeChange(mode: TtsScriptMode): void {
 }
 
 async function handleChatScriptModeOverride(next: ScriptModeOverride): Promise<void> {
-  await updateChatOverride('ttsScriptModeOverride', next === 'inherit' ? undefined : next);
+  await commitChatOverrides(
+    { ttsScriptModeOverride: next === 'inherit' ? undefined : next },
+    toast,
+  );
 }
 
 function handleVoiceLlmChange(value: string | number): void {
@@ -686,7 +690,10 @@ function handleAutoPlayGlobalChange(checked: boolean): void {
 }
 
 async function handleAutoPlayOverride(state: TriState): Promise<void> {
-  await updateChatOverride('autoTtsOverride', state === 'inherit' ? undefined : state === 'on');
+  await commitChatOverrides(
+    { autoTtsOverride: state === 'inherit' ? undefined : state === 'on' },
+    toast,
+  );
 }
 
 function handleAutoContinueChange(checked: boolean): void {
@@ -852,7 +859,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="ink-editor-grid ink-editor-grid--3">
+      <div class="ink-editor-grid ink-editor-grid--2">
         <InkInput
           v-model="profileDraft.defaultVoiceId"
           label="默认角色音色 ID"
@@ -877,52 +884,15 @@ onMounted(() => {
           placeholder="留空则回退默认音色"
           data-ink-input="tts-profile-narrator-voice"
         />
-        <InkSelect
-          :model-value="profileDraft.format"
-          :options="availableAudioFormatOptions"
-          label="音频格式"
-          data-ink-select="tts-profile-format"
-          @update:model-value="(val) => { if (profileDraft) profileDraft.format = val as AudioFormat; }"
-        />
       </div>
 
-      <div class="ink-editor-grid ink-editor-grid--3">
-        <InkInput
-          v-model="profileDraft.speed"
-          type="number"
-          label="语速 (0.5 – 2.0)"
-          :min="0.5"
-          :max="2"
-          step="0.05"
-          data-ink-input="tts-profile-speed"
-        />
-        <InkInput
-          v-model="profileDraft.volume"
-          type="number"
-          label="音量 (0.1 – 2.0)"
-          :min="0.1"
-          :max="2"
-          step="0.1"
-          data-ink-input="tts-profile-volume"
-        />
-        <InkInput
-          v-model="profileDraft.pitch"
-          type="number"
-          label="音调 (-12 – 12)"
-          :min="-12"
-          :max="12"
-          step="1"
-          data-ink-input="tts-profile-pitch"
-        />
-      </div>
-
-      <!-- Backend-specific Parameters -->
+      <!-- Backend Core Parameters -->
       <div class="ink-editor-subblock" :data-ink-tts-params="profileDraft.backendType">
         <h5 class="ink-editor-subtitle">
-          {{ formatTtsBackendLabel(profileDraft.backendType) }} 专属参数
+          {{ formatTtsBackendLabel(profileDraft.backendType) }} 核心参数
         </h5>
 
-        <!-- OpenAI TTS -->
+        <!-- OpenAI TTS Core -->
         <template v-if="profileDraft.backendType === 'openai_tts'">
           <InkInput
             v-model="profileDraft.openaiModel"
@@ -937,66 +907,20 @@ onMounted(() => {
             placeholder="例如：自然克制的中文播音腔，情感贴合剧情氛围"
             data-ink-input="tts-openai-instructions"
           />
-          <InkTextarea
-            v-model="profileDraft.openaiExtraBodyJson"
-            label="额外 JSON 参数 extraBodyJson（可选）"
-            :rows="3"
-            monospace
-            placeholder='{"custom_param": true}'
-            hint="必须是合法 JSON 对象；核心字段由方案自动填充"
-            data-ink-input="tts-openai-extra"
+        </template>
+
+        <!-- Fish Audio Core -->
+        <template v-else-if="profileDraft.backendType === 'fish_audio'">
+          <InkSelect
+            :model-value="profileDraft.fishModel"
+            :options="FISH_AUDIO_MODEL_OPTIONS"
+            label="模型标识"
+            data-ink-select="tts-fish-model"
+            @update:model-value="(val) => { if (profileDraft) profileDraft.fishModel = val as FishAudioModel; }"
           />
         </template>
 
-        <!-- Fish Audio -->
-        <template v-else-if="profileDraft.backendType === 'fish_audio'">
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkSelect
-              :model-value="profileDraft.fishModel"
-              :options="FISH_AUDIO_MODEL_OPTIONS"
-              label="模型标识"
-              data-ink-select="tts-fish-model"
-              @update:model-value="(val) => { if (profileDraft) profileDraft.fishModel = val as FishAudioModel; }"
-            />
-            <div class="ink-field">
-              <span class="ink-field-label">延迟策略 (latency)</span>
-              <div class="ink-segmented" role="radiogroup" aria-label="Fish Audio 延迟策略">
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'normal' }"
-                  data-ink-fish-latency="normal"
-                  @click="profileDraft.fishLatency = 'normal'"
-                >
-                  normal（高质量）
-                </button>
-                <button
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'balanced' }"
-                  data-ink-fish-latency="balanced"
-                  @click="profileDraft.fishLatency = 'balanced'"
-                >
-                  balanced（低延迟）
-                </button>
-              </div>
-            </div>
-          </div>
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkSwitch
-              v-model="profileDraft.fishNormalize"
-              label="启用文本标准化 (normalize)"
-              data-ink-switch="tts-fish-normalize"
-            />
-            <InkSwitch
-              v-model="profileDraft.fishEmotionTags"
-              label="自动注入表现控制标签 (emotionTags)"
-              data-ink-switch="tts-fish-emotion-tags"
-            />
-          </div>
-        </template>
-
-        <!-- MiMo TTS -->
+        <!-- MiMo TTS Core -->
         <template v-else-if="profileDraft.backendType === 'mimo_tts'">
           <InkSelect
             :model-value="profileDraft.mimoModel"
@@ -1020,52 +944,19 @@ onMounted(() => {
             "
             data-ink-input="tts-mimo-style"
           />
-          <InkSwitch
-            v-model="profileDraft.mimoEmotionTags"
-            label="自动注入表现控制标签 (emotionTags)"
-            data-ink-switch="tts-mimo-emotion-tags"
+        </template>
+
+        <!-- MiniMax Core -->
+        <template v-else-if="profileDraft.backendType === 'minimax'">
+          <InkInput
+            v-model="profileDraft.minimaxModel"
+            label="模型名称"
+            placeholder="speech-02-hd / speech-02-turbo / speech-2.8-hd"
+            data-ink-input="tts-minimax-model"
           />
         </template>
 
-        <!-- MiniMax -->
-        <template v-else-if="profileDraft.backendType === 'minimax'">
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="profileDraft.minimaxModel"
-              label="模型名称"
-              placeholder="speech-02-hd / speech-02-turbo / speech-2.8-hd"
-              data-ink-input="tts-minimax-model"
-            />
-            <InkInput
-              v-model="profileDraft.minimaxLanguageBoost"
-              label="语言增强 languageBoost（可选）"
-              placeholder="例如：Chinese / Japanese / auto"
-              data-ink-input="tts-minimax-lang"
-            />
-          </div>
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="profileDraft.minimaxSampleRate"
-              type="number"
-              label="采样率 (Hz)"
-              :min="8000"
-              :max="48000"
-              step="1000"
-              data-ink-input="tts-minimax-sample-rate"
-            />
-            <InkInput
-              v-model="profileDraft.minimaxBitrate"
-              type="number"
-              label="比特率 (bps)"
-              :min="32000"
-              :max="320000"
-              step="32000"
-              data-ink-input="tts-minimax-bitrate"
-            />
-          </div>
-        </template>
-
-        <!-- GPT-SoVITS -->
+        <!-- GPT-SoVITS Core -->
         <template v-else>
           <div class="ink-editor-grid ink-editor-grid--2">
             <InkInput
@@ -1094,44 +985,202 @@ onMounted(() => {
             placeholder="参考音频对应的逐字台词文本"
             data-ink-input="tts-gptsovits-prompt-text"
           />
+        </template>
+      </div>
+
+      <!-- Collapsible Advanced Audio & Backend Parameters -->
+      <div class="ink-advanced-box" data-ink-tts-profile-advanced>
+        <button
+          type="button"
+          class="ink-advanced-trigger"
+          :aria-expanded="profileAdvancedOpen ? 'true' : 'false'"
+          data-ink-action="toggle-tts-profile-advanced"
+          @click="profileAdvancedOpen = !profileAdvancedOpen"
+        >
+          <span class="ink-advanced-trigger-main">
+            <span>{{ profileAdvancedSummary }}</span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="15"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': profileAdvancedOpen }"
+          />
+        </button>
+
+        <div v-if="profileAdvancedOpen" class="ink-advanced-body">
           <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="profileDraft.gptTopK"
-              type="number"
-              label="topK"
-              :min="1"
-              :max="100"
-              step="1"
-              data-ink-input="tts-gptsovits-top-k"
+            <InkSelect
+              :model-value="profileDraft.format"
+              :options="availableAudioFormatOptions"
+              label="音频格式"
+              data-ink-select="tts-profile-format"
+              @update:model-value="(val) => { if (profileDraft) profileDraft.format = val as AudioFormat; }"
             />
             <InkInput
-              v-model="profileDraft.gptTopP"
+              v-model="profileDraft.speed"
               type="number"
-              label="topP (0 – 1)"
-              :min="0"
-              :max="1"
-              step="0.05"
-              data-ink-input="tts-gptsovits-top-p"
-            />
-          </div>
-          <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="profileDraft.gptTemperature"
-              type="number"
-              label="temperature"
-              :min="0"
+              label="语速 (0.5 – 2.0)"
+              :min="0.5"
               :max="2"
               step="0.05"
-              data-ink-input="tts-gptsovits-temp"
-            />
-            <InkInput
-              v-model="profileDraft.gptTextSplitMethod"
-              label="切句方式 (textSplitMethod)"
-              placeholder="cut5"
-              data-ink-input="tts-gptsovits-split"
+              data-ink-input="tts-profile-speed"
             />
           </div>
-        </template>
+
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.volume"
+              type="number"
+              label="音量 (0.1 – 2.0)"
+              :min="0.1"
+              :max="2"
+              step="0.1"
+              data-ink-input="tts-profile-volume"
+            />
+            <InkInput
+              v-model="profileDraft.pitch"
+              type="number"
+              label="音调 (-12 – 12)"
+              :min="-12"
+              :max="12"
+              step="1"
+              data-ink-input="tts-profile-pitch"
+            />
+          </div>
+
+          <!-- OpenAI TTS Advanced -->
+          <template v-if="profileDraft.backendType === 'openai_tts'">
+            <InkTextarea
+              v-model="profileDraft.openaiExtraBodyJson"
+              label="额外 JSON 参数 extraBodyJson（可选）"
+              :rows="3"
+              monospace
+              placeholder='{"custom_param": true}'
+              hint="必须是合法 JSON 对象；核心字段由方案自动填充"
+              data-ink-input="tts-openai-extra"
+            />
+          </template>
+
+          <!-- Fish Audio Advanced -->
+          <template v-else-if="profileDraft.backendType === 'fish_audio'">
+            <div class="ink-field">
+              <span class="ink-field-label">延迟策略 (latency)</span>
+              <div class="ink-segmented" role="radiogroup" aria-label="Fish Audio 延迟策略">
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'normal' }"
+                  data-ink-fish-latency="normal"
+                  @click="profileDraft.fishLatency = 'normal'"
+                >
+                  normal（高质量）
+                </button>
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'balanced' }"
+                  data-ink-fish-latency="balanced"
+                  @click="profileDraft.fishLatency = 'balanced'"
+                >
+                  balanced（低延迟）
+                </button>
+              </div>
+            </div>
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkSwitch
+                v-model="profileDraft.fishNormalize"
+                label="启用文本标准化 (normalize)"
+                data-ink-switch="tts-fish-normalize"
+              />
+              <InkSwitch
+                v-model="profileDraft.fishEmotionTags"
+                label="自动注入表现控制标签 (emotionTags)"
+                data-ink-switch="tts-fish-emotion-tags"
+              />
+            </div>
+          </template>
+
+          <!-- MiMo TTS Advanced -->
+          <template v-else-if="profileDraft.backendType === 'mimo_tts'">
+            <InkSwitch
+              v-model="profileDraft.mimoEmotionTags"
+              label="自动注入表现控制标签 (emotionTags)"
+              data-ink-switch="tts-mimo-emotion-tags"
+            />
+          </template>
+
+          <!-- MiniMax Advanced -->
+          <template v-else-if="profileDraft.backendType === 'minimax'">
+            <InkInput
+              v-model="profileDraft.minimaxLanguageBoost"
+              label="语言增强 languageBoost（可选）"
+              placeholder="例如：Chinese / Japanese / auto"
+              data-ink-input="tts-minimax-lang"
+            />
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkInput
+                v-model="profileDraft.minimaxSampleRate"
+                type="number"
+                label="采样率 (Hz)"
+                :min="8000"
+                :max="48000"
+                step="1000"
+                data-ink-input="tts-minimax-sample-rate"
+              />
+              <InkInput
+                v-model="profileDraft.minimaxBitrate"
+                type="number"
+                label="比特率 (bps)"
+                :min="32000"
+                :max="320000"
+                step="32000"
+                data-ink-input="tts-minimax-bitrate"
+              />
+            </div>
+          </template>
+
+          <!-- GPT-SoVITS Advanced -->
+          <template v-else>
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkInput
+                v-model="profileDraft.gptTopK"
+                type="number"
+                label="topK"
+                :min="1"
+                :max="100"
+                step="1"
+                data-ink-input="tts-gptsovits-top-k"
+              />
+              <InkInput
+                v-model="profileDraft.gptTopP"
+                type="number"
+                label="topP (0 – 1)"
+                :min="0"
+                :max="1"
+                step="0.05"
+                data-ink-input="tts-gptsovits-top-p"
+              />
+            </div>
+            <div class="ink-editor-grid ink-editor-grid--2">
+              <InkInput
+                v-model="profileDraft.gptTemperature"
+                type="number"
+                label="temperature"
+                :min="0"
+                :max="2"
+                step="0.05"
+                data-ink-input="tts-gptsovits-temp"
+              />
+              <InkInput
+                v-model="profileDraft.gptTextSplitMethod"
+                label="切句方式 (textSplitMethod)"
+                placeholder="cut5"
+                data-ink-input="tts-gptsovits-split"
+              />
+            </div>
+          </template>
+        </div>
       </div>
 
       <template #footer>
@@ -1154,9 +1203,6 @@ onMounted(() => {
       <header class="ink-page-header">
         <div class="ink-page-heading">
           <h2 class="ink-page-title">语音配音</h2>
-          <p class="ink-page-desc">
-            配置多后端 TTS 方案、有声剧 / GAL 朗读策略与双层音频存储。
-          </p>
         </div>
         <div class="ink-page-actions">
           <InkButton
@@ -1171,21 +1217,52 @@ onMounted(() => {
         </div>
       </header>
 
-      <!-- 1. TTS Profiles -->
-      <section class="ink-section ink-section--flush" data-ink-section="tts-profiles">
-        <div class="ink-section-head">
-          <h3 class="ink-section-title">
-            <SvgIcon name="mic" :size="15" />
-            <span>语音方案</span>
-          </h3>
-        </div>
+      <!-- 3-Segment Sub-Navigation Synced with uiState.voiceSubTab -->
+      <div
+        class="ink-hub-subnav"
+        role="tablist"
+        aria-label="语音配音分段"
+        data-ink-hub-subnav="voice"
+      >
+        <button
+          v-for="tab in VOICE_SUB_TABS"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="ink-hub-subnav-btn"
+          :class="{ 'ink-hub-subnav-btn--active': uiState.voiceSubTab === tab.id }"
+          :aria-selected="uiState.voiceSubTab === tab.id ? 'true' : 'false'"
+          :data-ink-voice-subtab="tab.id"
+          @click="uiState.voiceSubTab = tab.id"
+        >
+          <span>{{ tab.label }}</span>
+          <span
+            v-if="tab.id === 'profiles' && ttsProfiles.length > 0"
+            class="ink-hub-subnav-badge"
+          >
+            {{ ttsProfiles.length }}
+          </span>
+          <span
+            v-else-if="tab.id === 'strategy' && activeChatVoiceOverrideCount > 0"
+            class="ink-hub-subnav-badge"
+          >
+            {{ activeChatVoiceOverrideCount }}
+          </span>
+        </button>
+      </div>
 
+      <!-- 1. TTS Profiles -->
+      <section
+        v-if="uiState.voiceSubTab === 'profiles'"
+        class="ink-section ink-section--flush"
+        data-ink-section="tts-profiles"
+      >
         <InkEmptyState
           v-if="ttsProfiles.length === 0"
           compact
           icon="headphones"
           title="暂无语音方案"
-          description="先在「API 连接」添加语音 TTS 渠道，再在此新建语音方案并设为默认。"
+          description="先在「连接管理」添加语音 TTS 渠道，再在此新建语音方案并设为默认。"
         >
           <InkButton variant="primary" size="sm" @click="startCreateProfile">
             <SvgIcon name="plus" :size="14" />
@@ -1210,10 +1287,10 @@ onMounted(() => {
                 >
                   默认方案
                 </span>
-                <span class="ink-badge ink-badge--info">
+                <span class="ink-meta-tag">
                   {{ formatTtsBackendLabel(profile.backendType) }}
                 </span>
-                <span class="ink-badge ink-badge--muted ink-badge--mono">
+                <span class="ink-meta-tag ink-meta-tag--mono">
                   {{ profile.format.toUpperCase() }}
                 </span>
               </div>
@@ -1270,274 +1347,347 @@ onMounted(() => {
       </section>
 
       <!-- 2. Reading & Director Strategy -->
-      <section class="ink-section" data-ink-section="tts-strategy">
-        <h3 class="ink-section-title">
-          <SvgIcon name="music" :size="15" />
-          <span>朗读与导演策略</span>
-        </h3>
+      <section
+        v-else-if="uiState.voiceSubTab === 'strategy'"
+        class="ink-settings-view-stack"
+        data-ink-section="tts-strategy"
+      >
+        <!-- Card Group 1: Global Reading & Director -->
+        <div class="ink-card-group-block">
+          <div class="ink-card-group-head">
+            <h3 class="ink-card-group-title">全局朗读与导演</h3>
+          </div>
+          <div class="ink-card-group">
+            <div class="ink-setting-row">
+              <InkSwitch
+                :model-value="settings.ttsEnabled ?? true"
+                label="全局启用语音配音"
+                description="关闭后隐藏楼层配音按钮并暂停自动朗读"
+                data-ink-switch="tts-enabled"
+                @update:model-value="handleTtsEnabledChange"
+              />
+            </div>
 
-        <div class="ink-setting-row">
-          <InkSwitch
-            :model-value="settings.ttsEnabled ?? true"
-            label="全局启用语音配音"
-            description="关闭后隐藏楼层配音按钮并暂停自动朗读"
-            data-ink-switch="tts-enabled"
-            @update:model-value="handleTtsEnabledChange"
-          />
-        </div>
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">朗读模式</span>
+                <span class="ink-setting-desc">有声剧读全文；GAL 模式仅朗读角色对白</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="朗读模式">
+                <button
+                  v-for="item in READING_MODE_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active':
+                      (settings.ttsReadingMode ?? 'audiobook') === item.value,
+                  }"
+                  :data-ink-tts-reading-mode="item.value"
+                  @click="handleReadingModeChange(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
 
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">朗读模式</span>
-            <span class="ink-setting-desc">有声剧读全文；GAL 模式仅朗读角色对白</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="朗读模式">
-            <button
-              v-for="item in READING_MODE_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active': (settings.ttsReadingMode ?? 'audiobook') === item.value,
-              }"
-              :data-ink-tts-reading-mode="item.value"
-              @click="handleReadingModeChange(item.value)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">剧本切分模式</span>
+                <span class="ink-setting-desc">极速规则零费秒播；LLM 导演智能辨人与情绪标注</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="剧本切分模式">
+                <button
+                  v-for="item in SCRIPT_MODE_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active': (settings.ttsScriptMode ?? 'rule') === item.value,
+                  }"
+                  :data-ink-tts-script-mode="item.value"
+                  @click="handleScriptModeChange(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
 
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">本聊 · 朗读模式覆盖</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="本聊朗读模式覆盖">
-            <button
-              v-for="item in CHAT_READING_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active':
-                  (chatSettings.ttsReadingModeOverride ?? 'inherit') === item.value,
-              }"
-              :data-ink-chat-reading-mode="item.value"
-              @click="handleChatReadingModeOverride(item.value)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
+            <div class="ink-setting-row ink-setting-row--stack">
+              <InkSelect
+                :model-value="settings.voiceLlmConnectionId ?? ''"
+                :options="voiceLlmConnectionOptions"
+                label="语音导演 LLM"
+                hint="默认跟随生图提示词 LLM；可单独指定更轻快低价的模型用于语音分句与情绪导演"
+                data-ink-select="voice-llm"
+                @update:model-value="handleVoiceLlmChange"
+              />
+            </div>
 
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">剧本切分模式</span>
-            <span class="ink-setting-desc">极速规则零费秒播；LLM 导演智能辨人与情绪标注</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="剧本切分模式">
-            <button
-              v-for="item in SCRIPT_MODE_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active': (settings.ttsScriptMode ?? 'rule') === item.value,
-              }"
-              :data-ink-tts-script-mode="item.value"
-              @click="handleScriptModeChange(item.value)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
+            <div class="ink-setting-row">
+              <InkSwitch
+                :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
+                label="AI 回复后自动朗读"
+                description="仅对已生成配音剧本的楼层生效，未生成剧本的楼层不会自动拆句"
+                data-ink-switch="tts-auto-play"
+                @update:model-value="handleAutoPlayGlobalChange"
+              />
+            </div>
 
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">本聊 · 剧本切分覆盖</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="本聊剧本切分覆盖">
-            <button
-              v-for="item in CHAT_SCRIPT_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active':
-                  (chatSettings.ttsScriptModeOverride ?? 'inherit') === item.value,
-              }"
-              :data-ink-chat-script-mode="item.value"
-              @click="handleChatScriptModeOverride(item.value)"
-            >
-              {{ item.label }}
-            </button>
+            <div class="ink-setting-row">
+              <InkSwitch
+                :model-value="Boolean(settings.ttsAutoContinueNextFloor)"
+                label="自动连播下一楼"
+                description="当前楼层播完后顺延朗读后续已准备剧本的楼层，遇到未生成剧本的楼层时自动停止"
+                data-ink-switch="tts-auto-continue"
+                @update:model-value="handleAutoContinueChange"
+              />
+            </div>
           </div>
         </div>
 
-        <InkSelect
-          :model-value="settings.voiceLlmConnectionId ?? ''"
-          :options="voiceLlmConnectionOptions"
-          label="语音导演 LLM"
-          hint="默认跟随生图提示词 LLM；可单独指定更轻快低价的模型用于语音分句与情绪导演"
-          data-ink-select="voice-llm"
-          @update:model-value="handleVoiceLlmChange"
-        />
-
-        <div class="ink-voice-director-rules">
-          <InkTextarea
-            v-model="directorExtraRulesText"
-            label="附加语音导演规则（可选）"
-            :rows="2"
-            placeholder="例如：旁白保持冷静克制；双引号外括号内心声统一标为 thought"
-            data-ink-input="tts-director-extra-rules"
-            @blur="saveDirectorExtraRules"
-          />
-          <div class="ink-voice-rules-actions">
-            <InkButton
-              variant="secondary"
-              size="sm"
-              data-ink-action="save-director-extra-rules"
-              @click="saveDirectorExtraRules"
-            >
-              保存附加规则
-            </InkButton>
-          </div>
-        </div>
-
-        <div class="ink-setting-row">
-          <InkSwitch
-            :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
-            label="AI 回复后自动朗读"
-            description="仅对已生成配音剧本的楼层生效，未生成剧本的楼层不会自动拆句"
-            data-ink-switch="tts-auto-play"
-            @update:model-value="handleAutoPlayGlobalChange"
-          />
-        </div>
-
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">本聊 · 自动朗读</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="本聊自动朗读">
-            <button
-              v-for="item in TRI_STATE_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active':
-                  overrideToTriState(chatSettings.autoTtsOverride) === item.value,
-              }"
-              :data-ink-auto-tts-override="item.value"
-              @click="handleAutoPlayOverride(item.value)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
-
-        <div class="ink-setting-row">
-          <InkSwitch
-            :model-value="Boolean(settings.ttsAutoContinueNextFloor)"
-            label="自动连播下一楼"
-            description="当前楼层播完后顺延朗读后续已准备剧本的楼层，遇到未生成剧本的楼层时自动停止"
-            data-ink-switch="tts-auto-continue"
-            @update:model-value="handleAutoContinueChange"
-          />
-        </div>
-
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">默认播放倍速</span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="默认播放倍速">
-            <button
-              v-for="rate in PLAYBACK_RATE_OPTIONS"
-              :key="rate"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active': (settings.ttsPlaybackRate ?? 1) === rate,
-              }"
-              :data-ink-tts-rate="rate"
-              @click="handlePlaybackRateChange(rate)"
-            >
-              {{ rate }}x
-            </button>
-          </div>
-        </div>
-
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">预取句数</span>
-            <span class="ink-setting-desc">播放当前句时提前合成后续句子，减少停顿</span>
-          </div>
-          <div class="ink-range-wrap">
-            <input
-              type="range"
-              class="ink-range"
-              min="0"
-              max="4"
-              step="1"
-              :value="settings.ttsPrefetchCount ?? 1"
-              aria-label="预取句数"
-              data-ink-range="tts-prefetch"
-              @input="handlePrefetchCountChange"
+        <!-- Card Group 2: Playback Tuning & Director Extra Rules (Collapsible) -->
+        <div class="ink-advanced-box" data-ink-voice-tuning>
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="playbackTuningOpen ? 'true' : 'false'"
+            data-ink-action="toggle-voice-tuning"
+            @click="playbackTuningOpen = !playbackTuningOpen"
+          >
+            <span class="ink-advanced-trigger-main">
+              <span>播放微调与附加规则</span>
+              <span class="ink-advanced-summary">{{ playbackTuningSummary }}</span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="15"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': playbackTuningOpen }"
             />
-            <span class="ink-range-value">{{ settings.ttsPrefetchCount ?? 1 }} 句</span>
+          </button>
+
+          <div v-if="playbackTuningOpen" class="ink-advanced-body">
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">默认播放倍速</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="默认播放倍速">
+                <button
+                  v-for="rate in PLAYBACK_RATE_OPTIONS"
+                  :key="rate"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active': (settings.ttsPlaybackRate ?? 1) === rate,
+                  }"
+                  :data-ink-tts-rate="rate"
+                  @click="handlePlaybackRateChange(rate)"
+                >
+                  {{ rate }}x
+                </button>
+              </div>
+            </div>
+
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">预取句数</span>
+                <span class="ink-setting-desc">播放当前句时提前合成后续句子，减少停顿</span>
+              </div>
+              <div class="ink-range-wrap">
+                <input
+                  type="range"
+                  class="ink-range"
+                  min="0"
+                  max="4"
+                  step="1"
+                  :value="settings.ttsPrefetchCount ?? 1"
+                  aria-label="预取句数"
+                  data-ink-range="tts-prefetch"
+                  @input="handlePrefetchCountChange"
+                />
+                <span class="ink-range-value">{{ settings.ttsPrefetchCount ?? 1 }} 句</span>
+              </div>
+            </div>
+
+            <div class="ink-voice-director-rules">
+              <InkTextarea
+                v-model="directorExtraRulesText"
+                label="附加语音导演规则（可选）"
+                :rows="2"
+                placeholder="例如：旁白保持冷静克制；双引号外括号内心声统一标为 thought"
+                data-ink-input="tts-director-extra-rules"
+                @blur="saveDirectorExtraRules"
+              />
+              <div class="ink-voice-rules-actions">
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="save-director-extra-rules"
+                  @click="saveDirectorExtraRules"
+                >
+                  保存附加规则
+                </InkButton>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card Group 3: Per-Chat Voice Overrides (Collapsible) -->
+        <div class="ink-advanced-box" data-ink-voice-chat-overrides>
+          <button
+            type="button"
+            class="ink-advanced-trigger"
+            :aria-expanded="chatOverridesOpen ? 'true' : 'false'"
+            data-ink-action="toggle-voice-chat-overrides"
+            @click="chatOverridesOpen = !chatOverridesOpen"
+          >
+            <span class="ink-advanced-trigger-main">
+              <span>当前聊天覆盖</span>
+              <span
+                v-if="activeChatVoiceOverrideCount > 0"
+                class="ink-meta-tag ink-meta-tag--accent"
+              >
+                已自定义 {{ activeChatVoiceOverrideCount }} 项
+              </span>
+              <span v-else class="ink-advanced-summary">全部跟随全局</span>
+            </span>
+            <SvgIcon
+              name="chevron-down"
+              :size="15"
+              class="ink-collapse-chevron"
+              :class="{ 'ink-collapse-chevron--open': chatOverridesOpen }"
+            />
+          </button>
+
+          <div v-if="chatOverridesOpen" class="ink-advanced-body">
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">本聊 · 朗读模式</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="本聊朗读模式覆盖">
+                <button
+                  v-for="item in CHAT_READING_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active':
+                      (chatSettings.ttsReadingModeOverride ?? 'inherit') === item.value,
+                  }"
+                  :data-ink-chat-reading-mode="item.value"
+                  @click="handleChatReadingModeOverride(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">本聊 · 剧本切分</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="本聊剧本切分覆盖">
+                <button
+                  v-for="item in CHAT_SCRIPT_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active':
+                      (chatSettings.ttsScriptModeOverride ?? 'inherit') === item.value,
+                  }"
+                  :data-ink-chat-script-mode="item.value"
+                  @click="handleChatScriptModeOverride(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">本聊 · 自动朗读</span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="本聊自动朗读">
+                <button
+                  v-for="item in TRI_STATE_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active':
+                      overrideToTriState(chatSettings.autoTtsOverride) === item.value,
+                  }"
+                  :data-ink-auto-tts-override="item.value"
+                  @click="handleAutoPlayOverride(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
       <!-- 3. Audio Storage & Cache Management -->
-      <section class="ink-section" data-ink-section="tts-storage">
-        <h3 class="ink-section-title">
-          <SvgIcon name="layers" :size="15" />
-          <span>音频存储与缓存</span>
-        </h3>
+      <section
+        v-else
+        class="ink-settings-view-stack"
+        data-ink-section="tts-storage"
+      >
+        <div class="ink-card-group-block">
+          <div class="ink-card-group-head">
+            <h3 class="ink-card-group-title">存储策略与缓存容量上限</h3>
+          </div>
+          <div class="ink-card-group">
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">存储策略</span>
+                <span class="ink-setting-desc">
+                  智能双层：压缩音频自动落盘酒馆服务端跨端同步，大体积 WAV 走本机缓存
+                </span>
+              </div>
+              <div class="ink-segmented" role="radiogroup" aria-label="音频存储策略">
+                <button
+                  v-for="item in STORAGE_POLICY_OPTIONS"
+                  :key="item.value"
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{
+                    'ink-segmented-btn--active':
+                      (settings.ttsStoragePolicy ?? 'auto') === item.value,
+                  }"
+                  :data-ink-tts-storage-policy="item.value"
+                  @click="handleStoragePolicyChange(item.value)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+            </div>
 
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">存储策略</span>
-            <span class="ink-setting-desc">
-              智能双层：压缩音频自动落盘酒馆服务端跨端同步，大体积 WAV 走本机缓存
-            </span>
-          </div>
-          <div class="ink-segmented" role="radiogroup" aria-label="音频存储策略">
-            <button
-              v-for="item in STORAGE_POLICY_OPTIONS"
-              :key="item.value"
-              type="button"
-              class="ink-segmented-btn"
-              :class="{
-                'ink-segmented-btn--active': (settings.ttsStoragePolicy ?? 'auto') === item.value,
-              }"
-              :data-ink-tts-storage-policy="item.value"
-              @click="handleStoragePolicyChange(item.value)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
-
-        <div class="ink-setting-row">
-          <div class="ink-setting-info">
-            <span class="ink-setting-label">本机缓存容量上限</span>
-            <span class="ink-setting-desc">范围 20 – 1024 MB，超出时按 LRU 自动淘汰非星标条目</span>
-          </div>
-          <div class="ink-range-wrap">
-            <input
-              type="range"
-              class="ink-range"
-              min="20"
-              max="1024"
-              step="20"
-              :value="settings.ttsCacheLimitMb ?? 200"
-              aria-label="本机缓存容量上限"
-              data-ink-range="tts-cache-limit"
-              @change="handleCacheLimitChange"
-            />
-            <span class="ink-range-value">{{ settings.ttsCacheLimitMb ?? 200 }} MB</span>
+            <div class="ink-setting-row">
+              <div class="ink-setting-info">
+                <span class="ink-setting-label">本机缓存容量上限</span>
+                <span class="ink-setting-desc">
+                  范围 20 – 1024 MB，超出时按 LRU 自动淘汰非星标条目
+                </span>
+              </div>
+              <div class="ink-range-wrap">
+                <input
+                  type="range"
+                  class="ink-range"
+                  min="20"
+                  max="1024"
+                  step="20"
+                  :value="settings.ttsCacheLimitMb ?? 200"
+                  aria-label="本机缓存容量上限"
+                  data-ink-range="tts-cache-limit"
+                  @change="handleCacheLimitChange"
+                />
+                <span class="ink-range-value">{{ settings.ttsCacheLimitMb ?? 200 }} MB</span>
+              </div>
+            </div>
           </div>
         </div>
 

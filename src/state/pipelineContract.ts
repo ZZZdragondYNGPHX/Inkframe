@@ -48,11 +48,20 @@ export function imageModelOrWorkflow(profile: ModelProfile): string {
   }
 }
 
+export interface AvatarImageOptions { profileId?: string; signal?: AbortSignal }
+export interface SaveAvatarOptions extends AvatarImageOptions { scope?: 'global' | 'chat' }
+export interface QuickChatCharacterInput extends AvatarImageOptions {
+  name: string;
+  staticTags?: string;
+  staticNatural?: string;
+  briefNote?: string;
+}
+
 export interface RetrySaveOptions {
   retrySave?: boolean;
 }
 
-export type FloorAnnotationOptions = Pick<EnterAnnotationOptions, 'mode' | 'profileId' | 'initialSelections'>;
+export type FloorAnnotationOptions = Pick<EnterAnnotationOptions, 'mode' | 'profileId' | 'initialSelections' | 'chatId' | 'swipeId'>;
 
 export interface FloorActionHandlers {
   onEnterAnnotation: (messageId: number, mesElement: HTMLElement,

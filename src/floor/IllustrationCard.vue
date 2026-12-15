@@ -9,7 +9,7 @@ export interface SemanticDriftInfo {
 </script>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type {
   AnnotationImpact,
   AnnotationRuntimeEntry,
@@ -108,6 +108,10 @@ const showDriftBanner = computed(() => Boolean(props.driftInfo && !props.isOrpha
 
 const { confirm } = useConfirm();
 const controlsVisible = ref(false);
+const moreMenuOpen = ref(false);
+const galleryImgRef = ref<HTMLImageElement | null>(null);
+const moreTriggerRef = ref<HTMLButtonElement | null>(null);
+const moreMenuRef = ref<HTMLDivElement | null>(null);
 
 const activeProfile = computed<ModelProfile | undefined>(() =>
   props.profiles.find((profile) => profile.id === props.annotation.draft.profileId),
@@ -216,16 +220,141 @@ function formatImpactReasonText(reason: ImpactDetail): string {
   return reason.previousValue;
 }
 
+function closeMoreMenu(): void {
+  moreMenuOpen.value = false;
+}
+
+function toggleMoreMenu(): void {
+  moreMenuOpen.value = !moreMenuOpen.value;
+}
+
+function handleImageClick(): void {
+  if (moreMenuOpen.value) {
+    moreMenuOpen.value = false;
+    return;
+  }
+  controlsVisible.value = !controlsVisible.value;
+}
+
+function isEventInsideElement(event: Event, el: HTMLElement | null): boolean {
+  if (!el) return false;
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (path.includes(el)) return true;
+  const target = event.target as Node | null;
+  return target !== null && el.contains(target);
+}
+
+function handleDocumentPointerDown(event: Event): void {
+  if (!moreMenuOpen.value) return;
+  if (
+    isEventInsideElement(event, moreMenuRef.value) ||
+    isEventInsideElement(event, moreTriggerRef.value) ||
+    isEventInsideElement(event, galleryImgRef.value)
+  ) {
+    return;
+  }
+  moreMenuOpen.value = false;
+}
+
+function handleDocumentClick(event: Event): void {
+  if (!moreMenuOpen.value) return;
+  if (
+    isEventInsideElement(event, moreMenuRef.value) ||
+    isEventInsideElement(event, moreTriggerRef.value)
+  ) {
+    return;
+  }
+  moreMenuOpen.value = false;
+}
+
+function handleDocumentKeyDown(event: KeyboardEvent): void {
+  if (!moreMenuOpen.value) return;
+  if (event.key === 'Escape') {
+    moreMenuOpen.value = false;
+    moreTriggerRef.value?.focus();
+  }
+}
+
+let docListenersAttached = false;
+
+function detachMoreMenuListeners(): void {
+  if (!docListenersAttached || typeof document === 'undefined') return;
+  document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
+  document.removeEventListener('click', handleDocumentClick, false);
+  document.removeEventListener('keydown', handleDocumentKeyDown);
+  docListenersAttached = false;
+}
+
+function attachMoreMenuListeners(): void {
+  if (docListenersAttached || typeof document === 'undefined') return;
+  document.addEventListener('pointerdown', handleDocumentPointerDown, true);
+  document.addEventListener('click', handleDocumentClick, false);
+  document.addEventListener('keydown', handleDocumentKeyDown);
+  docListenersAttached = true;
+}
+
+watch(moreMenuOpen, (open) => {
+  if (open) {
+    attachMoreMenuListeners();
+  } else {
+    detachMoreMenuListeners();
+  }
+});
+
+watch(
+  () => selectedCandidate.value?.id ?? null,
+  (candidateId) => {
+    if (!candidateId) {
+      moreMenuOpen.value = false;
+    }
+  },
+);
+
+onBeforeUnmount(() => {
+  detachMoreMenuListeners();
+});
+
 function openCritiqueStudio(): void {
+  closeMoreMenu();
   emit('open-studio', { initialTab: 'advanced', openSection: 'critique' });
+}
+
+function handleOpenStoryboard(): void {
+  if (!selectedCandidate.value) return;
+  closeMoreMenu();
+  emit('open-storyboard', selectedCandidate.value.id);
 }
 
 function handleStartEditCandidate(): void {
   if (!selectedCandidate.value) return;
+  closeMoreMenu();
   emit('start-edit-candidate', selectedCandidate.value.id);
 }
 
+function handleSetSceneAnchor(): void {
+  if (!selectedCandidate.value) return;
+  closeMoreMenu();
+  emit('set-scene-anchor', selectedCandidate.value.path);
+}
+
+function handleRegenerate(): void {
+  closeMoreMenu();
+  emit('generate');
+}
+
+function handleOpenStudioFromToolbar(): void {
+  closeMoreMenu();
+  emit('open-studio');
+}
+
+function handleOpenLightbox(): void {
+  if (!selectedCandidate.value) return;
+  closeMoreMenu();
+  emit('open-lightbox', selectedCandidate.value.id);
+}
+
 function stepCandidate(delta: 1 | -1): void {
+  closeMoreMenu();
   const list = props.annotation.candidates;
   if (list.length <= 1 || selectedIndex.value < 0) return;
   const nextIndex = (selectedIndex.value + delta + list.length) % list.length;
@@ -243,6 +372,7 @@ function showLatestCandidate(): void {
 }
 
 function hideImage(): void {
+  closeMoreMenu();
   controlsVisible.value = false;
   emit('select-candidate', null);
 }
@@ -286,6 +416,7 @@ async function handleDelete(): Promise<void> {
 }
 
 function handleDownload(): void {
+  closeMoreMenu();
   const candidate = selectedCandidate.value;
   if (!candidate || typeof document === 'undefined') return;
   const link = document.createElement('a');
@@ -496,16 +627,20 @@ function handleDownload(): void {
     <div
       v-else-if="selectedCandidate"
       class="ink-card-gallery"
-      :class="{ 'ink-card-gallery--controls-visible': controlsVisible }"
+      :class="{
+        'ink-card-gallery--controls-visible': controlsVisible,
+        'ink-card-gallery--menu-open': moreMenuOpen,
+      }"
       data-ink-state="ready"
     >
       <figure class="ink-card-gallery-figure">
         <img
+          ref="galleryImgRef"
           class="ink-card-gallery-img"
           :src="selectedCandidate.path"
           :alt="annotation.anchor.exact"
           loading="lazy"
-          @click.stop="controlsVisible = !controlsVisible"
+          @click.stop="handleImageClick"
         />
 
         <!-- Restrained Top Quote Overlay -->
@@ -536,137 +671,167 @@ function handleDownload(): void {
           {{ selectedIndex + 1 }}/{{ annotation.candidates.length }}
         </span>
 
-        <!-- Frosted Glass Hover / Tap Floating Toolbar -->
-        <div class="ink-card-toolbar" role="toolbar" aria-label="插图操作栏">
-          <template v-if="annotation.candidates.length > 1">
+        <!-- Frosted Glass Hover / Tap Floating Toolbar + Compact More Menu -->
+        <div class="ink-card-toolbar-wrap" @click.stop>
+          <div class="ink-card-toolbar" role="toolbar" aria-label="插图操作栏">
+            <template v-if="annotation.candidates.length > 1">
+              <button
+                type="button"
+                class="ink-card-tool-btn"
+                data-ink-action="prev-candidate"
+                title="上一张候选"
+                aria-label="上一张候选"
+                @click.stop="stepCandidate(-1)"
+              >
+                <SvgIcon name="chevron-left" :size="15" />
+              </button>
+              <span class="ink-card-tool-count">
+                {{ selectedIndex + 1 }}/{{ annotation.candidates.length }}
+              </span>
+              <button
+                type="button"
+                class="ink-card-tool-btn"
+                data-ink-action="next-candidate"
+                title="下一张候选"
+                aria-label="下一张候选"
+                @click.stop="stepCandidate(1)"
+              >
+                <SvgIcon name="chevron-right" :size="15" />
+              </button>
+              <span class="ink-card-tool-sep" aria-hidden="true" />
+            </template>
+
             <button
               type="button"
               class="ink-card-tool-btn"
-              data-ink-action="prev-candidate"
-              title="上一张候选"
-              aria-label="上一张候选"
-              @click.stop="stepCandidate(-1)"
+              data-ink-action="regenerate"
+              title="再画一张"
+              aria-label="再画一张"
+              :disabled="isBusy"
+              @click.stop="handleRegenerate"
             >
-              <SvgIcon name="chevron-left" :size="15" />
+              <SvgIcon name="refresh" :size="15" />
             </button>
-            <span class="ink-card-tool-count">
-              {{ selectedIndex + 1 }}/{{ annotation.candidates.length }}
-            </span>
+
             <button
               type="button"
               class="ink-card-tool-btn"
-              data-ink-action="next-candidate"
-              title="下一张候选"
-              aria-label="下一张候选"
-              @click.stop="stepCandidate(1)"
+              data-ink-action="open-studio"
+              title="打开单图工坊"
+              aria-label="打开单图工坊"
+              @click.stop="handleOpenStudioFromToolbar"
             >
-              <SvgIcon name="chevron-right" :size="15" />
+              <SvgIcon name="sliders" :size="15" />
             </button>
-            <span class="ink-card-tool-sep" aria-hidden="true" />
-          </template>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="regenerate"
-            title="再画一张"
-            aria-label="再画一张"
-            :disabled="isBusy"
-            @click.stop="emit('generate')"
+            <button
+              type="button"
+              class="ink-card-tool-btn"
+              data-ink-action="open-lightbox"
+              title="全屏灯箱"
+              aria-label="全屏灯箱"
+              @click.stop="handleOpenLightbox"
+            >
+              <SvgIcon name="expand" :size="15" />
+            </button>
+
+            <button
+              ref="moreTriggerRef"
+              type="button"
+              class="ink-card-tool-btn"
+              :class="{
+                'ink-card-tool-btn--active': moreMenuOpen,
+                'ink-card-tool-btn--alert': selectedCritiqueHasFail,
+              }"
+              data-ink-action="toggle-more-menu"
+              title="更多操作"
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              :aria-expanded="moreMenuOpen ? 'true' : 'false'"
+              @click.stop="toggleMoreMenu"
+            >
+              <SvgIcon name="more-horizontal" :size="15" />
+            </button>
+          </div>
+
+          <div
+            v-if="moreMenuOpen"
+            ref="moreMenuRef"
+            class="ink-card-more-menu"
+            role="menu"
+            aria-label="更多插图操作"
+            @click.stop
           >
-            <SvgIcon name="refresh" :size="15" />
-          </button>
+            <button
+              type="button"
+              class="ink-card-more-item"
+              :class="{ 'ink-card-more-item--alert': selectedCritiqueHasFail }"
+              role="menuitem"
+              data-ink-action="open-critique"
+              @click.stop="openCritiqueStudio"
+            >
+              <SvgIcon name="shield-check" :size="14" />
+              <span class="ink-card-more-label">视觉质检</span>
+              <span v-if="selectedCritiqueHasFail" class="ink-card-more-dot" aria-hidden="true" />
+            </button>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="open-studio"
-            title="打开单图工坊"
-            aria-label="打开单图工坊"
-            @click.stop="emit('open-studio')"
-          >
-            <SvgIcon name="sliders" :size="15" />
-          </button>
+            <button
+              type="button"
+              class="ink-card-more-item"
+              role="menuitem"
+              data-ink-action="open-storyboard"
+              @click.stop="handleOpenStoryboard"
+            >
+              <SvgIcon name="layout" :size="14" />
+              <span class="ink-card-more-label">编为分镜</span>
+            </button>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="hide-image"
-            title="隐藏图片（保留候选）"
-            aria-label="隐藏图片"
-            @click.stop="hideImage"
-          >
-            <SvgIcon name="eye-off" :size="15" />
-          </button>
+            <button
+              type="button"
+              class="ink-card-more-item"
+              role="menuitem"
+              data-ink-action="start-edit-candidate"
+              @click.stop="handleStartEditCandidate"
+            >
+              <SvgIcon name="wand" :size="14" />
+              <span class="ink-card-more-label">基于此图修改</span>
+            </button>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="open-lightbox"
-            title="全屏灯箱"
-            aria-label="全屏灯箱"
-            @click.stop="emit('open-lightbox', selectedCandidate.id)"
-          >
-            <SvgIcon name="expand" :size="15" />
-          </button>
+            <button
+              type="button"
+              class="ink-card-more-item"
+              role="menuitem"
+              data-ink-action="set-scene-anchor"
+              @click.stop="handleSetSceneAnchor"
+            >
+              <SvgIcon name="pin" :size="14" />
+              <span class="ink-card-more-label">设为本场基准</span>
+            </button>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="download"
-            title="下载原图"
-            aria-label="下载原图"
-            @click.stop="handleDownload"
-          >
-            <SvgIcon name="download" :size="15" />
-          </button>
+            <div class="ink-card-more-sep" role="separator" />
 
-          <span class="ink-card-tool-sep" aria-hidden="true" />
+            <button
+              type="button"
+              class="ink-card-more-item"
+              role="menuitem"
+              data-ink-action="download"
+              @click.stop="handleDownload"
+            >
+              <SvgIcon name="download" :size="14" />
+              <span class="ink-card-more-label">下载原图</span>
+            </button>
 
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            :class="{ 'ink-card-tool-btn--alert': selectedCritiqueHasFail }"
-            data-ink-action="open-critique"
-            title="视觉质检"
-            aria-label="视觉质检"
-            @click.stop="openCritiqueStudio"
-          >
-            <SvgIcon name="shield-check" :size="15" />
-          </button>
-
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="open-storyboard"
-            title="编为分镜"
-            aria-label="编为分镜"
-            @click.stop="emit('open-storyboard', selectedCandidate.id)"
-          >
-            <SvgIcon name="layout" :size="15" />
-          </button>
-
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="start-edit-candidate"
-            title="基于此图修改"
-            aria-label="基于此图修改"
-            @click.stop="handleStartEditCandidate"
-          >
-            <SvgIcon name="wand" :size="15" />
-          </button>
-
-          <button
-            type="button"
-            class="ink-card-tool-btn"
-            data-ink-action="set-scene-anchor"
-            title="设为本场基准"
-            aria-label="设为本场基准"
-            @click.stop="emit('set-scene-anchor', selectedCandidate.path)"
-          >
-            <SvgIcon name="pin" :size="15" />
-          </button>
+            <button
+              type="button"
+              class="ink-card-more-item"
+              role="menuitem"
+              data-ink-action="hide-image"
+              @click.stop="hideImage"
+            >
+              <SvgIcon name="eye-off" :size="14" />
+              <span class="ink-card-more-label">隐藏图片</span>
+            </button>
+          </div>
         </div>
       </figure>
     </div>

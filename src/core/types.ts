@@ -3,6 +3,8 @@
  * Pure TypeScript definitions with zero DOM / SillyTavern runtime dependencies.
  */
 
+export type FloorStageViewMode = 'raw' | 'story' | 'theater';
+export type FloorStageStyle = 'auto' | 'paper' | 'dark';
 export type ThemeMode = 'auto' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
@@ -345,6 +347,9 @@ export interface InkframeSettings {
   autoSelectMaxSentences: number; // 1..5, default 2
   autoGenerateAfterPrompt: boolean;
   imageHistoryLimit: number;
+  floorStageEnabled?: boolean;
+  floorStageTheaterByDefault?: boolean;
+  floorStageStyle?: FloorStageStyle;
   ttsEnabled?: boolean;
   voiceLlmConnectionId?: string;
   activeTtsProfileId?: string;
@@ -381,7 +386,6 @@ export interface InkframeChatMetadata {
   autoTtsOverride?: boolean;
   ttsReadingModeOverride?: TtsReadingMode;
   ttsScriptModeOverride?: TtsScriptMode;
-  chronicle?: ChronicleConfig;
   characters: CharacterCard[];
 }
 
@@ -499,7 +503,7 @@ export interface GenerationParamsSnapshot {
   };
 }
 
-export type ImageHistorySource = 'floor' | 'profile-preview' | 'style-preview';
+export type ImageHistorySource = 'floor' | 'profile-preview' | 'style-preview' | 'character-avatar';
 
 export interface ImageHistoryEntry {
   id: string;
@@ -605,7 +609,7 @@ export interface MessageInkframeData {
 }
 
 // ============================================================================
-// 9. V2 Causal Visual Continuity Ledger, Director Stage, Critique, Storyboard & Chronicle
+// 9. V2 Causal Visual Continuity Ledger, Director Stage, Critique & Storyboard
 // ============================================================================
 
 export type VisualFactCategory =
@@ -890,22 +894,6 @@ export interface StoryboardPage {
   updatedAt: number;
   exportedPath?: string;
   panels: StoryboardPanel[];
-}
-
-export interface ChronicleChapter {
-  id: string;
-  title: string;
-  startMessageId: number;
-}
-
-export interface ChronicleConfig {
-  bookTitle?: string;
-  authorNote?: string;
-  coverImage?: string;
-  chapters: ChronicleChapter[];
-  lastReadMessageId?: number;
-  readingTheme?: 'ink' | 'paper' | 'sepia';
-  fontSize?: number;
 }
 
 // ============================================================================

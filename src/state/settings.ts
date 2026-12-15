@@ -6,7 +6,7 @@ import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
 import { AUDIO_FORMATS, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES,
-  type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
+  type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { assertNoInlineAudio, isServerImagePath } from '../st/files';
@@ -224,7 +224,11 @@ export function validateSettings(input: unknown, options: { normalizeLegacySeed?
   const value = { ...defaults, ...source } as RecordValue;
   oneOf(value.version, [1], 'version');
   oneOf(value.theme, ['auto', 'dark', 'light'], 'theme');
-  for (const key of ['showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
+  if (value.floorStageEnabled === undefined) value.floorStageEnabled = defaults.floorStageEnabled;
+  if (value.floorStageTheaterByDefault === undefined) value.floorStageTheaterByDefault = defaults.floorStageTheaterByDefault;
+  if (value.floorStageStyle === undefined) value.floorStageStyle = defaults.floorStageStyle;
+  oneOf(value.floorStageStyle, ['auto', 'paper', 'dark'], 'floorStageStyle');
+  for (const key of ['floorStageEnabled', 'floorStageTheaterByDefault', 'showFloatingBall', 'autoSelectOnAssistantMessage', 'autoGenerateAfterPrompt']) bool(value[key], key);
   for (const key of optionalFlags) if (value[key] !== undefined) bool(value[key], key);
   for (const key of ['activeLlmConnectionId', 'activeProfileId', 'comicProfileId']) text(value[key], key);
   number(value.contextPreviousMessages, 0, 5, '前文楼数', true);
@@ -440,22 +444,6 @@ function persistSettings(validated: InkframeSettings, st: STContext, operation: 
     throw error;
   }
 }
-function chronicle(input: unknown): ChronicleConfig {
-  const config = pick(input, ['bookTitle', 'authorNote', 'coverImage', 'chapters', 'lastReadMessageId', 'readingTheme', 'fontSize'], 'chronicle');
-  for (const key of ['bookTitle', 'authorNote']) if (config[key] !== undefined) text(config[key], `chronicle.${key}`);
-  imagePath(config, 'coverImage');
-  config.chapters = rows(config.chapters, 'chronicle.chapters', entry => {
-    const chapter = pick(entry, ['id', 'title', 'startMessageId'], '章节');
-    number(chapter.startMessageId, 0, Number.MAX_SAFE_INTEGER, 'startMessageId', true);
-    return chapter;
-  }, 'title');
-  if (config.lastReadMessageId !== undefined) number(config.lastReadMessageId, 0, Number.MAX_SAFE_INTEGER, 'lastReadMessageId', true);
-  if (config.readingTheme !== undefined) oneOf(config.readingTheme, ['ink', 'paper', 'sepia'], 'readingTheme');
-  if (config.fontSize !== undefined) number(config.fontSize, 14, 32, 'fontSize', true);
-  assertNoSecrets(config);
-  return config as unknown as ChronicleConfig;
-}
-
 const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride', 'autoTtsOverride'] as const;
 export function validateChatSettings(input: unknown): InkframeChatMetadata {
   const source = object(input, '聊天配置');
@@ -470,11 +458,10 @@ export function validateChatSettings(input: unknown): InkframeChatMetadata {
     oneOf(source.ttsScriptModeOverride, ['rule', 'director'], 'ttsScriptModeOverride');
     value.ttsScriptModeOverride = source.ttsScriptModeOverride as InkframeChatMetadata['ttsScriptModeOverride'];
   }
-  if (source.chronicle !== undefined) value.chronicle = chronicle(source.chronicle);
   return value;
 }
 export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
-  for (const key of [...chatOverrides, 'ttsReadingModeOverride', 'ttsScriptModeOverride', 'chronicle'] as const) delete chatSettings[key];
+  for (const key of [...chatOverrides, 'ttsReadingModeOverride', 'ttsScriptModeOverride'] as const) delete chatSettings[key];
   chatSettings.characters = [];
   chatSettings.version = 1;
   try { activeChatIdRef.value = context ? getChatId(context) : ''; }
@@ -483,6 +470,23 @@ export function loadChatSettings(context: STContext | undefined = tryGetStContex
   if (input !== undefined && input !== null) Object.assign(chatSettings, validateChatSettings(input));
   return chatSettings;
 }
+
+const chatMetadataQueues = new Map<string, Promise<void>>();
+
+/** Serialize the whole read, mutation, host save and rollback, including failed saves. */
+export function enqueueChatMetadataTransaction<T>(work: () => Promise<T>): Promise<T> {
+  const context = tryGetStContext();
+  const chatId = context ? getChatId(context) : activeChatIdRef.value;
+  const result = (chatMetadataQueues.get(chatId) ?? Promise.resolve()).then(work);
+  const release = () => {
+    if (chatMetadataQueues.get(chatId) === tail) chatMetadataQueues.delete(chatId);
+  };
+  const tail = result.then(release, release);
+  chatMetadataQueues.set(chatId, tail);
+  return result;
+}
+
+/** Call inside enqueueChatMetadataTransaction so the caller can roll back before the next write. */
 export async function saveChatSettings(context = getStContext()): Promise<void> {
   if (!context.chatMetadata) throw new Error('当前没有可保存的聊天元数据');
   const rollback = stageHostSettings(context.chatMetadata, validateChatSettings(chatSettings));
