@@ -18,6 +18,7 @@ export interface VoiceSegmentEditDraft {
   expressiveTextEditVersion?: number;
 }
 export interface VoiceWorkbenchPosition { left: number; top: number }
+export type MiniPlayerViewMode = 'mini' | 'button';
 export type VoiceWorkbenchThemeMode = 'auto' | 'light' | 'dark';
 export type VoiceWorkbenchMobileTab = 'preview' | 'script';
 export interface VoicePregenError {
@@ -37,6 +38,8 @@ export interface VoiceWorkbenchState {
   floatingCaptionEnabled: boolean;
   themeOverride: VoiceWorkbenchThemeMode;
   position: VoiceWorkbenchPosition | null;
+  miniPlayerView: MiniPlayerViewMode;
+  miniPlayerPosition: VoiceWorkbenchPosition | null;
   mobileTab: VoiceWorkbenchMobileTab;
   revision: number;
 }
@@ -52,20 +55,24 @@ function savePreference(key: string, value: string | null): void {
     else localStorage.setItem(preferencePrefix + key, value);
   } catch { /* Storage may be disabled. Keep the in-memory preference. */ }
 }
-function readPosition(): VoiceWorkbenchPosition | null {
+function readPosition(key: string): VoiceWorkbenchPosition | null {
   try {
-    const pos = JSON.parse(readPreference('pos') ?? 'null');
+    const pos = JSON.parse(readPreference(key) ?? 'null');
     return Number.isFinite(pos?.left) && Number.isFinite(pos?.top) ? { left: pos.left, top: pos.top } : null;
   } catch { return null; }
 }
 
 const theme = readPreference('theme');
+const miniView = readPreference('mini-view');
 export const voiceWorkbenchState = reactive<VoiceWorkbenchState>({
   open: false, chatId: '', messageId: null, swipeId: '', activeEditSegmentId: null,
   drafts: {}, scriptModeByFloor: {}, pregenErrors: {}, pregenTokens: {},
   floatingCaptionEnabled: readPreference('caption') === 'true',
   themeOverride: theme === 'light' || theme === 'dark' ? theme : 'auto',
-  position: readPosition(), mobileTab: 'preview', revision: 0,
+  position: readPosition('pos'),
+  miniPlayerView: miniView === 'button' ? 'button' : 'mini',
+  miniPlayerPosition: readPosition('mini-pos'),
+  mobileTab: 'preview', revision: 0,
 });
 const state = voiceWorkbenchState;
 let boundMessage: STMessage | undefined;
@@ -112,8 +119,9 @@ export function openVoiceWorkbench(messageId: number, options: { chatId?: string
   return true;
 }
 
-export function minimizeVoiceWorkbench(): void {
+export function minimizeVoiceWorkbench(targetView: MiniPlayerViewMode = 'mini'): void {
   state.open = false;
+  setMiniPlayerView(targetView);
 }
 
 export function resetVoiceWorkbench(): void {
@@ -233,6 +241,14 @@ export function setVoiceWorkbenchTheme(mode: VoiceWorkbenchThemeMode): void {
 export function setVoiceWorkbenchPosition(pos: VoiceWorkbenchPosition | null): void {
   state.position = pos && Number.isFinite(pos.left) && Number.isFinite(pos.top) ? { left: pos.left, top: pos.top } : null;
   savePreference('pos', state.position && JSON.stringify(state.position));
+}
+export function setMiniPlayerView(view: MiniPlayerViewMode): void {
+  state.miniPlayerView = view;
+  savePreference('mini-view', view);
+}
+export function setMiniPlayerPosition(pos: VoiceWorkbenchPosition | null): void {
+  state.miniPlayerPosition = pos && Number.isFinite(pos.left) && Number.isFinite(pos.top) ? { left: pos.left, top: pos.top } : null;
+  savePreference('mini-pos', state.miniPlayerPosition && JSON.stringify(state.miniPlayerPosition));
 }
 export function setVoiceWorkbenchMobileTab(tab: VoiceWorkbenchMobileTab): void {
   state.mobileTab = tab;

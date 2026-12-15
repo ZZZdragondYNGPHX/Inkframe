@@ -1,6 +1,7 @@
 import { ttsQueues } from '../queue';
 import { synthesizeFishAudio } from './fishAudio';
 import { synthesizeGptSovits } from './gptsovits';
+import { synthesizeMimoTts } from './mimoTts';
 import { synthesizeMinimaxTts } from './minimax';
 import { synthesizeOpenAiTts } from './openaiTts';
 import type { SynthesizeSpeechRequest, SynthesizeSpeechResult } from './types';
@@ -8,7 +9,8 @@ import type { SynthesizeSpeechRequest, SynthesizeSpeechResult } from './types';
 export type { SynthesizeSpeechRequest, SynthesizeSpeechResult } from './types';
 
 const adapters = {
-  openai_tts: synthesizeOpenAiTts, fish_audio: synthesizeFishAudio, minimax: synthesizeMinimaxTts, gptsovits: synthesizeGptSovits,
+  openai_tts: synthesizeOpenAiTts, fish_audio: synthesizeFishAudio, mimo_tts: synthesizeMimoTts,
+  minimax: synthesizeMinimaxTts, gptsovits: synthesizeGptSovits,
 };
 
 export function synthesizeSpeech(req: SynthesizeSpeechRequest): Promise<SynthesizeSpeechResult> {

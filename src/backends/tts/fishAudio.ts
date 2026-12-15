@@ -12,7 +12,8 @@ const tags: Record<SpeechEmotion, string> = {
 
 function fishAudioText(req: SynthesizeSpeechRequest): string {
   if (req.profile.fishAudioParams?.emotionTags === false) return req.text;
-  const expressiveText = req.expressiveText?.trim();
+  const expressiveText = (!req.expressiveDialect || req.expressiveDialect === 'fish_audio' || req.expressiveDialect === 'manual')
+    && req.expressiveText?.trim();
   if (expressiveText) return expressiveText;
   const tag = tags[req.emotion ?? 'neutral'];
   return tag && !req.text.trimStart().startsWith('[') ? `${tag} ${req.text}` : req.text;

@@ -1,4 +1,4 @@
-import type { AudioCandidate, AudioFormat, CharacterVoiceConfig, SpeechEmotion, TtsConnection, TtsProfile } from '../../core/types';
+import type { AudioCandidate, AudioFormat, CharacterVoiceConfig, ExpressiveTextDialect, SpeechEmotion, TtsConnection, TtsProfile } from '../../core/types';
 import { containsInlineAudio } from '../../st/files';
 import { containsSecretText, sanitizeSecrets } from '../../state/secrets';
 import { checkedFetch, createRequestScope, normalizeRequestError } from '../nai';
@@ -10,6 +10,7 @@ export interface SynthesizeSpeechRequest {
   secret: string;
   text: string;
   expressiveText?: string;
+  expressiveDialect?: ExpressiveTextDialect;
   voiceId?: string;
   emotion?: SpeechEmotion;
   direction?: string;

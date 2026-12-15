@@ -2,8 +2,8 @@ import type { STMessage } from '../st/types';
 import { computeMessageSourceHash } from './continuity';
 import { findCharacter } from './charExpand';
 import { isRecord, parseProtocolJson } from './promptProtocol';
-import { DEFAULT_FISH_AUDIO_MODEL, FISH_AUDIO_MODELS, SPEECH_EMOTIONS, type CharacterCard, type CharacterVoiceConfig,
-  type FishAudioModel, type LlmMessage, type SpeechEmotion,
+import { DEFAULT_FISH_AUDIO_MODEL, DEFAULT_MIMO_TTS_MODEL, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS,
+  type CharacterCard, type CharacterVoiceConfig, type ExpressiveTextDialect, type FishAudioModel, type LlmMessage, type MimoTtsModel, type SpeechEmotion,
   type SpeechSegment, type SpeechSegmentKind, type TextCleaningConfig, type TtsProfile, type TtsReadingMode, type VoiceScript } from './types';
 
 export function computeVoiceSourceHash(message: STMessage, textCleaning?: Partial<TextCleaningConfig>): string {
@@ -30,27 +30,60 @@ export const VOICE_DIRECTOR_SYSTEM_PROMPT = `你是专业有声剧与视觉小�
 6. 严格输出合法 JSON 对象，禁止 Markdown 代码块或任何额外解释，格式如下：
 {"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"待朗读文本","emotion":"tender","direction":"轻声放缓，略带笑意","pauseAfterMs":350}]}`;
 
-export function resolveFishDirectorModels({ activeProfile, profiles = [], characters = [] }: {
+export type DirectorVoiceGuidance =
+  | { dialect: 'fish_audio'; models: FishAudioModel[] }
+  | { dialect: 'mimo_tts'; models: MimoTtsModel[] };
+
+export function resolveDirectorVoiceGuidance({ activeProfile, profiles = [], characters = [] }: {
   activeProfile?: TtsProfile;
   profiles?: readonly TtsProfile[];
   characters?: readonly CharacterCard[];
-}): FishAudioModel[] {
-  const models = new Set<FishAudioModel>();
-  function collect(profile?: TtsProfile) {
-    if (profile?.backendType === 'fish_audio' && profile.fishAudioParams?.emotionTags !== false) {
-      models.add(profile.fishAudioParams?.model ?? DEFAULT_FISH_AUDIO_MODEL);
+}): DirectorVoiceGuidance | undefined {
+  const candidates = [activeProfile];
+  for (const { voice } of characters) {
+    if (voice?.profileId && voice.enabled !== false) candidates.push(profiles.find(profile => profile.id === voice.profileId));
+  }
+  let dialect: ExpressiveTextDialect | undefined;
+  const models = new Set<FishAudioModel | MimoTtsModel>();
+  for (const profile of candidates) {
+    if (!profile || (dialect && dialect !== profile.backendType)) continue;
+    if (profile.backendType === 'fish_audio' && profile.fishAudioParams?.emotionTags !== false) {
+      const model = profile.fishAudioParams?.model ?? DEFAULT_FISH_AUDIO_MODEL;
+      if (!FISH_AUDIO_MODELS.includes(model)) continue;
+      dialect = 'fish_audio';
+      models.add(model);
+    } else if (profile.backendType === 'mimo_tts' && profile.mimoTtsParams?.emotionTags !== false) {
+      const model = profile.mimoTtsParams?.model ?? DEFAULT_MIMO_TTS_MODEL;
+      if (!MIMO_TTS_MODELS.includes(model)) continue;
+      dialect = 'mimo_tts';
+      models.add(model);
     }
   }
-  collect(activeProfile);
-  for (const { voice } of characters) {
-    if (voice?.profileId && voice.enabled !== false) collect(profiles.find(profile => profile.id === voice.profileId));
-  }
-  return FISH_AUDIO_MODELS.filter(model => models.has(model));
+  if (dialect === 'fish_audio') return { dialect, models: FISH_AUDIO_MODELS.filter(model => models.has(model)) };
+  if (dialect === 'mimo_tts') return { dialect, models: MIMO_TTS_MODELS.filter(model => models.has(model)) };
 }
 
-export function buildVoiceDirectorSystemPrompt(fishAudioModels?: readonly FishAudioModel[]): string {
-  if (!fishAudioModels?.length) return VOICE_DIRECTOR_SYSTEM_PROMPT;
-  const models = [...new Set(fishAudioModels)].join('、');
+export function buildVoiceDirectorSystemPrompt(guidance?: DirectorVoiceGuidance): string {
+  if (!guidance?.models.length) return VOICE_DIRECTOR_SYSTEM_PROMPT;
+  const models = [...new Set<string>(guidance.models)].join('、');
+  if (guidance.dialect === 'mimo_tts') {
+    const guide = `MiMo-V2.5-TTS 语音表现控制指南（当前启用模型：${models}）：
+除上述字段外，请为每条 segment 额外输出可选字段 "expressiveText"（嵌入 MiMo-V2.5 行内音频/风格标签的朗读文本），同时保持 "spokenText" 为干净的纯台词（不含任何控制标签）。本引擎会同时把你的 "direction" 作为自然语言全局风格指令传给模型，因此 "direction" 应精准写明本句的语气基调、复合情绪、语速或气息质感（如「压抑愤怒，语速偏慢」「轻快带笑，尾音微微上扬」）。
+
+expressiveText 编写规范：
+1. 忠实保留 spokenText 的完整台词文本，不得增删剧情台词或改写原意，仅在合适位置插入控制标签。
+2. 风格与局部情绪标签（使用半角圆括号 (...)，支持简短中文或多维度组合）：
+   - 放在句首或句中情绪转折处，引导语气、音量、语速与状态切换，例如 (调侃)、(声音变轻)、(突然停顿)、(轻笑｜带点释然)、(低声｜情绪塌陷般平静)、(急促｜呼喊)、(爆发，愤怒压不住)。
+3. 副语言与节奏点标签（使用方括号 [...] 或圆括号 (...)，放在实际发生处）：
+   - 例如 [pause]、[sigh]、[sniffles]、[crying]、[whispering]、(叹气)、(轻笑)、(深吸一口气)。
+4. 仅在明确为歌词演唱的片段且模型为 mimo-v2.5-tts 时，可在句首使用 (唱歌) 标签；普通对白与旁白禁止使用 (唱歌)。
+5. 严禁输出尖括号 XML 标签（如 <whisper>...</whisper>）或多说话人标记（如 <|speaker:0|>）。
+6. 克制自然原则：全局基调优先交给 direction 表达；平静旁白或无明显句内转折的普通句子可省略 expressiveText；每句内联标签建议不超过 2～3 处，避免过度标注。`;
+    const design = 'VoiceDesign 音色定制提示：当前包含 mimo-v2.5-tts-voicedesign 模型，该模型依据自然语言指令实时塑造音色与情绪，不支持 (唱歌) 标签。请在 direction 中兼顾当句语气、语速与发声质感（如气声、沙哑、清亮、克制），以便与角色/方案的音色描述自然融合。';
+    const example = `含 expressiveText 的输出示例：
+{"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"今天的雨下得有点久，不过没关系，你辛苦了。","expressiveText":"今天的雨下得有点久。[pause] (声音变轻) 不过没关系，[sniffles] 你辛苦了。","emotion":"tender","direction":"克制温柔，略带疲惫，语速放缓","pauseAfterMs":450}]}`;
+    return [VOICE_DIRECTOR_SYSTEM_PROMPT, guide, ...(guidance.models.includes('mimo-v2.5-tts-voicedesign') ? [design] : []), example].join('\n\n');
+  }
   const guide = `Fish Audio 语音表现控制指南（当前启用模型：${models}）：
 除上述字段外，请为每条 segment 额外输出可选字段 "expressiveText"（带 Fish Audio 表现控制标记的朗读文本），同时保持 "spokenText" 为干净的纯台词（不含任何控制标签）。
 
@@ -67,7 +100,7 @@ expressiveText 编写规范：
   const drama = 'Drama 3 戏剧化增强提示：当前包含 drama-3 模型，适合有声剧与强情绪角色演绎。在情绪爆发、压抑哭腔、轻笑试探或语速骤变的关键对白中，可更充分地使用自然语言方括号演出指令（如 [voice trembling, holding back tears]）、副语言点标签与局部作用域标签来拉开戏剧张力；常规过渡句仍保持克制。';
   const example = `含 expressiveText 的输出示例：
 {"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"我没事，你先走吧。","expressiveText":"[soft tone] 我没事。[pause] <whisper>你先走吧。</whisper>","emotion":"tender","direction":"强装镇定，末尾轻声","pauseAfterMs":450}]}`;
-  return [VOICE_DIRECTOR_SYSTEM_PROMPT, guide, ...(fishAudioModels.includes('drama-3') ? [drama] : []), example].join('\n\n');
+  return [VOICE_DIRECTOR_SYSTEM_PROMPT, guide, ...(guidance.models.includes('drama-3') ? [drama] : []), example].join('\n\n');
 }
 
 export function sanitizeSpokenText(raw: string): string {
@@ -185,10 +218,10 @@ export function filterPlayableSegments(script: VoiceScript, readingMode = script
 
 export function buildVoiceDirectorMessages(options: {
   cleanedText: string; previousContext?: string; defaultSpeaker: string; characters?: CharacterCard[]; extraRules?: string;
-  fishAudioModels?: readonly FishAudioModel[];
+  guidance?: DirectorVoiceGuidance;
 }): LlmMessage[] {
   const roster = (options.characters ?? []).map(({ name, aliases }) => ({ name, aliases }));
-  return [{ role: 'system', content: buildVoiceDirectorSystemPrompt(options.fishAudioModels) }, { role: 'user', content: [
+  return [{ role: 'system', content: buildVoiceDirectorSystemPrompt(options.guidance) }, { role: 'user', content: [
     '默认楼层说话人：' + options.defaultSpeaker, '角色名录：' + JSON.stringify(roster),
     options.extraRules?.trim() && '附加规则：' + options.extraRules,
     options.previousContext?.trim() && '上文（仅供参考，不要朗读）：\n' + options.previousContext,
@@ -196,7 +229,9 @@ export function buildVoiceDirectorMessages(options: {
   ].filter(Boolean).join('\n\n') }];
 }
 
-export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions & { cleanedText: string }): VoiceScript {
+export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions & {
+  cleanedText: string; expressiveDialect?: ExpressiveTextDialect;
+}): VoiceScript {
   const { parsed } = parseProtocolJson(raw, '语音导演返回的 JSON 无效');
   if (!isRecord(parsed) || !Array.isArray(parsed.segments) || !parsed.segments.length) throw new Error('语音导演缺少非空 segments 数组');
   let cursor = 0;
@@ -217,6 +252,7 @@ export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions &
     if (start >= 0) cursor = start + rawText.length;
     return { id: crypto.randomUUID(), index, kind, ...speakerFor(kind, speaker, options), rawText,
       spokenText: sanitizeSpokenText(spokenText), ...(expressiveText ? { expressiveText } : {}),
+      ...(expressiveText && options.expressiveDialect ? { expressiveDialect: options.expressiveDialect } : {}),
       emotion: emotion as SpeechEmotion, direction, pauseAfterMs,
       ...(start >= 0 ? { startOffset: start, endOffset: cursor } : {}), candidates: [], selectedCandidateId: null };
   });

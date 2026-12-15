@@ -85,6 +85,7 @@ export const imageQueues = { nai: new BackendQueue('nai'), comfyui: new BackendQ
 export const ttsQueues: Record<TtsBackendType, BackendQueue> = {
   openai_tts: new BackendQueue('openai_tts', 2),
   fish_audio: new BackendQueue('fish_audio', 2),
+  mimo_tts: new BackendQueue('mimo_tts', 2),
   minimax: new BackendQueue('minimax', 2),
   gptsovits: new BackendQueue('gptsovits'),
 };

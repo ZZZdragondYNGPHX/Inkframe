@@ -3,11 +3,15 @@ import { computed, onMounted, ref, toRaw } from 'vue';
 import {
   AUDIO_FORMATS,
   DEFAULT_FISH_AUDIO_MODEL,
+  DEFAULT_MIMO_TTS_MODEL,
   FISH_AUDIO_MODELS,
+  MIMO_TTS_MODELS,
+  MIMO_TTS_PRESET_VOICES,
   TTS_BACKEND_TYPES,
   type AudioFormat,
   type AudioStoragePolicy,
   type FishAudioModel,
+  type MimoTtsModel,
   type TtsBackendType,
   type TtsProfile,
   type TtsReadingMode,
@@ -68,6 +72,22 @@ const FISH_AUDIO_MODEL_OPTIONS: InkSelectOption<FishAudioModel>[] = FISH_AUDIO_M
     ...FISH_AUDIO_MODEL_META[model],
   }),
 );
+
+const MIMO_TTS_MODEL_META: Record<MimoTtsModel, { label: string; subtitle: string }> = {
+  'mimo-v2.5-tts': {
+    label: 'MiMo-V2.5 TTS (mimo-v2.5-tts)',
+    subtitle: '预置精品音色，支持情绪标签、自然语言风格与唱歌',
+  },
+  'mimo-v2.5-tts-voicedesign': {
+    label: 'MiMo-V2.5 VoiceDesign (mimo-v2.5-tts-voicedesign)',
+    subtitle: '通过自然语言描述定制全新音色与风格',
+  },
+};
+
+const MIMO_TTS_MODEL_OPTIONS: InkSelectOption<MimoTtsModel>[] = MIMO_TTS_MODELS.map((model) => ({
+  value: model,
+  ...MIMO_TTS_MODEL_META[model],
+}));
 
 const AUDIO_FORMAT_OPTIONS: InkSelectOption<AudioFormat>[] = AUDIO_FORMATS.map((fmt) => ({
   value: fmt,
@@ -168,6 +188,7 @@ function connectionNameById(id: string): string {
 function profileModelSummary(profile: TtsProfile): string {
   if (profile.backendType === 'openai_tts') return profile.openaiTtsParams?.model || 'gpt-4o-mini-tts';
   if (profile.backendType === 'fish_audio') return profile.fishAudioParams?.model || DEFAULT_FISH_AUDIO_MODEL;
+  if (profile.backendType === 'mimo_tts') return profile.mimoTtsParams?.model || DEFAULT_MIMO_TTS_MODEL;
   if (profile.backendType === 'minimax') return profile.minimaxParams?.model || 'speech-02-hd';
   return `${profile.gptsovitsParams?.textLang || 'zh'} / ${profile.gptsovitsParams?.promptLang || 'zh'}`;
 }
@@ -197,6 +218,10 @@ interface TtsProfileDraft {
   fishLatency: 'normal' | 'balanced';
   fishNormalize: boolean;
   fishEmotionTags: boolean;
+  // MiMo TTS
+  mimoModel: MimoTtsModel;
+  mimoStyleInstruction: string;
+  mimoEmotionTags: boolean;
   // MiniMax
   minimaxModel: string;
   minimaxSampleRate: string;
@@ -242,7 +267,12 @@ function startCreateProfile(): void {
     name: `${formatTtsBackendLabel(backendType)} 方案 ${ttsProfiles.value.length + 1}`,
     backendType,
     connectionId: defaultConnId,
-    defaultVoiceId: backendType === 'openai_tts' ? 'alloy' : '',
+    defaultVoiceId:
+      backendType === 'openai_tts'
+        ? 'alloy'
+        : backendType === 'mimo_tts'
+          ? 'mimo_default'
+          : '',
     narratorVoiceId: '',
     format: backendType === 'gptsovits' ? 'wav' : 'mp3',
     speed: '1',
@@ -255,6 +285,9 @@ function startCreateProfile(): void {
     fishLatency: 'normal',
     fishNormalize: true,
     fishEmotionTags: true,
+    mimoModel: DEFAULT_MIMO_TTS_MODEL,
+    mimoStyleInstruction: '',
+    mimoEmotionTags: true,
     minimaxModel: 'speech-02-hd',
     minimaxSampleRate: '32000',
     minimaxBitrate: '128000',
@@ -290,6 +323,9 @@ function startEditProfile(profile: TtsProfile): void {
     fishLatency: profile.fishAudioParams?.latency ?? 'normal',
     fishNormalize: profile.fishAudioParams?.normalize ?? true,
     fishEmotionTags: profile.fishAudioParams?.emotionTags ?? true,
+    mimoModel: profile.mimoTtsParams?.model ?? DEFAULT_MIMO_TTS_MODEL,
+    mimoStyleInstruction: profile.mimoTtsParams?.styleInstruction ?? '',
+    mimoEmotionTags: profile.mimoTtsParams?.emotionTags ?? true,
     minimaxModel: profile.minimaxParams?.model ?? 'speech-02-hd',
     minimaxSampleRate: String(profile.minimaxParams?.sampleRate ?? 32000),
     minimaxBitrate: String(profile.minimaxParams?.bitrate ?? 128000),
@@ -305,19 +341,60 @@ function startEditProfile(profile: TtsProfile): void {
   };
 }
 
+function isMimoPresetVoice(voiceId: string): boolean {
+  return (MIMO_TTS_PRESET_VOICES as readonly string[]).includes(voiceId);
+}
+
 function handleProfileBackendChange(nextBackend: TtsBackendType): void {
   const draft = profileDraft.value;
   if (!draft || draft.backendType === nextBackend) return;
   draft.backendType = nextBackend;
+  draft.defaultVoiceId = '';
+  draft.narratorVoiceId = '';
   const matched = ttsConnections.value.find((conn) => conn.type === nextBackend);
   draft.connectionId = matched?.id ?? '';
   if (nextBackend === 'gptsovits' && draft.format !== 'wav' && draft.format !== 'ogg') {
     draft.format = 'wav';
   }
-  if (nextBackend === 'openai_tts' && !draft.defaultVoiceId.trim()) {
+  if (nextBackend === 'mimo_tts' && draft.format !== 'mp3' && draft.format !== 'wav') {
+    draft.format = 'mp3';
+  }
+  if (nextBackend === 'openai_tts') {
     draft.defaultVoiceId = 'alloy';
+  } else if (nextBackend === 'mimo_tts' && draft.mimoModel === 'mimo-v2.5-tts') {
+    draft.defaultVoiceId = 'mimo_default';
   }
 }
+
+function handleMimoModelChange(nextModel: MimoTtsModel): void {
+  const draft = profileDraft.value;
+  if (!draft || draft.mimoModel === nextModel) return;
+  draft.mimoModel = nextModel;
+  const trimmedVoice = draft.defaultVoiceId.trim();
+  const trimmedNarrator = draft.narratorVoiceId.trim();
+  if (nextModel === 'mimo-v2.5-tts-voicedesign') {
+    if (isMimoPresetVoice(trimmedVoice)) {
+      draft.defaultVoiceId = '';
+    }
+    if (isMimoPresetVoice(trimmedNarrator)) {
+      draft.narratorVoiceId = '';
+    }
+  } else if (nextModel === 'mimo-v2.5-tts') {
+    if (!trimmedVoice || !isMimoPresetVoice(trimmedVoice)) {
+      draft.defaultVoiceId = 'mimo_default';
+    }
+    if (trimmedNarrator && !isMimoPresetVoice(trimmedNarrator)) {
+      draft.narratorVoiceId = '';
+    }
+  }
+}
+
+const availableAudioFormatOptions = computed<InkSelectOption<AudioFormat>[]>(() => {
+  if (profileDraft.value?.backendType === 'mimo_tts') {
+    return AUDIO_FORMAT_OPTIONS.filter((opt) => opt.value === 'mp3' || opt.value === 'wav');
+  }
+  return AUDIO_FORMAT_OPTIONS;
+});
 
 function cancelProfileEdit(): void {
   profileDraft.value = null;
@@ -341,6 +418,11 @@ function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
   const pitch = parseClampedNumber(draft.pitch, 0, -12, 12);
   const narratorVoiceId = draft.narratorVoiceId.trim();
 
+  const format: AudioFormat =
+    draft.backendType === 'mimo_tts' && draft.format !== 'mp3' && draft.format !== 'wav'
+      ? 'mp3'
+      : draft.format;
+
   const base: TtsProfile = {
     id: draft.id,
     name: draft.name.trim() || `未命名 ${formatTtsBackendLabel(draft.backendType)} 方案`,
@@ -348,7 +430,7 @@ function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
     connectionId: draft.connectionId,
     defaultVoiceId: draft.defaultVoiceId.trim(),
     ...(narratorVoiceId ? { narratorVoiceId } : {}),
-    format: draft.format,
+    format,
     speed,
     volume,
     pitch,
@@ -368,6 +450,13 @@ function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
       latency: draft.fishLatency,
       normalize: draft.fishNormalize,
       emotionTags: draft.fishEmotionTags,
+    };
+  } else if (draft.backendType === 'mimo_tts') {
+    const styleInstruction = draft.mimoStyleInstruction.trim();
+    base.mimoTtsParams = {
+      model: draft.mimoModel,
+      ...(styleInstruction ? { styleInstruction } : {}),
+      emotionTags: draft.mimoEmotionTags,
     };
   } else if (draft.backendType === 'minimax') {
     const languageBoost = draft.minimaxLanguageBoost.trim();
@@ -772,9 +861,13 @@ onMounted(() => {
               ? 'alloy / coral / nova'
               : profileDraft.backendType === 'fish_audio'
                 ? 'Fish reference_id'
-                : profileDraft.backendType === 'minimax'
-                  ? 'MiniMax voice_id'
-                  : '可选标签（GPT-SoVITS 以参考音频为准）'
+                : profileDraft.backendType === 'mimo_tts'
+                  ? profileDraft.mimoModel === 'mimo-v2.5-tts-voicedesign'
+                    ? '自然语言音色描述（如：低沉沉稳的青年男声）'
+                    : 'mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe / Milo / Dean'
+                  : profileDraft.backendType === 'minimax'
+                    ? 'MiniMax voice_id'
+                    : '可选标签（GPT-SoVITS 以参考音频为准）'
           "
           data-ink-input="tts-profile-default-voice"
         />
@@ -786,7 +879,7 @@ onMounted(() => {
         />
         <InkSelect
           :model-value="profileDraft.format"
-          :options="AUDIO_FORMAT_OPTIONS"
+          :options="availableAudioFormatOptions"
           label="音频格式"
           data-ink-select="tts-profile-format"
           @update:model-value="(val) => { if (profileDraft) profileDraft.format = val as AudioFormat; }"
@@ -901,6 +994,37 @@ onMounted(() => {
               data-ink-switch="tts-fish-emotion-tags"
             />
           </div>
+        </template>
+
+        <!-- MiMo TTS -->
+        <template v-else-if="profileDraft.backendType === 'mimo_tts'">
+          <InkSelect
+            :model-value="profileDraft.mimoModel"
+            :options="MIMO_TTS_MODEL_OPTIONS"
+            label="模型标识"
+            data-ink-select="tts-mimo-model"
+            @update:model-value="(val) => handleMimoModelChange(val as MimoTtsModel)"
+          />
+          <InkTextarea
+            v-model="profileDraft.mimoStyleInstruction"
+            :label="
+              profileDraft.mimoModel === 'mimo-v2.5-tts-voicedesign'
+                ? '默认音色与风格描述（必填或由音色栏填写）'
+                : '默认风格与语气指令（可选）'
+            "
+            :rows="2"
+            :placeholder="
+              profileDraft.mimoModel === 'mimo-v2.5-tts-voicedesign'
+                ? '例如：温柔克制的青年女声，语速偏慢，带淡淡气声'
+                : '例如：克制温柔的叙事语气，语速自然平稳'
+            "
+            data-ink-input="tts-mimo-style"
+          />
+          <InkSwitch
+            v-model="profileDraft.mimoEmotionTags"
+            label="自动注入表现控制标签 (emotionTags)"
+            data-ink-switch="tts-mimo-emotion-tags"
+          />
         </template>
 
         <!-- MiniMax -->

@@ -1475,12 +1475,24 @@ watch(showFloatingCaption, (visible) => {
             </button>
 
             <button
+              v-if="audioPlayerState.status !== 'idle'"
               type="button"
               class="ink-vw-hbtn"
-              title="收起工作台（保留编辑草稿）"
-              aria-label="收起工作台"
+              title="最小化为纯按钮（保留编辑草稿）"
+              aria-label="最小化为纯按钮"
+              data-ink-action="vw-minimize-button"
+              @click="minimizeVoiceWorkbench('button')"
+            >
+              <SvgIcon name="headphones" :size="16" />
+            </button>
+
+            <button
+              type="button"
+              class="ink-vw-hbtn"
+              title="切换为迷你工作台（保留编辑草稿）"
+              aria-label="切换为迷你工作台"
               data-ink-action="vw-minimize"
-              @click="minimizeVoiceWorkbench()"
+              @click="minimizeVoiceWorkbench('mini')"
             >
               <SvgIcon name="minimize-2" :size="16" />
             </button>
@@ -2069,8 +2081,8 @@ watch(showFloatingCaption, (visible) => {
                       :model-value="currentEditDraftFor(seg).expressiveText"
                       :disabled="isAnalyzing"
                       :rows="2"
-                      label="表现控制文本（Fish Audio 可选）"
-                      placeholder="留空则按情绪自动添加标签；支持 [pause]、[sigh]、<whisper>...</whisper> 等 Fish 控制语法"
+                      label="表现控制文本（Fish Audio / MiMo 可选）"
+                      placeholder="留空则按情绪自动控制；Fish 支持 [pause]/<whisper>...</whisper>，MiMo 支持 (轻笑)/[pause]/[sniffles]"
                       data-ink-input="seg-expressive-text"
                       @update:model-value="
                         (val) =>

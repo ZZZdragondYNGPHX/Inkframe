@@ -179,7 +179,7 @@ export async function saveMessageData(context: STContext = getStContext()): Prom
 const audioFields = ['id', 'createdAt', 'path', 'cacheKey', 'storage', 'mimeType', 'extension', 'byteLength',
   'durationMs', 'profileId', 'backendType', 'voiceId', 'emotion', 'spokenTextSnapshot'] satisfies (keyof AudioCandidate)[];
 const scriptFields = ['version', 'mode', 'readingMode', 'sourceHash', 'createdAt', 'updatedAt', 'segments',
-  'id', 'index', 'kind', 'speaker', 'characterId', 'rawText', 'spokenText', 'expressiveText', 'emotion', 'direction',
+  'id', 'index', 'kind', 'speaker', 'characterId', 'rawText', 'spokenText', 'expressiveText', 'expressiveDialect', 'emotion', 'direction',
   'pauseAfterMs', 'startOffset', 'endOffset', 'candidates', 'selectedCandidateId', ...audioFields];
 
 function validateAudioCandidate(candidate: AudioCandidate): void {

@@ -18,6 +18,20 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 function invalid(rawDetail: string, httpStatus?: number): never {
   throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '提示词 API 响应无效，请查看错误原文', rawDetail, httpStatus });
 }
+function emptyContentError(rawDetail: string, httpStatus?: number, finishReason?: string, hasReasoning?: boolean): never {
+  const reason = finishReason?.trim().toLowerCase();
+  let userMessage: string;
+  if (reason && ['length', 'max_tokens', 'max_output_tokens'].includes(reason)) {
+    userMessage = hasReasoning
+      ? '模型思考已耗尽最大输出 Token，未输出正文；请调大最大输出 Token 或关闭模型思考后重试'
+      : '输出已达到最大输出 Token 上限且无正文（可能被模型思考耗尽），请调大最大输出 Token 或关闭模型思考后重试';
+  } else if (reason && ['content_filter', 'safety', 'prohibited_content', 'blocklist', 'recitation', 'spii', 'image_safety'].includes(reason)) {
+    userMessage = '提示词 API 因安全策略拦截了本次输出，未返回正文；请更换模型或调整内容后重试';
+  } else if (hasReasoning) {
+    userMessage = '模型仅返回思考内容、未输出正文，请调大最大输出 Token 或更换模型后重试';
+  } else return invalid(rawDetail, httpStatus);
+  throw new BackendError({ code: 'INVALID_RESPONSE', userMessage, rawDetail, httpStatus });
+}
 function responseReadError(error: unknown, httpStatus: number): never {
   if (error instanceof BackendError || (error instanceof Error && error.name === 'AbortError')) throw error;
   throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '服务响应处理失败', rawDetail: String(error), httpStatus, cause: error });
@@ -35,7 +49,10 @@ export function buildLlmConnectionPayload(options: LlmProxyOptions): Record<stri
   return { chat_completion_source: 'openai', model: connection.model, reverse_proxy: connection.baseUrl.replace(/\/+$/, ''), proxy_password: options.secret ?? '' };
 }
 
-interface LlmChunk { text: string; reasoning: string; finished: boolean }
+interface LlmChunk { text: string; reasoning: string; finished: boolean; finishReason?: string }
+function finishReasonOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined;
+}
 function stringContent(value: unknown, raw: string, httpStatus?: number): string {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') invalid(raw, httpStatus);
@@ -61,6 +78,7 @@ function responseChunk(value: unknown, raw: string, httpStatus?: number): LlmChu
   // and Gemini non-stream attaches `responseContent.parts` with `thought` blocks).
   if (Array.isArray(value.content)) {
     blocks(value.content);
+    result.finishReason = finishReasonOf(value.stop_reason);
   } else if (record(value.responseContent) && Array.isArray(value.responseContent.parts)) {
     blocks(value.responseContent.parts, true);
   } else if (Array.isArray(value.candidates) && value.candidates.length) {
@@ -70,37 +88,47 @@ function responseChunk(value: unknown, raw: string, httpStatus?: number): LlmChu
       if (!record(candidate.content)) invalid(raw, httpStatus);
       blocks(candidate.content.parts, true);
     }
-    result.finished = typeof candidate.finishReason === 'string' && !!candidate.finishReason;
+    result.finishReason = finishReasonOf(candidate.finishReason);
+    result.finished = !!result.finishReason;
   } else if (Array.isArray(value.choices) && value.choices.length) {
     const choice: unknown = value.choices[0];
     if (!record(choice)) invalid(raw, httpStatus);
     const delta = record(choice.delta) ? choice.delta : record(choice.message) ? choice.message : undefined;
     result.text = stringContent(delta?.content ?? choice.text, raw, httpStatus);
     result.reasoning = stringContent(delta?.reasoning_content ?? delta?.reasoning, raw, httpStatus);
+    result.finishReason = finishReasonOf(choice.finish_reason);
     result.finished = choice.finish_reason !== undefined && choice.finish_reason !== null;
   } else if (value.type === 'content_block_delta') {
     if (!record(value.delta)) invalid(raw, httpStatus);
     result.text = stringContent(value.delta.text, raw, httpStatus);
     result.reasoning = stringContent(value.delta.thinking, raw, httpStatus);
+    result.finishReason = finishReasonOf(value.delta.stop_reason);
     result.finished = value.delta.stop_reason != null;
-  } else if (value.type === 'message_stop' || value.type === 'message-end' || value.type === 'stream-end') {
+  } else if (value.type === 'message-end' || value.type === 'stream-end') {
+    if (record(value.delta)) result.finishReason = finishReasonOf(value.delta.finish_reason);
+    result.finished = true;
+  } else if (value.type === 'message_stop') {
     result.finished = true;
   } else if (value.type === 'message_delta') {
     if (!record(value.delta)) invalid(raw, httpStatus);
+    result.finishReason = finishReasonOf(value.delta.stop_reason);
     result.finished = value.delta.stop_reason != null;
   } else if (record(value.delta) && record(value.delta.message) && record(value.delta.message.content)) {
     result.text = stringContent(value.delta.message.content.text, raw, httpStatus);
+    result.finishReason = finishReasonOf(value.delta.finish_reason);
     result.finished = value.delta.finish_reason != null;
   } else if (record(value.message) && Array.isArray(value.message.content)) {
     blocks(value.message.content);
-  } else if (!['message_start', 'content_block_start', 'content_block_stop', 'ping', 'message-start', 'content-start', 'content-end'].includes(String(value.type)) && !value.usage) {
+  } else if (!['message_start', 'content_block_start', 'content_block_stop', 'ping', 'message-start', 'content-start', 'content-end'].includes(String(value.type))
+    && value.usage == null && value.usageMetadata == null
+    && !(Array.isArray(value.choices) && value.choices.length === 0 && value.object === 'chat.completion.chunk')) {
     invalid(raw, httpStatus);
   }
   return result;
 }
 export function contentFromResponse(value: unknown, raw: string, httpStatus?: number): string {
-  const { text, reasoning } = responseChunk(value, raw, httpStatus);
-  if (!text.trim()) invalid(raw, httpStatus);
+  const { text, reasoning, finishReason } = responseChunk(value, raw, httpStatus);
+  if (!text.trim()) emptyContentError(raw, httpStatus, finishReason, !!reasoning.trim());
   return reasoning ? `<think>${reasoning}</think>\n${text}` : text;
 }
 
@@ -114,6 +142,7 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
   let reasoning = '';
   let done = false;
   let finished = false;
+  let finishReason: string | undefined;
   const assembled = () => reasoning ? `<think>${reasoning}</think>\n${text}` : text;
   const consume = (block: string) => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
@@ -130,6 +159,7 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
     text += chunk.text;
     reasoning += chunk.reasoning;
     finished ||= chunk.finished;
+    if (chunk.finishReason) finishReason = chunk.finishReason;
     return true;
   };
   const abort = () => { void reader.cancel().catch(error => console.warn('SceneWeave LLM 流取消失败', String(error))); };
@@ -154,7 +184,7 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
       }
     }
     if (!done && !finished) invalid(`流式响应意外中断：${text || reasoning ? assembled() + buffer : rawResponse}`, response.status);
-    if (!text.trim()) invalid(rawResponse || '提示词 API 返回空内容', response.status);
+    if (!text.trim()) emptyContentError(rawResponse || '提示词 API 返回空内容', response.status, finishReason, !!reasoning.trim());
     if (done) await reader.cancel();
     return { text: assembled(), rawResponse };
   } catch (error) {

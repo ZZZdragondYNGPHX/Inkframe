@@ -20,6 +20,7 @@ import {
 } from '../backends/openai';
 import { resolveFishAudioEndpoint } from '../backends/tts/fishAudio';
 import { resolveGptSovitsEndpoint } from '../backends/tts/gptsovits';
+import { resolveMimoTtsEndpoint } from '../backends/tts/mimoTts';
 import { resolveMinimaxEndpoint } from '../backends/tts/minimax';
 import { resolveOpenAiTtsEndpoint } from '../backends/tts/openaiTts';
 import { fetchLlmModels, testLlmConnection } from '../st/llmProxy';
@@ -837,12 +838,13 @@ async function deleteImageConnection(conn: ImageConnection): Promise<void> {
   }
 }
 // ============================================================================
-// 5. TTS Connection Editor (OpenAI TTS / Fish Audio / MiniMax / GPT-SoVITS)
+// 5. TTS Connection Editor (OpenAI TTS / Fish Audio / MiMo TTS / MiniMax / GPT-SoVITS)
 // ============================================================================
 
 const TTS_DEFAULT_ENDPOINTS: Record<TtsBackendType, string> = {
   openai_tts: 'https://api.openai.com',
   fish_audio: 'https://api.fish.audio',
+  mimo_tts: 'https://api.xiaomimimo.com',
   minimax: 'https://api.minimax.chat',
   gptsovits: 'http://127.0.0.1:9880',
 };
@@ -850,6 +852,7 @@ const TTS_DEFAULT_ENDPOINTS: Record<TtsBackendType, string> = {
 const TTS_AUTO_APPEND_LABELS: Record<TtsBackendType, string> = {
   openai_tts: '自动补全 /v1/audio/speech',
   fish_audio: '自动补全 /v1/tts',
+  mimo_tts: '自动补全 /v1/chat/completions',
   minimax: '自动补全 /v1/t2a_v2',
   gptsovits: '自动补全 /tts',
 };
@@ -950,6 +953,7 @@ const ttsResolvedPreview = computed<{ ok: boolean; text: string }>(() => {
     let url = '';
     if (previewConn.type === 'openai_tts') url = resolveOpenAiTtsEndpoint(previewConn);
     else if (previewConn.type === 'fish_audio') url = resolveFishAudioEndpoint(previewConn);
+    else if (previewConn.type === 'mimo_tts') url = resolveMimoTtsEndpoint(previewConn);
     else if (previewConn.type === 'minimax') url = resolveMinimaxEndpoint(previewConn);
     else url = resolveGptSovitsEndpoint(previewConn);
     return { ok: true, text: url };
@@ -1677,7 +1681,7 @@ const isInSubPage = computed(() =>
           compact
           icon="headphones"
           title="暂无语音 TTS 渠道"
-          description="支持 OpenAI 兼容 TTS、Fish Audio、MiniMax Speech 与本地 GPT-SoVITS。"
+          description="支持 OpenAI 兼容 TTS、Fish Audio、MiMo TTS、MiniMax Speech 与本地 GPT-SoVITS。"
         >
           <InkButton variant="primary" size="sm" @click="startCreateTts('openai_tts')">
             <SvgIcon name="plus" :size="14" />

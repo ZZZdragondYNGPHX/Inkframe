@@ -1,5 +1,5 @@
 import type { ImageDimensions, VisualReference } from '../core/types';
-import { bytesToBase64, isServerImagePath } from '../st/files';
+import { bytesToBase64, containsInlineAudio, isServerImagePath } from '../st/files';
 import { sanitizeSecrets } from '../state/secrets';
 import { unpackNaiResponse } from './naiUnpack';
 import { BackendError, type ResolvedVisualReference, type UnpackedImage } from './types';
@@ -129,20 +129,65 @@ function imageSummary(data: string | Uint8Array, mime?: string) {
   return { __inkframeImageRedacted: true, mimeType, byteLength, digest: (hash >>> 0).toString(16).padStart(8, '0') };
 }
 
+interface DebugUsage { [key: string]: number | DebugUsage }
+const safeUsageKey = /^(?!constructor$|prototype$|__proto__$)[a-z][a-z0-9_]{0,47}$/i;
+function isDebugObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function mergeDebugUsage(value: Record<string, unknown>, usage?: DebugUsage, nested = false): DebugUsage | undefined {
+  for (const [key, item] of Object.entries(value)) {
+    if (!safeUsageKey.test(key)) continue;
+    let stat: number | DebugUsage | undefined;
+    if (typeof item === 'number' && Number.isFinite(item)) stat = item;
+    else if (!nested && isDebugObject(item)) {
+      const previous = usage?.[key];
+      stat = mergeDebugUsage(item, typeof previous === 'object' ? previous : undefined, true);
+    }
+    if (stat !== undefined) {
+      usage ??= Object.create(null) as DebugUsage;
+      usage[key] = stat;
+    }
+  }
+  return usage;
+}
+
 // Errors and imported log values can still contain SSE without the provider's assembled response.
 function reassembleDebugSse(raw: string) {
   const fragments = new Map<string, string[]>();
   let frameCount = 0;
   let fragmentCount = 0, hasUnknownFrame = false;
-  function collect(key: string, value: unknown) {
-    if (typeof value !== 'string') return value;
-    const channel = !key || /^(?:content|delta|chunk|fragment|output_text)$/.test(key) ? 'text'
-      : key === 'reasoning_content' || key === 'thinking' ? 'reasoning' : key;
-    if (!/^(?:text|reasoning|url|image_url|data|b64_json|base64|reply)$/.test(channel)) return value;
+  let finishReason: string | undefined, usage: DebugUsage | undefined, errorCode: string | number | undefined;
+  function append(channel: string, value: string) {
     if (!fragments.has(channel)) fragments.set(channel, []);
     fragments.get(channel)!.push(value);
     fragmentCount++;
-    return value;
+  }
+  function collect(key: string, value: unknown) {
+    if (typeof value !== 'string') return;
+    const channel = !key || /^(?:content|delta|chunk|fragment|output_text)$/.test(key) ? 'text'
+      : key === 'reasoning_content' || key === 'thinking' ? 'reasoning' : key;
+    if (!/^(?:text|reasoning|url|image_url|data|b64_json|base64|reply)$/.test(channel)) return;
+    append(channel, value);
+  }
+  function visit(key: string, value: unknown, depth = 0): void {
+    if (depth > 64) return;
+    if (key === 'usage' || key === 'usageMetadata') {
+      if (isDebugObject(value)) usage = mergeDebugUsage(value, usage);
+    } else if (depth === 1 && key === 'error') {
+      if (typeof value === 'string') append('error', value);
+      if (!isDebugObject(value)) return;
+      if (typeof value.message === 'string') append('error', value.message);
+      for (const code of [value.code, value.type, value.status]) {
+        if ((typeof code === 'string' && /^[a-z0-9_.:-]{1,48}$/i.test(code)) || (typeof code === 'number' && Number.isFinite(code))) {
+          errorCode = code;
+          break;
+        }
+      }
+    } else if (value && typeof value === 'object') {
+      for (const [name, item] of Object.entries(value)) visit(name, item, depth + 1);
+    } else if (key === 'finish_reason' || key === 'finishReason' || key === 'stop_reason') {
+      if (typeof value === 'string' && value.trim() && /^[a-z0-9_ -]{1,40}$/i.test(value)) finishReason = value;
+    } else collect(key, value);
   }
   // An interrupted stream can start with an error label on the first data line.
   const stream = raw.replace(/^(?![ \t]*data:)[^\r\n]*?[：:][ \t]*(?=data:(?!image\/))/i, '');
@@ -152,7 +197,7 @@ function reassembleDebugSse(raw: string) {
     frameCount++;
     if (/^\s*[[{"]/.test(data)) {
       const before = fragmentCount;
-      try { JSON.parse(data, collect); }
+      try { visit('', JSON.parse(data)); }
       catch {
         // A dropped connection can cut a string or its enclosing object short.
         for (const field of data.matchAll(/"(\w+)"\s*:\s*"((?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)/g)) {
@@ -164,9 +209,10 @@ function reassembleDebugSse(raw: string) {
     }
     collect('', data);
   }
-  if (frameCount < 2 || (!hasUnknownFrame && fragmentCount === fragments.size)) return;
+  if (frameCount < 2 || (!hasUnknownFrame && fragmentCount === fragments.size && !finishReason && !usage && errorCode === undefined && !fragments.has('error'))) return;
   return { __inkframeSseRedacted: true, frameCount, byteLength: new TextEncoder().encode(raw).length,
-    ...Object.fromEntries([...fragments].map(([key, parts]) => [key, parts.join('')])) };
+    ...Object.fromEntries([...fragments].map(([key, parts]) => [key, parts.join('')])),
+    ...(finishReason ? { finishReason } : {}), ...(usage ? { usage } : {}), ...(errorCode !== undefined ? { errorCode } : {}) };
 }
 
 export function sanitizeDebugValue(value: unknown): unknown {
@@ -199,8 +245,13 @@ export function sanitizeDebugValue(value: unknown): unknown {
       }
       text = text.replace(/data:(image\/(?:png|jpe?g|webp));base64,([a-z0-9+/\s]+={0,2})/gi,
         (_, mime: string, data: string) => JSON.stringify(imageSummary(data, mime)))
+        .replace(/data:audio\/[^,\s]+,[a-z0-9+/\s%]*={0,2}/gi, '[audio]')
         .replace(/(?:iVBORw0KGgo|\/9j\/|UklGR)[A-Za-z0-9+/]*={0,2}/g, data => JSON.stringify(imageSummary(data)));
-      return frame ? text.replace(/[A-Za-z0-9+/]{128,}={0,2}/g, data => JSON.stringify(imageSummary(data))) : text;
+      if (frame) {
+        text = text.replace(/[A-Za-z0-9+/]{128,}={0,2}/g, data => JSON.stringify(imageSummary(data)));
+        if (containsInlineAudio(text)) return '[audio]';
+      }
+      return text;
     }
     if (!entry || typeof entry !== 'object') return entry;
     if (entry instanceof Uint8Array) return imageSummary(entry);

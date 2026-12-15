@@ -7,10 +7,10 @@ import { findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { isVisibleMessage } from '../core/continuity';
 import { stripThinkBlocks } from '../core/promptProtocol';
 import { cleanMessageText } from '../core/textCleaner';
-import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, DebugLogLlmDetail, SpeechEmotion, SpeechSegment, TtsProfile,
+import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, DebugLogLlmDetail, ExpressiveTextDialect, SpeechEmotion, SpeechSegment, TtsProfile,
   TtsReadingMode, TtsScriptMode, VoiceScript } from '../core/types';
 import { buildRuleVoiceScript, buildVoiceDirectorMessages, computeVoiceSourceHash, filterPlayableSegments, parseVoiceDirectorResponse,
-  resolveFishDirectorModels, resolveVoiceForSegment } from '../core/voiceScript';
+  resolveDirectorVoiceGuidance, resolveVoiceForSegment } from '../core/voiceScript';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import { assertNoInlineAudio, containsInlineAudio, isServerAudioPath, uploadAudio } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
@@ -182,8 +182,8 @@ async function persist(floor: Floor, mutate: () => void, options: {
   await writeMessage(floor, () => {
     const bucket = getMessageBucket(message, swipeId);
     const previous = bucket?.voice;
-    const snapshot = segment && { characterId: undefined, direction: undefined, expressiveText: undefined, pauseAfterMs: undefined,
-      ...segment, candidates: [...segment.candidates] };
+    const snapshot = segment && { characterId: undefined, direction: undefined, expressiveText: undefined,
+      expressiveDialect: undefined, pauseAfterMs: undefined, ...segment, candidates: [...segment.candidates] };
     const updatedAt = previous?.updatedAt;
     rollback = () => {
       if (!previous) clearMessageVoiceScript(message, swipeId);
@@ -399,8 +399,8 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
       const previousContext = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText.slice(-1200) : undefined;
       const profiles = settings.ttsProfiles ?? [];
       const activeProfile = profiles.find(profile => profile.id === settings.activeTtsProfileId);
-      const messages = buildVoiceDirectorMessages({ ...params, previousContext, extraRules: settings.ttsDirectorExtraRules,
-        fishAudioModels: resolveFishDirectorModels({ activeProfile, profiles, characters: params.characters }) });
+      const guidance = resolveDirectorVoiceGuidance({ activeProfile, profiles, characters: params.characters });
+      const messages = buildVoiceDirectorMessages({ ...params, previousContext, extraRules: settings.ttsDirectorExtraRules, guidance });
       const llmDetail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream,
         messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
           ? { ...item, content: '[audio]' } : item) };
@@ -420,7 +420,7 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
         updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail });
         const { thinkContent } = stripThinkBlocks(result.text);
         llmDetail.thinkContent = containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent);
-        const parsed = parseVoiceDirectorResponse(result.text, params);
+        const parsed = parseVoiceDirectorResponse(result.text, { ...params, expressiveDialect: guidance?.dialect });
         llmDetail.parsedDraft = containsInlineAudio(JSON.stringify(parsed)) ? '[audio]' : parsed;
         return parsed;
       });
@@ -449,8 +449,9 @@ function getProfileConnection(profile: TtsProfile) {
     item => item.id === profile.connectionId && item.type === profile.backendType);
   if (!connection || !connection.endpoint.trim()) throw new Error('请为语音方案配置匹配的连接');
   ttsEndpoint(connection, '');
-  if ((connection.type === 'minimax' || connection.type === 'fish_audio')
+  if ((connection.type === 'minimax' || connection.type === 'fish_audio' || connection.type === 'mimo_tts')
     && !readVerifiedConnectionSecret(ttsSecretKey(connection.type, connection.id)).trim()) {
+    if (connection.type === 'mimo_tts') throw new Error('请填写 MiMo API 密钥');
     throw new Error(connection.type === 'minimax' ? '请填写 MiniMax 密钥' : '请填写 Fish Audio 密钥');
   }
   return connection;
@@ -458,7 +459,7 @@ function getProfileConnection(profile: TtsProfile) {
 
 interface SpeechRequest {
   profile: TtsProfile; characterVoice?: CharacterVoiceConfig; voiceId?: string; emotion: SpeechEmotion;
-  text: string; expressiveText?: string; direction?: string; segmentId?: string;
+  text: string; expressiveText?: string; expressiveDialect?: ExpressiveTextDialect; direction?: string; segmentId?: string;
 }
 type TtsDetail = NonNullable<DebugLogEntry['ttsDetail']>;
 async function synthesize<T>(target: Target, request: SpeechRequest, signal: AbortSignal,
@@ -485,6 +486,7 @@ interface SegmentSynthesisInput {
   direction?: string;
   spokenText: string;
   expressiveText?: string;
+  expressiveDialect?: ExpressiveTextDialect;
 }
 function snapshotSegmentInput(segment: SpeechSegment): SegmentSynthesisInput {
   return {
@@ -495,6 +497,7 @@ function snapshotSegmentInput(segment: SpeechSegment): SegmentSynthesisInput {
     direction: segment.direction,
     spokenText: segment.spokenText,
     expressiveText: segment.expressiveText,
+    expressiveDialect: segment.expressiveDialect,
   };
 }
 function matchesSegmentInput(segment: SpeechSegment, input: SegmentSynthesisInput): boolean {
@@ -504,7 +507,8 @@ function matchesSegmentInput(segment: SpeechSegment, input: SegmentSynthesisInpu
     segment.emotion === input.emotion &&
     segment.direction === input.direction &&
     segment.spokenText === input.spokenText &&
-    segment.expressiveText === input.expressiveText;
+    segment.expressiveText === input.expressiveText &&
+    segment.expressiveDialect === input.expressiveDialect;
 }
 
 async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegment, input: SegmentSynthesisInput,
@@ -562,8 +566,10 @@ export async function synthesizeSegmentAudio(messageId: number, swipeId: string,
     if (!canSynthesize(options.allowSynthesize)) throw synthesisDisabled();
     const input = snapshotSegmentInput(segment);
     const voice = resolveVoiceForSegment({ segment, profile: getProfile(), profiles: settings.ttsProfiles ?? [], characters: characters() });
-    return synthesize(floor, { ...voice, text: input.spokenText, expressiveText: input.expressiveText, segmentId, emotion: input.emotion,
-      direction: input.direction }, signal, (result, detail) => storeAudio(floor, script, segment, input, result, detail, signal));
+    return synthesize(floor, {
+      ...voice, segmentId, emotion: input.emotion, direction: input.direction, text: input.spokenText,
+      expressiveText: input.expressiveText, expressiveDialect: input.expressiveDialect,
+    }, signal, (result, detail) => storeAudio(floor, script, segment, input, result, detail, signal));
   }, options.signal, segmentId);
   if (options.forceRegenerate) {
     const active = currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId));
@@ -761,7 +767,7 @@ const segmentPatchFields = ['speaker', 'characterId', 'spokenText', 'expressiveT
 type SegmentPatch = Partial<Pick<SpeechSegment, typeof segmentPatchFields[number]>>;
 export async function updateSpeechSegment(messageId: number, swipeId: string, segmentId: string, patch: SegmentPatch): Promise<void> {
   const floor = locate(messageId, swipeId), { script, segment } = getSegment(floor, segmentId);
-  const changes: SegmentPatch = {};
+  const changes: SegmentPatch & Pick<SpeechSegment, 'expressiveDialect'> = {};
   for (const key of segmentPatchFields) {
     if (Object.hasOwn(patch, key)) Object.assign(changes, { [key]: patch[key] });
   }
@@ -769,6 +775,7 @@ export async function updateSpeechSegment(messageId: number, swipeId: string, se
   if (Object.hasOwn(changes, 'expressiveText')) {
     if (changes.expressiveText !== undefined && typeof changes.expressiveText !== 'string') throw new Error('expressiveText 必须是文本');
     changes.expressiveText = changes.expressiveText?.trim() || undefined;
+    changes.expressiveDialect = changes.expressiveText ? 'manual' : undefined;
   }
   if (Object.hasOwn(changes, 'direction')) {
     if (changes.direction !== undefined && typeof changes.direction !== 'string') throw new Error('表演指导必须是文本');
@@ -790,8 +797,9 @@ export async function updateSpeechSegment(messageId: number, swipeId: string, se
     await persist(floor, () => {
       if (changes.spokenText !== undefined && changes.spokenText !== segment.spokenText && !Object.hasOwn(changes, 'expressiveText')) {
         changes.expressiveText = undefined;
+        changes.expressiveDialect = undefined;
       }
-      const keys = Object.keys(changes) as Array<keyof SegmentPatch>;
+      const keys = Object.keys(changes) as Array<keyof typeof changes>;
       if (keys.some(key => key !== 'pauseAfterMs' && changes[key] !== segment[key])) {
         invalidateSegment(floor, segmentId);
         selectAudioCandidate(segment, null);

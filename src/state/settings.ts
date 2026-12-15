@@ -5,7 +5,7 @@ import { ttsEndpoint } from '../backends/tts/types';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { AUDIO_FORMATS, FISH_AUDIO_MODELS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES,
+import { AUDIO_FORMATS, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES,
   type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
@@ -128,7 +128,7 @@ export function assertNoWorkflowImages(json: string): void {
 
 function ttsProfile(entry: unknown): RecordValue {
   const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'defaultVoiceId', 'narratorVoiceId', 'format',
-    'speed', 'volume', 'pitch', 'openaiTtsParams', 'fishAudioParams', 'minimaxParams', 'gptsovitsParams'], '语音方案');
+    'speed', 'volume', 'pitch', 'openaiTtsParams', 'fishAudioParams', 'mimoTtsParams', 'minimaxParams', 'gptsovitsParams'], '语音方案');
   oneOf(row.backendType, TTS_BACKEND_TYPES, 'backendType');
   oneOf(row.format, AUDIO_FORMATS, 'format');
   text(row.connectionId, 'connectionId');
@@ -150,6 +150,13 @@ function ttsProfile(entry: unknown): RecordValue {
     if (params.latency !== undefined) oneOf(params.latency, ['normal', 'balanced'], 'latency');
     for (const key of ['normalize', 'emotionTags']) if (params[key] !== undefined) bool(params[key], key);
     row.fishAudioParams = params;
+  }
+  if (row.mimoTtsParams !== undefined) {
+    const params = pick(row.mimoTtsParams, ['model', 'styleInstruction', 'emotionTags'], 'MiMo TTS 参数');
+    oneOf(params.model, MIMO_TTS_MODELS, 'MiMo TTS 模型');
+    optionalText(params, 'styleInstruction');
+    if (params.emotionTags !== undefined) bool(params.emotionTags, 'emotionTags');
+    row.mimoTtsParams = params;
   }
   if (row.minimaxParams !== undefined) {
     const params = pick(row.minimaxParams, ['model', 'sampleRate', 'bitrate', 'languageBoost'], 'MiniMax 参数');

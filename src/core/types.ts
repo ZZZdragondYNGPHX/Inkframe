@@ -14,11 +14,18 @@ export type StyleModeScope = 'all' | WorkflowMode;
 export type PromptMode = 'tags' | 'hybrid' | 'natural';
 export type SizePreset = 'portrait' | 'landscape' | 'square' | 'custom';
 
-export const TTS_BACKEND_TYPES = ['openai_tts', 'fish_audio', 'minimax', 'gptsovits'] as const;
+export const TTS_BACKEND_TYPES = ['openai_tts', 'fish_audio', 'mimo_tts', 'minimax', 'gptsovits'] as const;
 export type TtsBackendType = typeof TTS_BACKEND_TYPES[number];
 export const FISH_AUDIO_MODELS = ['s3-pro-free', 's3-pro', 'drama-3'] as const;
 export type FishAudioModel = typeof FISH_AUDIO_MODELS[number];
 export const DEFAULT_FISH_AUDIO_MODEL: FishAudioModel = 's3-pro-free';
+export const MIMO_TTS_MODELS = ['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign'] as const;
+export type MimoTtsModel = typeof MIMO_TTS_MODELS[number];
+export const DEFAULT_MIMO_TTS_MODEL: MimoTtsModel = 'mimo-v2.5-tts';
+export const MIMO_TTS_PRESET_VOICES = [
+  'mimo_default', '冰糖', '茉莉', '苏打', '白桦', 'Mia', 'Chloe', 'Milo', 'Dean',
+] as const;
+export type ExpressiveTextDialect = 'fish_audio' | 'mimo_tts' | 'manual';
 export const SPEECH_EMOTIONS = ['neutral', 'happy', 'sad', 'angry', 'fear', 'whisper', 'excited', 'tender', 'sarcastic'] as const;
 export type SpeechEmotion = typeof SPEECH_EMOTIONS[number];
 export type SpeechSegmentKind = 'dialogue' | 'narration' | 'thought';
@@ -52,9 +59,10 @@ interface TtsConnectionBase {
 }
 export interface OpenAiTtsConnection extends TtsConnectionBase { type: 'openai_tts' }
 export interface FishAudioConnection extends TtsConnectionBase { type: 'fish_audio' }
+export interface MimoTtsConnection extends TtsConnectionBase { type: 'mimo_tts' }
 export interface MinimaxTtsConnection extends TtsConnectionBase { type: 'minimax'; groupId?: string }
 export interface GptSovitsConnection extends TtsConnectionBase { type: 'gptsovits' }
-export type TtsConnection = OpenAiTtsConnection | FishAudioConnection | MinimaxTtsConnection | GptSovitsConnection;
+export type TtsConnection = OpenAiTtsConnection | FishAudioConnection | MimoTtsConnection | MinimaxTtsConnection | GptSovitsConnection;
 
 export interface TtsProfile {
   id: string;
@@ -69,6 +77,7 @@ export interface TtsProfile {
   pitch?: number;
   openaiTtsParams?: { model: string; instructions?: string; extraBodyJson?: string };
   fishAudioParams?: { model: FishAudioModel; latency?: 'normal' | 'balanced'; normalize?: boolean; emotionTags?: boolean };
+  mimoTtsParams?: { model: MimoTtsModel; styleInstruction?: string; emotionTags?: boolean };
   minimaxParams?: { model: string; sampleRate?: number; bitrate?: number; languageBoost?: string };
   gptsovitsParams?: {
     textLang: string;
@@ -555,6 +564,7 @@ export interface SpeechSegment {
   rawText: string;
   spokenText: string;
   expressiveText?: string;
+  expressiveDialect?: ExpressiveTextDialect;
   emotion: SpeechEmotion;
   direction?: string;
   pauseAfterMs?: number;

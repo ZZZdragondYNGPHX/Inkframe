@@ -4306,6 +4306,107 @@
   border-color: var(--ink-warning-border);
 }
 
+.ink-mini-player--button {
+  left: auto;
+  right: 20px;
+  bottom: calc(74px + var(--ink-safe-bottom));
+  transform: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  gap: 0;
+  border-radius: 50%;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+}
+
+.ink-mini-player--positioned {
+  right: auto;
+  bottom: auto;
+  transform: none;
+}
+
+.ink-mini-player--dragging {
+  cursor: grabbing;
+  user-select: none;
+  transition: none;
+}
+
+.ink-mini-player--dragging .ink-mp-header,
+.ink-mini-player--dragging .ink-mp-fab-btn {
+  cursor: grabbing;
+}
+
+.ink-mp-fab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-text-primary);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition:
+    background-color var(--ink-duration-fast) var(--ink-ease),
+    color var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-mp-fab-btn:hover {
+  background: var(--ink-bg-hover);
+  color: var(--ink-accent);
+}
+
+.ink-mp-fab-dot {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink-text-muted);
+  border: 2px solid var(--ink-bg-base);
+  pointer-events: none;
+}
+
+.ink-mp-fab-dot--playing {
+  background: var(--ink-accent);
+  box-shadow: 0 0 0 2px var(--ink-accent-soft);
+  animation: ink-mp-fab-pulse 1.8s ease-in-out infinite;
+}
+
+.ink-mp-fab-dot--loading {
+  background: var(--ink-accent);
+  opacity: 0.72;
+}
+
+.ink-mp-fab-dot--error {
+  background: var(--ink-danger);
+}
+
+.ink-mp-fab-dot--blocked {
+  background: var(--ink-warning);
+}
+
+@keyframes ink-mp-fab-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.78;
+  }
+}
+
 .ink-mp-banner {
   display: flex;
   align-items: center;
@@ -4341,6 +4442,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .ink-mp-meta {
@@ -4537,6 +4641,22 @@
     width: calc(100vw - 24px);
     bottom: calc(74px + var(--ink-safe-bottom));
     padding: 9px 12px;
+  }
+
+  .ink-mini-player--button {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    left: auto;
+    right: 20px;
+    bottom: calc(74px + var(--ink-safe-bottom));
+    transform: none;
+  }
+
+  .ink-mini-player--positioned {
+    right: auto;
+    bottom: auto;
+    transform: none;
   }
 
   .ink-mp-icon-btn {

@@ -28,6 +28,7 @@ export function formatBackendLabel(backend: BackendType): string {
 export function formatTtsBackendLabel(backend: TtsBackendType): string {
   if (backend === 'openai_tts') return 'OpenAI 兼容 TTS';
   if (backend === 'fish_audio') return 'Fish Audio';
+  if (backend === 'mimo_tts') return 'MiMo TTS';
   if (backend === 'minimax') return 'MiniMax Speech';
   return 'GPT-SoVITS';
 }
