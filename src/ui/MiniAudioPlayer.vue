@@ -10,15 +10,17 @@ import {
   setPlaybackRate,
   stop,
 } from '../audio/player';
+import { MissingVoiceScriptError } from '../state/voicePipeline';
 import { SvgIcon, useToast } from './components';
 import { jumpToChatMessage } from './studioState';
 import { closeSettings, formatSpeechEmotionLabel } from './uiState';
+import { openVoiceWorkbench, voiceWorkbenchState } from './voiceWorkbenchState';
 
 const toast = useToast();
 
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const;
 
-const isVisible = computed(() => audioPlayerState.status !== 'idle');
+const isVisible = computed(() => audioPlayerState.status !== 'idle' && !voiceWorkbenchState.open);
 const isPlaying = computed(() => audioPlayerState.status === 'playing');
 const isLoading = computed(() => audioPlayerState.status === 'loading');
 const isError = computed(() => audioPlayerState.status === 'error');
@@ -61,18 +63,32 @@ function formatTime(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+async function safeResume(): Promise<void> {
+  try {
+    await resume();
+  } catch (error) {
+    if (error instanceof MissingVoiceScriptError) {
+      toast.info(error.message);
+      return;
+    }
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      toast.error(`继续播放失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
 function handleTogglePlay(): void {
   if (audioPlayerState.status === 'playing' || audioPlayerState.status === 'loading') {
     pause();
     return;
   }
   if (audioPlayerState.status === 'paused') {
-    void resume();
+    void safeResume();
   }
 }
 
 function handleResumeAutoplay(): void {
-  void resume();
+  void safeResume();
 }
 
 function handlePrev(): void {
@@ -104,6 +120,14 @@ function handleJumpToFloor(): void {
   if (!canJumpToFloor.value || audioPlayerState.messageId === null) return;
   closeSettings();
   if (!jumpToChatMessage(audioPlayerState.messageId)) {
+    toast.info('当前页面未找到对应楼层');
+  }
+}
+
+function handleOpenWorkbench(): void {
+  if (!canJumpToFloor.value || audioPlayerState.messageId === null) return;
+  closeSettings();
+  if (!openVoiceWorkbench(audioPlayerState.messageId)) {
     toast.info('当前页面未找到对应楼层');
   }
 }
@@ -171,6 +195,18 @@ function handleStop(): void {
           {{ audioPlayerState.currentText || (isLoading ? '正在合成音频…' : '准备播报') }}
         </span>
       </div>
+
+      <button
+        v-if="canJumpToFloor"
+        type="button"
+        class="ink-mp-icon-btn"
+        title="打开配音工作台"
+        aria-label="打开配音工作台"
+        data-ink-action="player-open-workbench"
+        @click="handleOpenWorkbench"
+      >
+        <SvgIcon name="headphones" :size="14" />
+      </button>
 
       <button
         v-if="canJumpToFloor"

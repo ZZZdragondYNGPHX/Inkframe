@@ -54,7 +54,13 @@ export type IconName =
   | 'skip-forward'
   | 'mic'
   | 'headphones'
-  | 'music';
+  | 'music'
+  | 'sun'
+  | 'moon'
+  | 'lock'
+  | 'unlock'
+  | 'subtitles'
+  | 'minimize-2';
 
 type SvgNode =
   | { tag: 'path'; d: string; fill?: string }
@@ -336,6 +342,41 @@ const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
     { tag: 'path', d: 'M9 18V5l12-2v13' },
     { tag: 'circle', cx: 6, cy: 18, r: 3 },
     { tag: 'circle', cx: 18, cy: 16, r: 3 },
+  ],
+  sun: [
+    { tag: 'circle', cx: 12, cy: 12, r: 4 },
+    { tag: 'path', d: 'M12 2v2' },
+    { tag: 'path', d: 'M12 20v2' },
+    { tag: 'path', d: 'm4.93 4.93 1.41 1.41' },
+    { tag: 'path', d: 'm17.66 17.66 1.41 1.41' },
+    { tag: 'path', d: 'M2 12h2' },
+    { tag: 'path', d: 'M20 12h2' },
+    { tag: 'path', d: 'm6.34 17.66-1.41 1.41' },
+    { tag: 'path', d: 'm19.07 4.93-1.41 1.41' },
+  ],
+  moon: [
+    { tag: 'path', d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' },
+  ],
+  lock: [
+    { tag: 'rect', x: 3, y: 11, width: 18, height: 11, rx: 2, ry: 2 },
+    { tag: 'path', d: 'M7 11V7a5 5 0 0 1 10 0v4' },
+  ],
+  unlock: [
+    { tag: 'rect', x: 3, y: 11, width: 18, height: 11, rx: 2, ry: 2 },
+    { tag: 'path', d: 'M7 11V7a5 5 0 0 1 9.9-1' },
+  ],
+  subtitles: [
+    { tag: 'rect', x: 2, y: 5, width: 20, height: 14, rx: 2, ry: 2 },
+    { tag: 'path', d: 'M6 15h4' },
+    { tag: 'path', d: 'M14 15h4' },
+    { tag: 'path', d: 'M6 11h2' },
+    { tag: 'path', d: 'M12 11h6' },
+  ],
+  'minimize-2': [
+    { tag: 'polyline', points: '4 14 10 14 10 20' },
+    { tag: 'polyline', points: '20 10 14 10 14 4' },
+    { tag: 'line', x1: 14, y1: 10, x2: 21, y2: 3 },
+    { tag: 'line', x1: 3, y1: 21, x2: 10, y2: 14 },
   ],
 };
 </script>

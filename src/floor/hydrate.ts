@@ -5,9 +5,8 @@ import type {
   ShotSpec,
   StoryboardPage,
   TextAnchor,
-  VoiceScript,
 } from '../core/types';
-import { audioPlayerState, pause, resume } from '../audio/player';
+import { audioPlayerState } from '../audio/player';
 import { resolveAnchor } from '../core/anchor';
 import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText } from '../core/domText';
@@ -26,26 +25,20 @@ import {
 import type { FloorActionHandlers } from '../state/pipelineContract';
 import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/runtime';
 import { chatSettings, settings } from '../state/settings';
-import {
-  expandedVoiceFloors,
-  isVoiceScriptStale,
-  playMessageVoice,
-  voiceRuntimeEntries,
-} from '../state/voicePipeline';
+import { voiceRuntimeEntries } from '../state/voicePipeline';
 import { useToast } from '../ui/components';
 import { createShadowHost, ensureHostStyles, type ShadowHostHandle } from '../ui/shadow';
 import type {
   IllustrationStudioAdvancedSection,
   IllustrationStudioTabId,
 } from '../ui/studioState';
+import { openVoiceWorkbench, voiceWorkbenchState } from '../ui/voiceWorkbenchState';
 import {
   ensureMessageActionButtons,
-  setVoiceButtonActive,
-  setVoiceTheaterButtonActive,
+  setVoiceWorkbenchButtonActive,
 } from './actionButton';
 import ComicPageCard from './ComicPageCard.vue';
 import IllustrationCard, { type SemanticDriftInfo } from './IllustrationCard.vue';
-import VoiceTheaterCard from './VoiceTheaterCard.vue';
 import {
   closeLightboxIfMatches,
   lightboxState,
@@ -111,25 +104,6 @@ interface HydratedFloorRef {
   swipeId: string;
   mesEl: HTMLElement;
   message: STMessage;
-}
-
-interface ReactiveVoiceCardState {
-  chatId: string;
-  messageId: number;
-  swipeId: string;
-  script: VoiceScript | null;
-  stale: boolean;
-  expanded: boolean;
-}
-
-interface MountedVoiceCardRecord {
-  chatId: string;
-  messageId: number;
-  swipeId: string;
-  mesEl: HTMLElement;
-  hostHandle: ShadowHostHandle;
-  app: App<Element>;
-  state: ReactiveVoiceCardState;
 }
 
 const PARAGRAPH_BLOCK_TAGS = new Set([
@@ -257,16 +231,6 @@ function cloneStoryboardPage(page: StoryboardPage): StoryboardPage {
   };
 }
 
-function cloneVoiceScript(script: VoiceScript): VoiceScript {
-  return {
-    ...script,
-    segments: script.segments.map((segment) => ({
-      ...segment,
-      candidates: segment.candidates.map((candidate) => ({ ...candidate })),
-    })),
-  };
-}
-
 function getParagraphBlocks(mesText: HTMLElement): HTMLElement[] {
   const blocks: HTMLElement[] = [];
   for (const child of Array.from(mesText.children)) {
@@ -315,7 +279,6 @@ function removeStrayCardHosts(
   container: HTMLElement,
   ownedHosts: Set<HTMLElement>,
   ownedComicHosts: Set<HTMLElement>,
-  ownedVoiceHost: HTMLElement | null = null,
 ): void {
   const existingHosts = container.querySelectorAll<HTMLElement>('[data-inkframe-card-id]');
   for (const host of existingHosts) {
@@ -331,9 +294,7 @@ function removeStrayCardHosts(
   }
   const existingVoiceHosts = container.querySelectorAll<HTMLElement>('[data-inkframe-voice-card-id]');
   for (const host of existingVoiceHosts) {
-    if (host !== ownedVoiceHost) {
-      host.remove();
-    }
+    host.remove();
   }
 }
 
@@ -349,7 +310,6 @@ function toComicPlanningPhase(
 export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrator {
   const messageEntries = new Map<number, MessageMountEntry>();
   const hydratedFloors = new Map<number, HydratedFloorRef>();
-  const voiceCards = new Map<number, MountedVoiceCardRecord>();
   const toast = useToast();
   let activeChatId: string | null = null;
   let stopVoiceWatch: (() => void) | null = null;
@@ -357,116 +317,23 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     toast.error(error instanceof Error ? error.message : String(error));
   };
 
-  function unmountVoiceCard(messageId: number): void {
-    const record = voiceCards.get(messageId);
-    if (!record) return;
-    record.app.unmount();
-    record.hostHandle.dispose();
-    record.hostHandle.host.remove();
-    voiceCards.delete(messageId);
-  }
-
-  function hasActiveVoiceRuntime(chatId: string, messageId: number, swipeId: string): boolean {
-    for (const entry of voiceRuntimeEntries.values()) {
-      if (
-        entry.chatId === chatId &&
-        entry.messageId === messageId &&
-        entry.swipeId === swipeId
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function isFloorActiveInPlayer(chatId: string, messageId: number, swipeId: string): boolean {
     return (
       audioPlayerState.status !== 'idle' &&
+      audioPlayerState.status !== 'error' &&
       audioPlayerState.chatId === chatId &&
       audioPlayerState.messageId === messageId &&
       audioPlayerState.swipeId === swipeId
     );
   }
 
-  function shouldShowVoiceCard(
-    chatId: string,
-    messageId: number,
-    swipeId: string,
-    script: VoiceScript | null,
-  ): boolean {
-    if (settings.ttsEnabled === false) return false;
-    return Boolean(
-      script ||
-        expandedVoiceFloors.has(messageId) ||
-        hasActiveVoiceRuntime(chatId, messageId, swipeId) ||
-        isFloorActiveInPlayer(chatId, messageId, swipeId),
+  function isFloorOpenInWorkbench(chatId: string, messageId: number, swipeId: string): boolean {
+    return (
+      voiceWorkbenchState.open &&
+      voiceWorkbenchState.chatId === chatId &&
+      voiceWorkbenchState.messageId === messageId &&
+      voiceWorkbenchState.swipeId === swipeId
     );
-  }
-
-  function mountVoiceCard(
-    floor: HydratedFloorRef,
-    script: VoiceScript | null,
-    stale: boolean,
-    expanded: boolean,
-  ): MountedVoiceCardRecord {
-    const doc = floor.mesEl.ownerDocument ?? document;
-    const hostHandle = createShadowHost({
-      className: 'ink-card-host ink-voice-card-host',
-      env: { doc, win: doc.defaultView ?? undefined },
-    });
-    hostHandle.host.setAttribute('data-inkframe-ignore', 'true');
-    hostHandle.host.setAttribute('data-inkframe-voice-card-id', String(floor.messageId));
-
-    const voiceState = reactive<ReactiveVoiceCardState>({
-      chatId: floor.chatId,
-      messageId: floor.messageId,
-      swipeId: floor.swipeId,
-      script: script ? cloneVoiceScript(script) : null,
-      stale,
-      expanded,
-    });
-
-    const VoiceCardWrapper = defineComponent({
-      name: 'InkframeFloorVoiceCardWrapper',
-      setup() {
-        return () =>
-          h(VoiceTheaterCard, {
-            chatId: voiceState.chatId,
-            messageId: voiceState.messageId,
-            swipeId: voiceState.swipeId,
-            script: voiceState.script,
-            stale: voiceState.stale,
-            expanded: voiceState.expanded,
-            readingMode:
-              chatSettings.ttsReadingModeOverride ?? settings.ttsReadingMode ?? 'audiobook',
-            scriptMode: chatSettings.ttsScriptModeOverride ?? settings.ttsScriptMode ?? 'rule',
-            onToggleExpand: () => {
-              if (expandedVoiceFloors.has(voiceState.messageId)) {
-                expandedVoiceFloors.delete(voiceState.messageId);
-              } else {
-                expandedVoiceFloors.add(voiceState.messageId);
-              }
-              const currentFloor = hydratedFloors.get(voiceState.messageId);
-              if (currentFloor) {
-                syncVoiceForFloor(currentFloor);
-              }
-            },
-          });
-      },
-    });
-
-    const app = createApp(VoiceCardWrapper);
-    app.mount(hostHandle.mountTarget);
-
-    return {
-      chatId: floor.chatId,
-      messageId: floor.messageId,
-      swipeId: floor.swipeId,
-      mesEl: floor.mesEl,
-      hostHandle,
-      app,
-      state: voiceState,
-    };
   }
 
   function syncActionButtonsForFloor(floor: HydratedFloorRef): void {
@@ -492,96 +359,37 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       },
       ...(voiceEnabled
         ? {
-            onPlayVoice: (id: number) => {
-              const target = hydratedFloors.get(id) ?? floor;
-              const active = isFloorActiveInPlayer(target.chatId, id, target.swipeId);
-              if (active && audioPlayerState.status === 'playing') {
-                pause();
-                return;
-              }
-              if (active && audioPlayerState.status === 'paused') {
-                void resume().catch(reportAsyncError);
-                return;
-              }
-              void playMessageVoice(id).catch((error) => {
-                if (!(error instanceof Error && error.name === 'AbortError')) {
-                  reportAsyncError(error);
-                }
-              });
-            },
-            onToggleVoiceTheater: (id: number) => {
-              if (expandedVoiceFloors.has(id)) {
-                expandedVoiceFloors.delete(id);
-              } else {
-                expandedVoiceFloors.add(id);
-              }
-              const target = hydratedFloors.get(id);
-              if (target) {
-                syncVoiceForFloor(target);
-              }
+            onOpenVoiceWorkbench: (id: number) => {
+              openVoiceWorkbench(id);
             },
           }
         : {}),
     });
   }
 
-  function syncVoiceForFloor(floor: HydratedFloorRef): HTMLElement | null {
+  function syncVoiceForFloor(floor: HydratedFloorRef): void {
     const mesText = floor.mesEl.querySelector<HTMLElement>('.mes_text') ?? floor.mesEl;
-    const bucket = getMessageBucket(floor.message, floor.swipeId);
-    const script = bucket?.voice ?? null;
-
-    const isPlayingActive =
-      isFloorActiveInPlayer(floor.chatId, floor.messageId, floor.swipeId) &&
-      audioPlayerState.status !== 'error';
-    setVoiceButtonActive(floor.mesEl, isPlayingActive);
-    setVoiceTheaterButtonActive(floor.mesEl, expandedVoiceFloors.has(floor.messageId));
-
-    if (!shouldShowVoiceCard(floor.chatId, floor.messageId, floor.swipeId, script)) {
-      unmountVoiceCard(floor.messageId);
-      for (const stray of mesText.querySelectorAll<HTMLElement>('[data-inkframe-voice-card-id]')) {
-        stray.remove();
-      }
-      return null;
+    for (const stray of mesText.querySelectorAll<HTMLElement>('[data-inkframe-voice-card-id]')) {
+      stray.remove();
     }
-
-    const stale = script ? isVoiceScriptStale(floor.message, script) : false;
-    const expanded = expandedVoiceFloors.has(floor.messageId);
-    let record = voiceCards.get(floor.messageId);
-    if (
-      record &&
-      (record.chatId !== floor.chatId ||
-        record.swipeId !== floor.swipeId ||
-        record.mesEl !== floor.mesEl)
-    ) {
-      unmountVoiceCard(floor.messageId);
-      record = undefined;
-    }
-
-    if (record) {
-      record.state.script = script ? cloneVoiceScript(script) : null;
-      record.state.stale = stale;
-      record.state.expanded = expanded;
-    } else {
-      record = mountVoiceCard(floor, script, stale, expanded);
-      voiceCards.set(floor.messageId, record);
-    }
-
-    if (mesText.lastElementChild !== record.hostHandle.host) {
-      mesText.appendChild(record.hostHandle.host);
-    }
-    return record.hostHandle.host;
+    const active =
+      isFloorOpenInWorkbench(floor.chatId, floor.messageId, floor.swipeId) ||
+      isFloorActiveInPlayer(floor.chatId, floor.messageId, floor.swipeId);
+    setVoiceWorkbenchButtonActive(floor.mesEl, active);
   }
 
   function ensureVoiceWatcher(): void {
     if (stopVoiceWatch) return;
     stopVoiceWatch = watch(
       () => [
+        voiceWorkbenchState.open,
+        voiceWorkbenchState.chatId,
+        voiceWorkbenchState.messageId,
+        voiceWorkbenchState.swipeId,
         audioPlayerState.status,
         audioPlayerState.chatId,
         audioPlayerState.messageId,
         audioPlayerState.swipeId,
-        expandedVoiceFloors.size,
-        [...expandedVoiceFloors].join(','),
         voiceRuntimeEntries.size,
         [...voiceRuntimeEntries.keys()].join(','),
         settings.ttsEnabled,
@@ -628,7 +436,6 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
   }
 
   function disposeMessage(messageId: number): void {
-    unmountVoiceCard(messageId);
     hydratedFloors.delete(messageId);
     maybeStopVoiceWatcher();
 
@@ -648,7 +455,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
   }
 
   function disposeAll(): void {
-    for (const messageId of [...new Set([...messageEntries.keys(), ...voiceCards.keys(), ...hydratedFloors.keys()])]) {
+    for (const messageId of [...new Set([...messageEntries.keys(), ...hydratedFloors.keys()])]) {
       disposeMessage(messageId);
     }
     hydratedFloors.clear();
@@ -1144,10 +951,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
           swipeId: existingEntry.swipeId,
         });
         teardownMessageCards(existingEntry);
-        unmountVoiceCard(messageId);
       } else if (existingEntry.mesEl !== mesEl) {
         teardownMessageCards(existingEntry);
-        unmountVoiceCard(messageId);
       }
     }
 
@@ -1172,8 +977,8 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       }
       closeLightboxIfMatches({ chatId, messageId, swipeId });
       removeOrphanedZone(mesText);
-      const voiceHost = syncVoiceForFloor(floorRef);
-      removeStrayCardHosts(mesText, new Set(), new Set(), voiceHost);
+      syncVoiceForFloor(floorRef);
+      removeStrayCardHosts(mesText, new Set(), new Set());
       return;
     }
 
@@ -1632,7 +1437,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
       }
     }
 
-    const voiceHost = syncVoiceForFloor(floorRef);
+    syncVoiceForFloor(floorRef);
 
     const ownedHosts = new Set<HTMLElement>(
       Array.from(entry.cards.values(), (record) => record.hostHandle.host),
@@ -1640,7 +1445,7 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     const ownedComicHosts = new Set<HTMLElement>(
       Array.from(entry.comicCards.values(), (record) => record.hostHandle.host),
     );
-    removeStrayCardHosts(mesText, ownedHosts, ownedComicHosts, voiceHost);
+    removeStrayCardHosts(mesText, ownedHosts, ownedComicHosts);
   }
 
   function flashRecord(record: MountedCardRecord | MountedComicCardRecord): void {

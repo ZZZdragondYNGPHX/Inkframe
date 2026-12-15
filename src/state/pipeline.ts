@@ -214,7 +214,7 @@ async function serializeSave(scope: string, write: () => Promise<void>): Promise
 }
 
 export function writeMessage(location: Location, mutate: () => void, rollback?: (bucket?: SwipeInkframeBucket) => void, canSave?: () => boolean,
-  onSaved?: () => void): Promise<void> {
+  onSaved?: () => void | Promise<void>): Promise<void> {
   return serializeSave(saveScope(location), async () => {
     if (!current(location) || (canSave && !canSave())) throw new DOMException('目标楼层或分支已改变，任务已失效', 'AbortError');
     const { message, swipeId } = location;
@@ -240,7 +240,7 @@ export function writeMessage(location: Location, mutate: () => void, rollback?: 
       notifyFloorRefresh(location.messageId);
       throw error;
     }
-    onSaved?.();
+    await onSaved?.();
   });
 }
 

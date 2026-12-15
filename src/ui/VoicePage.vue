@@ -589,7 +589,7 @@ function handlePrefetchCountChange(event: Event): void {
   const input = event.target as HTMLInputElement;
   const next = Math.max(0, Math.min(4, Math.round(Number(input.value) || 0)));
   if (!updateGlobalSetting('ttsPrefetchCount', next)) {
-    input.value = String(settings.ttsPrefetchCount ?? 2);
+    input.value = String(settings.ttsPrefetchCount ?? 1);
   }
 }
 
@@ -1258,7 +1258,7 @@ onMounted(() => {
           <InkSwitch
             :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
             label="AI 回复后自动朗读"
-            description="收到新的角色回复后自动切分并播放"
+            description="仅对已生成配音剧本的楼层生效，未生成剧本的楼层不会自动拆句"
             data-ink-switch="tts-auto-play"
             @update:model-value="handleAutoPlayGlobalChange"
           />
@@ -1290,7 +1290,7 @@ onMounted(() => {
           <InkSwitch
             :model-value="Boolean(settings.ttsAutoContinueNextFloor)"
             label="自动连播下一楼"
-            description="当前楼层播完后顺延朗读后续可见楼层"
+            description="当前楼层播完后顺延朗读后续已准备剧本的楼层，遇到未生成剧本的楼层时自动停止"
             data-ink-switch="tts-auto-continue"
             @update:model-value="handleAutoContinueChange"
           />
@@ -1329,12 +1329,12 @@ onMounted(() => {
               min="0"
               max="4"
               step="1"
-              :value="settings.ttsPrefetchCount ?? 2"
+              :value="settings.ttsPrefetchCount ?? 1"
               aria-label="预取句数"
               data-ink-range="tts-prefetch"
               @input="handlePrefetchCountChange"
             />
-            <span class="ink-range-value">{{ settings.ttsPrefetchCount ?? 2 }} 句</span>
+            <span class="ink-range-value">{{ settings.ttsPrefetchCount ?? 1 }} 句</span>
           </div>
         </div>
       </section>

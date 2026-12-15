@@ -1,5 +1,5 @@
-import { reactive } from 'vue';
-import { audioPlayerState, invalidateSegmentAudio, jumpToSegment, playPlaylist, stop } from '../audio/player';
+import { reactive, ref, watch } from 'vue';
+import { audioPlayerState, invalidateSegmentAudio, jumpToSegment, playPlaylist, stop, stopIfPlaylistInvalid } from '../audio/player';
 import { synthesizeSpeech, type SynthesizeSpeechResult } from '../backends/tts';
 import { ttsEndpoint } from '../backends/tts/types';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
@@ -12,15 +12,16 @@ import { buildRuleVoiceScript, buildVoiceDirectorMessages, computeVoiceSourceHas
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import { assertNoInlineAudio, containsInlineAudio, isServerAudioPath, uploadAudio } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
-import { appendAudioCandidate, clearMessageVoiceScript, getMessageBucket, getSwipeId,
+import { appendAudioCandidate, clearMessageVoiceScript, getMessageBucket, getSwipeId, saveMessageData,
   selectAudioCandidate, setMessageVoiceScript } from '../st/storage';
 import type { STContext, STMessage } from '../st/types';
 import { useToast } from '../ui/components/toastState';
+import { clearFloorVoiceDrafts } from '../ui/voiceWorkbenchState';
 import { getAudioCache, hasAudioCache, putAudioCache } from './audioCache';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
-import { writeMessage } from './pipeline';
+import { notifyFloorRefresh, writeMessage } from './pipeline';
 import { llmSecretKey, ttsSecretKey } from './pipelineContract';
-import { activeChatIdRef, chatSettings, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
+import { chatSettings, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
 
 interface Target { chatId: string; messageId: number; swipeId: string }
 interface Floor extends Target { context: STContext; message: STMessage; text: string; sourceHash: string }
@@ -30,7 +31,7 @@ interface VoiceEntry extends Target {
   errorMessage?: string;
 }
 export const voiceRuntimeEntries = reactive(new Map<string, VoiceEntry>());
-export const expandedVoiceFloors = reactive(new Set<number>());
+export const voiceDataRevision = ref(0);
 const characters = () => mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
 const reading = () => chatSettings.ttsReadingModeOverride ?? settings.ttsReadingMode ?? 'audiobook';
 const scriptMode = () => chatSettings.ttsScriptModeOverride ?? settings.ttsScriptMode ?? 'rule';
@@ -39,7 +40,10 @@ const synthesisDisabled = () => new Error('全局语音已关闭，无法合成�
 const canSynthesize = (allow?: boolean) => allow ?? (settings.ttsEnabled !== false);
 onSettingsApplied(next => {
   if (next.ttsEnabled === false) cancelVoiceTasks();
+  else if (audioPlayerState.status !== 'idle') stopIfPlaylistInvalid();
 });
+// The cleaning editor and tag sync also change reactive rules without reloading settings.
+watch(() => settings.textCleaning, stopIfPlaylistInvalid, { deep: true });
 const abort = () => new DOMException('语音任务已取消或楼层已变化', 'AbortError');
 const errorText = (error: unknown) => {
   const text = error instanceof Error ? error.message : String(error);
@@ -47,8 +51,84 @@ const errorText = (error: unknown) => {
 };
 const cancelled = (error: unknown) => error instanceof Error && error.name === 'AbortError';
 
+interface ScriptSave {
+  swipeId: string;
+  signal?: AbortSignal;
+  previous?: VoiceScript;
+  written?: VoiceScript;
+  rollback: () => void;
+  replacement?: Promise<void>;
+}
+const pendingScriptSaves = new Map<STMessage, ScriptSave>();
+const pendingSegmentSaves = new WeakMap<SpeechSegment, Promise<void>>();
+
+// handleSwipeDeleted saves the reindexed buckets in the same queue. Undo a pending write
+// before its bucket moves, while the original key and the identity check are still valid.
+export function rollbackVoiceBeforeSwipeDelete(message: STMessage, deletedSwipeId: number): void {
+  const pending = pendingScriptSaves.get(message);
+  if (pending && Number(pending.swipeId) > deletedSwipeId) pending.rollback();
+}
+
+// The host serializes the live bucket. Until it commits, an existing playlist still owns the previous script.
+function committedScript(message: STMessage, swipeId = getSwipeId(message)): VoiceScript | undefined {
+  const current = getMessageBucket(message, swipeId)?.voice;
+  const pending = pendingScriptSaves.get(message);
+  return pending?.replacement && current === pending.written ? pending.previous : current;
+}
+
+export function getCommittedVoiceScript(message: STMessage, swipeId = getSwipeId(message)): VoiceScript | undefined {
+  return committedScript(message, swipeId);
+}
+
+async function waitForPromise(done: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await done;
+    return;
+  }
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    void done.then(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    });
+  });
+}
+
+async function waitForScriptSave(message: STMessage, signal?: AbortSignal): Promise<void> {
+  for (;;) {
+    const done = pendingScriptSaves.get(message)?.replacement;
+    if (!done) return;
+    await waitForPromise(done, signal);
+  }
+}
+
+async function waitForSegmentSave(segment: SpeechSegment, signal?: AbortSignal): Promise<void> {
+  for (;;) {
+    const done = pendingSegmentSaves.get(segment);
+    if (!done) return;
+    await waitForPromise(done, signal);
+  }
+}
+
+async function waitForFloorSaves(message: STMessage, script: VoiceScript, signal?: AbortSignal): Promise<void> {
+  for (;;) {
+    if (pendingScriptSaves.get(message)?.replacement) {
+      await waitForScriptSave(message, signal);
+      continue;
+    }
+    const pendingSeg = script.segments.find(seg => pendingSegmentSaves.has(seg));
+    if (pendingSeg) {
+      await waitForSegmentSave(pendingSeg, signal);
+      continue;
+    }
+    return;
+  }
+}
+
 export function isVoiceScriptStale(message: STMessage, script: VoiceScript | undefined): boolean {
-  return !script || getMessageBucket(message)?.voice !== script || script.sourceHash !== sourceHash(message);
+  return !script || committedScript(message) !== script || script.sourceHash !== sourceHash(message);
 }
 
 function locate(messageId: number, swipe?: string): Floor {
@@ -59,16 +139,27 @@ function locate(messageId: number, swipe?: string): Floor {
   return { context, chatId: getChatId(context), messageId, swipeId, message, text: message.mes, sourceHash: sourceHash(message) };
 }
 
+function isCurrentFloor(floor: Floor): boolean {
+  const context = tryGetStContext(), { message, messageId, chatId, swipeId } = floor;
+  return !!context && getChatId(context) === chatId && context.chat?.[messageId] === message && isVisibleMessage(message) &&
+    getSwipeId(message) === swipeId && message.mes === floor.text && sourceHash(message) === floor.sourceHash;
+}
+
 function check(floor: Floor, signal?: AbortSignal, script?: VoiceScript) {
   signal?.throwIfAborted();
-  const context = tryGetStContext(), { message, messageId, chatId, swipeId } = floor;
-  if (!context || getChatId(context) !== chatId || context.chat?.[messageId] !== message ||
-    getSwipeId(message) !== swipeId || message.mes !== floor.text || sourceHash(message) !== floor.sourceHash ||
-    (script && getMessageBucket(message, swipeId)?.voice !== script)) throw abort();
+  if (!isCurrentFloor(floor) || (script && (script.sourceHash !== floor.sourceHash ||
+    committedScript(floor.message, floor.swipeId) !== script))) throw abort();
+}
+
+function assertValidPlayback(floor: Floor, script: VoiceScript): void {
+  if (!isCurrentFloor(floor)) throw new MissingVoiceScriptError('stale');
+  const current = committedScript(floor.message, floor.swipeId);
+  if (!current) throw new MissingVoiceScriptError('missing');
+  if (current !== script || script.sourceHash !== floor.sourceHash) throw new MissingVoiceScriptError('stale');
 }
 
 function getSegment(floor: Floor, segmentId: string) {
-  const script = getMessageBucket(floor.message, floor.swipeId)?.voice;
+  const script = committedScript(floor.message, floor.swipeId);
   if (!script || isVoiceScriptStale(floor.message, script)) throw new Error('语音剧本已失效，请重新生成');
   const segment = script.segments.find(item => item.id === segmentId);
   if (!segment) throw new Error('语音片段不存在');
@@ -76,16 +167,24 @@ function getSegment(floor: Floor, segmentId: string) {
 }
 
 // Share the host save queue with visual edits. Snapshot only the affected segment once our turn starts.
-async function persist(floor: Floor, mutate: () => void, signal?: AbortSignal, script?: VoiceScript, segment?: SpeechSegment) {
+async function persist(floor: Floor, mutate: () => void, options: {
+  signal?: AbortSignal; script?: VoiceScript; segment?: SpeechSegment; onSaved?: () => void;
+} = {}) {
+  const { signal, script, segment, onSaved } = options;
+  const { message, swipeId } = floor;
+  let pending: ScriptSave | undefined;
+  let release: (() => void) | undefined;
   let rollback: (() => void) | undefined;
+  let stillWritten: (() => boolean) | undefined;
+  const restore = () => { if (!stillWritten || stillWritten()) rollback?.(); };
   await writeMessage(floor, () => {
-    const bucket = getMessageBucket(floor.message, floor.swipeId);
+    const bucket = getMessageBucket(message, swipeId);
     const previous = bucket?.voice;
     const snapshot = segment && { characterId: undefined, direction: undefined, pauseAfterMs: undefined,
       ...segment, candidates: [...segment.candidates] };
     const updatedAt = previous?.updatedAt;
     rollback = () => {
-      if (!previous) clearMessageVoiceScript(floor.message, floor.swipeId);
+      if (!previous) clearMessageVoiceScript(message, swipeId);
       else {
         bucket!.voice = previous;
         previous.updatedAt = updatedAt!;
@@ -94,11 +193,40 @@ async function persist(floor: Floor, mutate: () => void, signal?: AbortSignal, s
     };
     mutate();
     if (script) script.updatedAt = Date.now();
-  }, () => rollback?.(), () => {
+    const target = getMessageBucket(message, swipeId), written = target?.voice;
+    stillWritten = () => getMessageBucket(message, swipeId) === target && target?.voice === written;
+    pending = { swipeId, signal, previous, written, rollback: restore };
+    if (written && written !== previous) pending.replacement = new Promise<void>(resolve => { release = resolve; });
+    pendingScriptSaves.set(message, pending);
+  }, restore, () => {
     check(floor, signal, script);
     return true;
+  }, async () => {
+    // The host save can outlive a cancellation or a branch change. Never restore over a newer script.
+    if (!stillWritten?.()) throw abort();
+    try { check(floor, signal, script); }
+    catch (error) {
+      rollback?.();
+      voiceDataRevision.value += 1;
+      const context = tryGetStContext();
+      const liveIndex = context && getChatId(context) === floor.chatId
+        ? (context.chat?.indexOf(floor.message) ?? -1)
+        : -1;
+      notifyFloorRefresh(liveIndex >= 0 ? liveIndex : floor.messageId);
+      if (context && liveIndex >= 0) {
+        // Keep the compensation in this save turn, before another write can snapshot the chat.
+        try { await saveMessageData(context); }
+        catch (saveError) { toast.error('语音变更已撤销，但恢复聊天保存失败：' + errorText(saveError)); }
+      }
+      throw error;
+    }
+    pendingScriptSaves.delete(message);
+    onSaved?.();
+    voiceDataRevision.value += 1;
+  }).finally(() => {
+    if (pending && pendingScriptSaves.get(message) === pending) pendingScriptSaves.delete(message);
+    release?.();
   });
-  check(floor, signal, script);
 }
 
 interface Job<T> {
@@ -111,7 +239,27 @@ const builds = new Map<string, Job<VoiceScript>>();
 const syntheses = new Map<string, Job<AudioCandidate>>();
 const promotions = new Map<string, Job<AudioCandidate>>();
 const jobs = [builds, syntheses, promotions];
+const activeWaiters = new Set<{ floor: Target; controller: AbortController }>();
 let pendingPlay: Floor | undefined;
+
+async function withFloorCancel<T>(floor: Target, externalSignal: AbortSignal | undefined,
+  work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  externalSignal?.throwIfAborted();
+  const controller = new AbortController();
+  const waiter = { floor, controller };
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  activeWaiters.add(waiter);
+  try {
+    return await work(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted && !externalSignal?.aborted) throw abort();
+    throw error;
+  } finally {
+    activeWaiters.delete(waiter);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
 
 type JobPhase = Exclude<VoiceEntry['phase'], 'error'>;
 function jobKey({ chatId, messageId, swipeId }: Target, phase: JobPhase, id: string) {
@@ -130,11 +278,17 @@ function subscribe<T>(job: Job<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return job.promise;
   return new Promise((resolve, reject) => {
     const leave = () => {
-      if (!--job.consumers) job.controller.abort();
+      if (!--job.consumers) {
+        job.controller.abort();
+        // Once a replacement has reached the host, cancellation finishes with its rollback.
+        const pending = pendingScriptSaves.get(job.floor.message);
+        if (pending?.replacement && pending.signal === job.controller.signal) return;
+      }
       reject(signal.reason);
     };
     signal.addEventListener('abort', leave, { once: true });
-    job.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+    job.promise.then(resolve, error => reject(signal.aborted ? signal.reason : error))
+      .finally(() => signal.removeEventListener('abort', leave));
   });
 }
 
@@ -167,20 +321,26 @@ function runJob<T>(map: Map<string, Job<T>>, floor: Floor, phase: JobPhase, id: 
 }
 
 export function cancelVoiceTasks(chatId?: string, messageId?: number): void {
+  cancelTasks(chatId, messageId);
+  voiceDataRevision.value += 1;
+}
+
+function cancelTasks(chatId?: string, messageId?: number, keepBuildKey?: string): void {
   const matches = (target: { chatId: string; messageId: number | null }) =>
     (chatId === undefined || chatId === target.chatId) && (messageId === undefined || messageId === target.messageId);
   if (pendingPlay && matches(pendingPlay)) pendingPlay = undefined;
   if (matches(audioPlayerState)) stop();
+  for (const waiter of [...activeWaiters]) if (matches(waiter.floor)) {
+    activeWaiters.delete(waiter);
+    waiter.controller.abort();
+  }
   for (const map of jobs) {
-    for (const [key, job] of map) if (matches(job.floor)) {
+    for (const [key, job] of map) if (key !== keepBuildKey && matches(job.floor)) {
       map.delete(key);
       job.controller.abort();
     }
   }
-  for (const [key, entry] of voiceRuntimeEntries) if (matches(entry)) voiceRuntimeEntries.delete(key);
-  if (messageId === undefined && (chatId === undefined || chatId === activeChatIdRef.value)) {
-    expandedVoiceFloors.clear();
-  }
+  for (const [key, entry] of voiceRuntimeEntries) if (key !== keepBuildKey && matches(entry)) voiceRuntimeEntries.delete(key);
 }
 
 async function logged<T>(entry: Pick<DebugLogEntry, 'kind' | 'llmDetail' | 'ttsDetail'>, target: Target,
@@ -201,34 +361,31 @@ async function logged<T>(entry: Pick<DebugLogEntry, 'kind' | 'llmDetail' | 'ttsD
   }
 }
 
-interface ScriptOptions { mode?: TtsScriptMode; readingMode?: TtsReadingMode; forceRebuild?: boolean; swipeId?: string; allowSynthesize?: boolean }
-
-function reusableScript(floor: Floor, mode?: TtsScriptMode, forceRebuild?: boolean) {
-  const stored = getMessageBucket(floor.message, floor.swipeId)?.voice;
-  if (!forceRebuild && stored && (mode === undefined || mode === stored.mode) && stored.sourceHash === floor.sourceHash) return stored;
+interface ScriptOptions {
+  mode?: TtsScriptMode; readingMode?: TtsReadingMode; forceRebuild?: boolean; swipeId?: string;
+  allowSynthesize?: boolean; signal?: AbortSignal;
 }
 
 export async function ensureVoiceScript(messageId: number, options: ScriptOptions = {}): Promise<VoiceScript> {
+  options.signal?.throwIfAborted();
   const floor = locate(messageId, options.swipeId);
   const { message, swipeId, chatId } = floor, mode = options.mode ?? scriptMode();
-  const stored = reusableScript(floor, options.mode, options.forceRebuild);
-  if (stored) return stored;
-  const active = currentJob(builds, floor, jobKey(floor, 'analyzing', mode));
-  if (active) return subscribe(active);
+  const stored = committedScript(message, swipeId);
+  if (!options.forceRebuild && stored && (!options.mode || mode === stored.mode) && stored.sourceHash === floor.sourceHash) return stored;
   const { cleanedText } = cleanMessageText(message.mes, settings.textCleaning);
   if (!cleanedText.trim()) throw new Error('当前楼层没有可朗读的正文');
+  if (mode === 'director' && !canSynthesize(options.allowSynthesize)) throw synthesisDisabled();
+  const connection = mode === 'director' ? resolveVoiceLlmConnection(settings) : undefined;
+  if (mode === 'director' && !connection) throw new Error('请先配置语音导演使用的提示词连接');
+  const buildKey = jobKey(floor, 'analyzing', mode);
+  const otherKey = jobKey(floor, 'analyzing', mode === 'rule' ? 'director' : 'rule');
+  builds.get(otherKey)?.controller.abort();
   const params = { cleanedText, sourceHash: floor.sourceHash, readingMode: options.readingMode ?? reading(),
     defaultSpeaker: message.name?.trim() || '角色', characters: characters() };
-  // Invalidate previous work on this floor before replacing its segment identities.
-  cancelVoiceTasks(chatId, messageId);
   return runJob(builds, floor, 'analyzing', mode, async signal => {
-    if (mode === 'director' && !canSynthesize(options.allowSynthesize)) throw synthesisDisabled();
-    getProfileConnection(getProfile());
     let script: VoiceScript;
-    if (mode === 'rule') script = buildRuleVoiceScript({ ...params, text: cleanedText });
+    if (!connection) script = buildRuleVoiceScript({ ...params, text: cleanedText });
     else {
-      const connection = resolveVoiceLlmConnection(settings);
-      if (!connection) throw new Error('请先配置语音导演使用的提示词连接');
       const previous = getStContext().chat?.[messageId - 1];
       const previousContext = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText.slice(-1200) : undefined;
       const messages = buildVoiceDirectorMessages({ ...params, previousContext, extraRules: settings.ttsDirectorExtraRules });
@@ -244,9 +401,17 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
         return parseVoiceDirectorResponse(result.text, params);
       });
     }
-    await persist(floor, () => setMessageVoiceScript(message, script, swipeId), signal);
-    return getMessageBucket(message, swipeId)!.voice!;
-  });
+    let saved!: VoiceScript;
+    await persist(floor, () => setMessageVoiceScript(message, script, swipeId), {
+      signal,
+      onSaved: () => {
+        saved = getMessageBucket(message, swipeId)!.voice!;
+        cancelTasks(chatId, messageId, buildKey);
+        clearFloorVoiceDrafts(chatId, message, swipeId, new Set(saved.segments.map(item => item.id)));
+      },
+    });
+    return saved;
+  }, options.signal);
 }
 
 function getProfile(id = settings.activeTtsProfileId): TtsProfile {
@@ -265,11 +430,6 @@ function getProfileConnection(profile: TtsProfile) {
     throw new Error(connection.type === 'minimax' ? '请填写 MiniMax 密钥' : '请填写 Fish Audio 密钥');
   }
   return connection;
-}
-
-export function hasReadyTtsProfile(): boolean {
-  try { getProfileConnection(getProfile()); return true; }
-  catch { return false; }
 }
 
 interface SpeechRequest {
@@ -294,9 +454,39 @@ async function synthesize<T>(target: Target, request: SpeechRequest, signal: Abo
   });
 }
 
-async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegment, result: SynthesizeSpeechResult,
-  detail: TtsDetail, signal: AbortSignal): Promise<AudioCandidate> {
+interface SegmentSynthesisInput {
+  kind: SpeechSegment['kind'];
+  speaker: string;
+  characterId?: string;
+  emotion: SpeechEmotion;
+  direction?: string;
+  spokenText: string;
+}
+function snapshotSegmentInput(segment: SpeechSegment): SegmentSynthesisInput {
+  return {
+    kind: segment.kind,
+    speaker: segment.speaker,
+    characterId: segment.characterId,
+    emotion: segment.emotion,
+    direction: segment.direction,
+    spokenText: segment.spokenText,
+  };
+}
+function matchesSegmentInput(segment: SpeechSegment, input: SegmentSynthesisInput): boolean {
+  return segment.kind === input.kind &&
+    segment.speaker === input.speaker &&
+    segment.characterId === input.characterId &&
+    segment.emotion === input.emotion &&
+    segment.direction === input.direction &&
+    segment.spokenText === input.spokenText;
+}
+
+async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegment, input: SegmentSynthesisInput,
+  result: SynthesizeSpeechResult, detail: TtsDetail, signal: AbortSignal): Promise<AudioCandidate> {
+  if (pendingScriptSaves.get(floor.message)?.replacement) await waitForScriptSave(floor.message, signal);
+  if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
   check(floor, signal, script);
+  if (!matchesSegmentInput(segment, input)) throw abort();
   const { bytes, extension, mimeType, durationMs, voiceId } = result;
   const { chatId, messageId, swipeId } = floor, now = Date.now(), id = crypto.randomUUID();
   const policy = settings.ttsStoragePolicy ?? 'auto';
@@ -314,18 +504,21 @@ async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegm
       lastAccessedAt: now, chatId, messageId, swipeId, segmentId: segment.id }, settings.ttsCacheLimitMb, signal);
     if (!stored) throw new Error('音频缓存空间不足，请提高缓存上限或清理收藏');
   }
+  if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
   check(floor, signal, script);
+  if (!matchesSegmentInput(segment, input)) throw abort();
   detail.storage = path ? 'server' : 'cache';
   const candidate: AudioCandidate = { id, createdAt: now, storage: detail.storage, ...(path ? { path } : { cacheKey: id }),
-    extension, mimeType, durationMs, byteLength: bytes.length, voiceId, emotion: segment.emotion,
-    profileId: detail.profileId, backendType: detail.backendType, spokenTextSnapshot: segment.spokenText };
+    extension, mimeType, durationMs, byteLength: bytes.length, voiceId, emotion: input.emotion,
+    profileId: detail.profileId, backendType: detail.backendType, spokenTextSnapshot: input.spokenText };
   await persist(floor, () => {
+    if (!matchesSegmentInput(segment, input)) throw abort();
     appendAudioCandidate(segment, candidate);
     selectAudioCandidate(segment, id);
     // A slot awaiting this very synthesis must receive its result, not abort its own subscription.
     const listener = awaitingSynthesis.get(segment);
     if (!listener || listener.aborted) invalidateSegmentAudio(segment.id, floor);
-  }, signal, script, segment);
+  }, { signal, script, segment });
   return candidate;
 }
 
@@ -336,22 +529,36 @@ export async function synthesizeSegmentAudio(messageId: number, swipeId: string,
   options: { forceRegenerate?: boolean; signal?: AbortSignal; allowSynthesize?: boolean } = {}): Promise<AudioCandidate> {
   options.signal?.throwIfAborted();
   const floor = locate(messageId, swipeId), { script, segment } = getSegment(floor, segmentId);
-  const active = currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId));
-  if (active) return subscribe(active, options.signal);
-  const existing = selected(segment);
-  if (!options.forceRegenerate && existing) {
-    if (existing.storage === 'server' && isServerAudioPath(existing.path!)) return existing;
-    if (existing.cacheKey && await hasAudioCache(existing.cacheKey, options.signal)) return existing;
-    check(floor, options.signal, script);
-    if (selected(segment) !== existing) return synthesizeSegmentAudio(messageId, swipeId, segmentId, options);
-  }
-  return runJob(syntheses, floor, 'synthesizing', segmentId, async signal => {
+  const startSynthesis = () => runJob(syntheses, floor, 'synthesizing', segmentId, async signal => {
+    if (pendingScriptSaves.get(floor.message)?.replacement) await waitForScriptSave(floor.message, signal);
+    if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
     check(floor, signal, script);
     if (!canSynthesize(options.allowSynthesize)) throw synthesisDisabled();
+    const input = snapshotSegmentInput(segment);
     const voice = resolveVoiceForSegment({ segment, profile: getProfile(), profiles: settings.ttsProfiles ?? [], characters: characters() });
-    return synthesize(floor, { ...voice, text: segment.spokenText, segmentId, emotion: segment.emotion,
-      direction: segment.direction }, signal, (result, detail) => storeAudio(floor, script, segment, result, detail, signal));
+    return synthesize(floor, { ...voice, text: input.spokenText, segmentId, emotion: input.emotion,
+      direction: input.direction }, signal, (result, detail) => storeAudio(floor, script, segment, input, result, detail, signal));
   }, options.signal, segmentId);
+  if (options.forceRegenerate) {
+    const active = currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId));
+    return active ? subscribe(active, options.signal) : startSynthesis();
+  }
+  return withFloorCancel(floor, options.signal, async signal => {
+    if (pendingScriptSaves.get(floor.message)?.replacement) await waitForScriptSave(floor.message, signal);
+    if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
+    check(floor, signal, script);
+    const active = currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId));
+    if (active) return subscribe(active, signal);
+    const existing = selected(segment);
+    if (existing) {
+      if (existing.storage === 'server' && isServerAudioPath(existing.path!)) return existing;
+      if (existing.cacheKey && await hasAudioCache(existing.cacheKey, signal)) return existing;
+      check(floor, signal, script);
+      if (selected(segment) !== existing) return synthesizeSegmentAudio(messageId, swipeId, segmentId, { ...options, signal });
+    }
+    signal.throwIfAborted();
+    return startSynthesis();
+  });
 }
 
 class MissingAudio extends Error {
@@ -375,8 +582,11 @@ export async function resolveCandidatePlayableUrl(candidate: AudioCandidate, sig
 }
 
 async function resolveSegment(floor: Floor, script: VoiceScript, segmentId: string, signal: AbortSignal, allow?: boolean) {
+  if (pendingScriptSaves.get(floor.message)?.replacement) await waitForScriptSave(floor.message, signal);
   check(floor, signal, script);
   const { segment } = getSegment(floor, segmentId);
+  if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
+  check(floor, signal, script);
   const current = selected(segment);
   if (current && (!canSynthesize(allow) || !currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId)))) {
     try { return await resolveCandidatePlayableUrl(current, signal); }
@@ -394,79 +604,117 @@ async function resolveSegment(floor: Floor, script: VoiceScript, segmentId: stri
   }
 }
 
-interface PlayOptions {
-  startSegmentId?: string; readingMode?: TtsReadingMode; scriptMode?: TtsScriptMode; forceRebuild?: boolean; allowSynthesize?: boolean;
+export class MissingVoiceScriptError extends Error {
+  readonly reason: 'missing' | 'stale';
+  constructor(reason: 'missing' | 'stale') {
+    super(
+      reason === 'stale'
+        ? '当前楼层正文已变化，请先在配音工作台重新生成配音剧本'
+        : '当前楼层尚未生成配音剧本，请先在配音工作台点击「生成配音剧本」',
+    );
+    this.name = 'MissingVoiceScriptError';
+    this.reason = reason;
+  }
+}
+
+export interface PlayOptions {
+  startSegmentId?: string;
+  readingMode?: TtsReadingMode;
+  singleSegment?: boolean;
+  allowSynthesize?: boolean;
 }
 let playlistSynthesisOverride: boolean | undefined;
+let playlistSingleSegment = false;
+let playlistReadingMode: TtsReadingMode | undefined;
 const toast = useToast();
 const autoplayBlocked = () => toast.info('浏览器已阻止自动播放，请点击播放继续');
 
-export async function playMessageVoice(messageId: number, options: PlayOptions = {}): Promise<void> {
-  await playFloor(messageId, options, false);
+function playbackSegments(script: VoiceScript, readingMode: TtsReadingMode, options: PlayOptions) {
+  if (!options.singleSegment) return filterPlayableSegments(script, readingMode);
+  if (options.startSegmentId === undefined) return filterPlayableSegments(script, readingMode).slice(0, 1);
+  const segment = script.segments.find(item => item.id === options.startSegmentId);
+  if (!segment) throw new Error('语音片段不存在');
+  if (!segment.spokenText.trim()) throw new Error('当前句子没有可朗读的文本');
+  return [segment];
 }
 
-async function playFloor(messageId: number, options: PlayOptions, continuing: boolean): Promise<void> {
+export async function playMessageVoice(messageId: number, options: PlayOptions = {}): Promise<void> {
   const floor = locate(messageId);
   const { swipeId, chatId } = floor;
+  const script = committedScript(floor.message, swipeId);
+  if (!script) throw new MissingVoiceScriptError('missing');
+  if (script.sourceHash !== floor.sourceHash) throw new MissingVoiceScriptError('stale');
   const readingMode = options.readingMode ?? reading();
-  const current = reusableScript(floor, options.scriptMode, options.forceRebuild);
-  const allowed = canSynthesize(options.allowSynthesize);
-  if (!current && !allowed) throw synthesisDisabled();
-  if (!current) stop();
-  const building = current ?? ensureVoiceScript(messageId, {
-    mode: options.scriptMode, readingMode, swipeId, forceRebuild: options.forceRebuild, allowSynthesize: options.allowSynthesize,
-  });
-  pendingPlay = floor;
+  const singleSegment = Boolean(options.singleSegment);
   const advance = async () => {
     if (settings.ttsEnabled === false || !settings.ttsAutoContinueNextFloor) return;
-    check(floor);
+    check(floor, undefined, script);
     const chat = getStContext().chat!;
     for (let id = messageId + 1; id < chat.length; id++) {
       const message = chat[id];
-      if (isVisibleMessage(message) && cleanMessageText(message.mes, settings.textCleaning).cleanedText.trim()) {
-        return playFloor(id, { readingMode, scriptMode: options.scriptMode, allowSynthesize: options.allowSynthesize }, true);
+      if (!isVisibleMessage(message) || !cleanMessageText(message.mes, settings.textCleaning).cleanedText.trim()) continue;
+      const next = committedScript(message);
+      if (!next || isVoiceScriptStale(message, next)) {
+        toast.info('下一楼尚未生成配音剧本，已停止连播');
+        return;
       }
+      await withFloorCancel({ chatId, messageId: id, swipeId: getSwipeId(message) }, undefined, signal =>
+        waitForFloorSaves(message, next, signal));
+      check(floor, undefined, script);
+      const settledNext = committedScript(message);
+      if (!settledNext || isVoiceScriptStale(message, settledNext)) {
+        toast.info('下一楼尚未生成配音剧本，已停止连播');
+        return;
+      }
+      if (!filterPlayableSegments(settledNext, readingMode).length) continue;
+      return playMessageVoice(id, { readingMode, allowSynthesize: options.allowSynthesize });
     }
   };
+  pendingPlay = floor;
   try {
-    const script = await building;
+    await withFloorCancel(floor, undefined, signal => waitForFloorSaves(floor.message, script, signal));
     if (pendingPlay !== floor) return;
-    check(floor, undefined, script);
-    const segments = filterPlayableSegments(script, readingMode);
+    assertValidPlayback(floor, script);
+    const segments = playbackSegments(script, readingMode, options);
     if (!segments.length) {
-      if (continuing) return advance();
       toast.info(readingMode === 'gal' ? '当前楼层没有角色对白，可切换有声剧模式朗读旁白' : '当前楼层没有可朗读的正文');
       return;
     }
     const startIndex = Math.max(0, segments.findIndex(item => item.id === options.startSegmentId));
-    if (current && allowed && !hasReadyTtsProfile()) {
-      // Existing audio can play without a configured synthesis service.
+    if (canSynthesize(options.allowSynthesize)) {
       for (const segment of segments.slice(startIndex)) {
         const candidate = selected(segment);
         if (candidate?.storage === 'server' && isServerAudioPath(candidate.path!)) continue;
-        if (candidate?.cacheKey && await hasAudioCache(candidate.cacheKey)) continue;
+        if (candidate?.cacheKey) {
+          const cached = await hasAudioCache(candidate.cacheKey);
+          if (pendingPlay !== floor) return;
+          check(floor, undefined, script);
+          if (cached) continue;
+        }
         getProfileConnection(getProfile());
         break;
       }
-      if (pendingPlay !== floor) return;
-      check(floor, undefined, script);
     }
-    if (current && allowed && playlistSynthesisOverride === options.allowSynthesize &&
+    if (canSynthesize(options.allowSynthesize) && playlistSynthesisOverride === options.allowSynthesize &&
+      playlistSingleSegment === singleSegment && playlistReadingMode === readingMode &&
       audioPlayerState.chatId === chatId && audioPlayerState.messageId === messageId &&
       audioPlayerState.swipeId === swipeId && audioPlayerState.status !== 'error' &&
       segments.length === audioPlayerState.segmentIds.length && segments.every((item, i) => item.id === audioPlayerState.segmentIds[i])) {
       return jumpToSegment(startIndex);
     }
     playlistSynthesisOverride = options.allowSynthesize;
+    playlistSingleSegment = singleSegment;
+    playlistReadingMode = readingMode;
     await playPlaylist({ chatId, messageId, swipeId,
       segments: segments.map(segment => ({
         id: segment.id, get speaker() { return segment.speaker; }, get text() { return segment.spokenText; },
         get emotion() { return segment.emotion; }, get pauseAfterMs() { return segment.pauseAfterMs; },
       })),
       startIndex,
-      prefetchCount: settings.ttsPrefetchCount, playbackRate: settings.ttsPlaybackRate,
+      prefetchCount: singleSegment ? 0 : settings.ttsPrefetchCount, playbackRate: settings.ttsPlaybackRate,
+      validate: () => assertValidPlayback(floor, script),
       resolveAudio: (id, signal) => resolveSegment(floor, script, id, signal, options.allowSynthesize), onAutoplayBlocked: autoplayBlocked,
-      onFinished: () => {
+      onFinished: singleSegment ? undefined : () => {
         void advance().catch(error => { if (!cancelled(error)) toast.error(errorText(error)); });
       },
     });
@@ -491,17 +739,35 @@ export async function updateSpeechSegment(messageId: number, swipeId: string, se
     if (Object.hasOwn(patch, key)) Object.assign(changes, { [key]: patch[key] });
   }
   assertNoInlineAudio(changes);
+  if (Object.hasOwn(changes, 'direction')) {
+    if (changes.direction !== undefined && typeof changes.direction !== 'string') throw new Error('表演指导必须是文本');
+    changes.direction = changes.direction?.trim() || undefined;
+  }
+  if (Object.hasOwn(changes, 'pauseAfterMs')) {
+    if (typeof changes.pauseAfterMs !== 'number' || !Number.isFinite(changes.pauseAfterMs)) throw new Error('停顿时间必须是有限数字');
+    changes.pauseAfterMs = Math.max(0, Math.min(1500, Math.round(changes.pauseAfterMs)));
+  }
   if (changes.speaker !== undefined && !Object.hasOwn(changes, 'characterId')) {
     changes.characterId = findCharacter(characters(), changes.speaker)?.id;
   }
   if (changes.kind === 'narration') Object.assign(changes, { speaker: 'narrator', characterId: undefined });
   if (changes.kind && changes.kind !== segment.kind) cancelVoiceTasks(floor.chatId, messageId);
-  await persist(floor, () => {
-    invalidateSegment(floor, segmentId);
-    const keys = Object.keys(changes) as Array<keyof SegmentPatch>;
-    if (keys.some(key => key !== 'pauseAfterMs' && changes[key] !== segment[key])) selectAudioCandidate(segment, null);
-    Object.assign(segment, changes);
-  }, undefined, script, segment);
+  let releaseSegmentSave!: () => void;
+  const saveDone = new Promise<void>(resolve => { releaseSegmentSave = resolve; });
+  pendingSegmentSaves.set(segment, saveDone);
+  try {
+    await persist(floor, () => {
+      const keys = Object.keys(changes) as Array<keyof SegmentPatch>;
+      if (keys.some(key => key !== 'pauseAfterMs' && changes[key] !== segment[key])) {
+        invalidateSegment(floor, segmentId);
+        selectAudioCandidate(segment, null);
+      }
+      Object.assign(segment, changes);
+    }, { script, segment });
+  } finally {
+    if (pendingSegmentSaves.get(segment) === saveDone) pendingSegmentSaves.delete(segment);
+    releaseSegmentSave();
+  }
 }
 
 export async function selectSegmentAudioCandidate(messageId: number, swipeId: string, segmentId: string, candidateId: string | null): Promise<void> {
@@ -509,7 +775,7 @@ export async function selectSegmentAudioCandidate(messageId: number, swipeId: st
   await persist(floor, () => {
     selectAudioCandidate(segment, candidateId);
     invalidateSegment(floor, segmentId);
-  }, undefined, script, segment);
+  }, { script, segment });
 }
 
 export async function promoteAudioCandidateToServer(messageId: number, swipeId: string, segmentId: string, candidateId: string): Promise<AudioCandidate> {
@@ -530,7 +796,7 @@ export async function promoteAudioCandidateToServer(messageId: number, swipeId: 
       const index = segment.candidates.indexOf(candidate);
       if (index < 0) throw abort();
       segment.candidates[index] = promoted;
-    }, signal, script, segment);
+    }, { signal, script, segment });
     return promoted;
   }, undefined, segmentId);
 }
@@ -546,7 +812,7 @@ export async function deleteMessageVoiceScript(messageId: number, swipeId?: stri
     if (!matches()) throw abort();
     clearMessageVoiceScript(floor.message, floor.swipeId);
   });
-  expandedVoiceFloors.delete(messageId);
+  clearFloorVoiceDrafts(floor.chatId, floor.message, floor.swipeId);
 }
 
 export async function previewVoiceSample(options: {

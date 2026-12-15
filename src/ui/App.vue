@@ -34,6 +34,7 @@ import SettingsPage from './SettingsPage.vue';
 import StoryboardModal from './StoryboardModal.vue';
 import TextCleaningPage from './TextCleaningPage.vue';
 import VoicePage from './VoicePage.vue';
+import VoiceWorkbench from './VoiceWorkbench.vue';
 import { openBookReaderModal } from './studioState';
 import {
   SETTINGS_NAV_ITEMS,
@@ -275,6 +276,7 @@ function handleAnnotationSelectProfile(profileId: string): void {
     </div>
 
     <!-- Global Overlays -->
+    <VoiceWorkbench />
     <MiniAudioPlayer />
     <Lightbox />
     <IllustrationStudioModal />

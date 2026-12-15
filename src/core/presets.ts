@@ -252,7 +252,7 @@ export function createDefaultSettings(): InkframeSettings {
     stylePresets: [], globalCharacters: [],
     ttsEnabled: true, voiceLlmConnectionId: '', activeTtsProfileId: '', ttsReadingMode: 'audiobook', ttsScriptMode: 'rule',
     ttsAutoPlayOnAssistantMessage: false, ttsAutoContinueNextFloor: false, ttsPlaybackRate: 1,
-    ttsStoragePolicy: 'auto', ttsCacheLimitMb: 200, ttsPrefetchCount: 2, ttsDirectorExtraRules: '',
+    ttsStoragePolicy: 'auto', ttsCacheLimitMb: 200, ttsPrefetchCount: 1, ttsDirectorExtraRules: '',
     ttsConnections: [], ttsProfiles: [],
   };
   return JSON.parse(JSON.stringify(defaults));

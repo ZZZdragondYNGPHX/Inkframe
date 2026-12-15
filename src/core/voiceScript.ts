@@ -58,15 +58,18 @@ function speakerFor(kind: SpeechSegmentKind, name: string, options: ScriptOption
 const cue = /(?:说(?:道)?|道|问|答|喊|叫|低语|开口|回应|嘀咕|心想|暗想|said|says|asked|whispered)[：:,，\s*]*$/i;
 const thought = /(?:心想|暗想|心道|心里|内心|默念|寻思|心声|独白)/;
 const maxLength = 220;
+const sentenceEnd = /(?:[。！？!?…]|\.{3,}|\.(?=\s|$))+[\p{Pe}\p{Pf}"']*/gu;
 
-function splitEnd(text: string, start: number, end: number): number {
+function splitEnd(text: string, start: number, end: number, punctuationStart: number): number {
   if (end - start <= maxLength) return end;
-  const part = text.slice(start, start + maxLength);
-  for (const punctuation of [/[。！？!?…]|\.(?=\s|$)/g, /[，,、；;\s]/g]) {
-    const boundary = Array.from(part.matchAll(punctuation)).at(-1);
-    if (boundary) return start + boundary.index! + 1;
-  }
-  return start + maxLength - (/[\uD800-\uDBFF]$/.test(part) ? 1 : 0);
+  // Keep at least one character with the final punctuation when it straddles the length limit.
+  const limit = Math.min(start + maxLength, punctuationStart - 1);
+  if (limit <= start) return end;
+  const part = text.slice(start, limit);
+  const boundary = Array.from(part.matchAll(/[，,、；;\s]/g)).at(-1);
+  if (boundary) return start + boundary.index! + 1;
+  if (!/[\uD800-\uDBFF]$/.test(part)) return limit;
+  return limit - 1 > start ? limit - 1 : end;
 }
 
 export function buildRuleVoiceScript(options: ScriptOptions & { text: string }): VoiceScript {
@@ -89,9 +92,9 @@ export function buildRuleVoiceScript(options: ScriptOptions & { text: string }):
     }
     return speaker || defaultSpeaker;
   };
-  function add(start: number, end: number, kind: SpeechSegmentKind, name = '') {
+  function addSentence(start: number, end: number, kind: SpeechSegmentKind, name: string, punctuationStart = end) {
     while (start < end) {
-      const next = splitEnd(text, start, end);
+      const next = splitEnd(text, start, end, punctuationStart);
       const part = text.slice(start, next), rawText = part.trim();
       const startOffset = start + part.length - part.trimStart().length;
       const spokenText = sanitizeSpokenText(rawText);
@@ -102,6 +105,15 @@ export function buildRuleVoiceScript(options: ScriptOptions & { text: string }):
       }
       start = next;
     }
+  }
+  function add(start: number, end: number, kind: SpeechSegmentKind, name = '') {
+    let cursor = start;
+    for (const match of text.slice(start, end).matchAll(sentenceEnd)) {
+      const next = start + match.index + match[0].length;
+      addSentence(cursor, next, kind, name, start + match.index);
+      cursor = next;
+    }
+    addSentence(cursor, end, kind, name);
   }
 
   for (const lineMatch of text.matchAll(/[^\r\n]+/g)) {

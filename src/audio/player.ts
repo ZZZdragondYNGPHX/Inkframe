@@ -37,6 +37,7 @@ export interface PlaylistOptions {
   startIndex?: number;
   playbackRate?: number;
   prefetchCount?: number;
+  validate?: () => void;
   resolveAudio: (segmentId: string, signal: AbortSignal) => Promise<AudioSource>;
   onFinished?: () => void;
   onAutoplayBlocked?: () => void;
@@ -150,17 +151,37 @@ function fail(error: unknown): void {
   state.errorMessage = error instanceof Error ? error.message : String(error);
 }
 
-async function startAudio(): Promise<void> {
+function validate(list: PlaylistOptions, propagate: boolean): boolean {
+  try {
+    list.validate?.();
+    return true;
+  } catch (error) {
+    stop();
+    if (propagate) throw error;
+    return false;
+  }
+}
+
+export function stopIfPlaylistInvalid(): void {
+  if (playlist) validate(playlist, false);
+}
+
+async function startAudio(propagate: boolean): Promise<void> {
   if (!audio || !playlist) return;
   const attempt = ++playAttempt;
   state.autoplayBlocked = false;
   state.status = 'loading';
+  if (!validate(playlist, propagate)) return;
   try {
     await audio.play();
     if (attempt === playAttempt) state.status = 'playing';
   } catch (error) {
     if (attempt !== playAttempt) return;
-    if ((error as { name?: string })?.name !== 'NotAllowedError') throw error;
+    if ((error as { name?: string })?.name !== 'NotAllowedError') {
+      fail(error);
+      if (propagate) throw error;
+      return;
+    }
     state.autoplayBlocked = true;
     state.status = 'paused';
     playlist.onAutoplayBlocked?.();
@@ -190,20 +211,28 @@ function ended(): void {
 
 async function switchTo(index: number, propagate = false): Promise<void> {
   const list = playlist, segment = list?.segments[index];
-  if (!list || !segment) return;
+  if (!list || !segment || !validate(list, propagate)) return;
   detach();
   const token = revision;
   Object.assign(state, { status: 'loading', currentIndex: index, currentSegmentId: segment.id, currentSpeaker: segment.speaker,
     currentText: segment.text, currentEmotion: segment.emotion, currentTime: 0, duration: 0, autoplayBlocked: false });
-  const window = list.segments.slice(index, index + 1 + Math.max(0, list.prefetchCount ?? 2));
+  const window = list.segments.slice(index, index + 1 + Math.max(0, list.prefetchCount ?? 1));
   const needed = new Set(window.map(item => item.id));
   for (const [id, slot] of slots) if (!needed.has(id)) discard(id, slot);
+  const handleError = (error: unknown) => {
+    if (token !== revision) return;
+    fail(error);
+    if (propagate) throw error;
+  };
+  let source: AudioSource;
   try {
     const current = request(list, segment.id);
     for (const item of window.slice(1)) request(list, item.id);
     refreshPrefetch();
-    const source = await current.promise;
-    if (token !== revision) return;
+    source = await current.promise;
+  } catch (error) { return handleError(error); }
+  if (token !== revision || !validate(list, propagate)) return;
+  try {
     const element = audio = factory();
     const syncTime = () => {
       if (token !== revision) return;
@@ -216,12 +245,8 @@ async function switchTo(index: number, propagate = false): Promise<void> {
     element.src = source.url;
     element.playbackRate = state.playbackRate;
     syncTime();
-    if (state.status !== 'paused') await startAudio();
-  } catch (error) {
-    if (token !== revision) return;
-    fail(error);
-    if (propagate) throw error;
-  }
+  } catch (error) { return handleError(error); }
+  if (state.status !== 'paused') await startAudio(propagate);
 }
 
 export async function playPlaylist(options: PlaylistOptions): Promise<void> {
@@ -248,14 +273,12 @@ export function pause(): void {
 }
 
 export async function resume(): Promise<void> {
-  if (!playlist || state.status !== 'paused') return;
+  if (!playlist || state.status !== 'paused' || !validate(playlist, true)) return;
   if (gapRemaining !== undefined) {
     state.status = 'playing';
     waitForNext(gapRemaining);
   } else if (audio) {
-    const token = revision;
-    try { await startAudio(); }
-    catch (error) { if (token === revision) fail(error); }
+    await startAudio(false);
   } else if (state.currentSegmentId && !slots.has(state.currentSegmentId)) {
     await switchTo(state.currentIndex);
   } else state.status = 'loading';

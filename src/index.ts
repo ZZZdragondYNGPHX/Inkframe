@@ -9,6 +9,7 @@ import {
   selectPendingSelection,
   setAnnotationProfile,
 } from './annotation/mode';
+import { isVisibleMessage } from './core/continuity';
 import { createFloorHydrator } from './floor/hydrate';
 import { closeLightbox, openLightbox } from './floor/lightboxState';
 import { branchImpacts, createFloorActionHandlers, handleSwipeDeleted, hashMessageText, notifyFloorRefresh, onFloorRefresh,
@@ -18,7 +19,7 @@ import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
 import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
 import { resetAudioCacheState } from './state/audioCache';
-import { cancelVoiceTasks, hasReadyTtsProfile, playMessageVoice } from './state/voicePipeline';
+import { cancelVoiceTasks, isVoiceScriptStale, playMessageVoice, rollbackVoiceBeforeSwipeDelete } from './state/voicePipeline';
 import { observeChat } from './st/chatObserver';
 import { getChatId, getStContext, tryGetStContext } from './st/context';
 import { createGenerationGate, onStEvent, parseSwipeDeletedEvent, subscribeStEvents } from './st/events';
@@ -31,6 +32,7 @@ import { createShadowHost, ensureHostStyles, removeHostStyles, setThemeMode, sta
 import { closeBookReaderModal, closeComicViewerModal, closeIllustrationStudioModal, closeStoryboardModal,
   jumpToChatMessage, openComicViewerModal, openIllustrationStudioModal, openStoryboardModal } from './ui/studioState';
 import { appCss, closeSettings, openSettings, toggleSettings } from './ui/uiState';
+import { resetVoiceWorkbench, syncVoiceWorkbenchOnFloorChange, syncVoiceWorkbenchOnSwipeDeleted } from './ui/voiceWorkbenchState';
 
 let cleanups: Array<() => void> | undefined;
 let stopWaiting: (() => void) | undefined;
@@ -62,6 +64,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
   stopWaiting?.();
   let context = options.context ?? getStContext();
   const owned: Array<() => void> = [];
+  owned.push(resetVoiceWorkbench);
   cleanups = owned;
   try {
     loadSettings(context);
@@ -214,12 +217,13 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       const key = JSON.stringify([landed.chatId, landed.id, landed.swipeId, hashMessageText(landed.text)]);
       const allowed = gate.complete(key, { isUser: message.is_user, isSystem: message.is_system });
       if (!allowed) return;
+      const bucket = getMessageBucket(message);
       if ((chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage) &&
-        getMessageBucket(message)?.autoPlannedHash !== hashMessageText(message.mes)) {
+        bucket?.autoPlannedHash !== hashMessageText(message.mes)) {
         void runAutoSelectForMessage(landed.id, { source: 'auto' }).catch(error => toast.error(errorMessage(error)));
       }
       if (settings.ttsEnabled !== false && (chatSettings.autoTtsOverride ?? settings.ttsAutoPlayOnAssistantMessage) &&
-        hasReadyTtsProfile()) {
+        bucket?.voice && !isVoiceScriptStale(message, bucket.voice)) {
         void playMessageVoice(landed.id).catch(error => {
           if (!(error instanceof Error && error.name === 'AbortError')) toast.error(errorMessage(error));
         });
@@ -237,6 +241,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     function mutateMessage(value: unknown): void {
       const id = messageId(value);
       cancelVoiceTasks(getChatId(context), id);
+      syncVoiceWorkbenchOnFloorChange(getChatId(context), id);
       cancelMessageRuntime(id);
       refreshBranchImpacts(context);
       if (id === undefined || annotationSession.messageId === id) exitAnnotationMode();
@@ -247,6 +252,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         resetConfirmState();
         pendingFailedBatches.length = 0;
         cancelVoiceTasks();
+        resetVoiceWorkbench();
         resetAudioCacheState({ closeDb: false });
         exitAnnotationMode(); cancelAllRuntime();
         // ST getContext() returns a snapshot; chatMetadata is replaced on chat changes.
@@ -262,6 +268,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       MESSAGE_DELETED: () => {
         pendingFailedBatches.length = 0;
         cancelVoiceTasks(getChatId(context));
+        syncVoiceWorkbenchOnFloorChange(getChatId(context));
         resetAudioCacheState({ closeDb: false });
         // SillyTavern emits the new chat.length after deleting ANY message (including middle floors),
         // which shifts all subsequent indices; cancel all in-flight tasks for this chat & exit annotation mode.
@@ -273,9 +280,14 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       MESSAGE_SWIPE_DELETED: value => {
         const event = parseSwipeDeletedEvent(value);
         if (!event) return;
-        cancelVoiceTasks(getChatId(context), event.messageId);
+        const active = tryGetStContext() ?? context;
+        const chatId = getChatId(active), message = active.chat?.[event.messageId];
+        cancelVoiceTasks(chatId, event.messageId);
+        if (message) rollbackVoiceBeforeSwipeDelete(message, event.swipeId);
         if (annotationSession.messageId === event.messageId) exitAnnotationMode();
         void handleSwipeDeleted(event).catch(error => toast.error(errorMessage(error)));
+        if (isVisibleMessage(message)) syncVoiceWorkbenchOnSwipeDeleted(chatId, message, event.swipeId, event.newSwipeId);
+        else syncVoiceWorkbenchOnFloorChange(chatId);
       },
       GENERATION_STARTED: (type, options, dryRun) => {
         const kind = typeof type === 'string' ? type : undefined;

@@ -3,8 +3,7 @@ import { ensureHostStyles } from '../ui/shadow';
 export interface MessageActionButtonHandlers {
   onAnnotateImage: (messageId: number, mesEl: HTMLElement) => void;
   onAnnotateComic: (messageId: number, mesEl: HTMLElement) => void;
-  onPlayVoice?: (messageId: number, mesEl: HTMLElement) => void;
-  onToggleVoiceTheater?: (messageId: number, mesEl: HTMLElement) => void;
+  onOpenVoiceWorkbench?: (messageId: number, mesEl: HTMLElement) => void;
 }
 
 interface ActionBinding {
@@ -35,13 +34,7 @@ const COMIC_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'line', x1: 12, y1: 3, x2: 12, y2: 11 },
 ];
 
-const VOICE_ICON_NODES: readonly SvgNodeSpec[] = [
-  { tag: 'polygon', points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' },
-  { tag: 'path', d: 'M15.54 8.46a5 5 0 0 1 0 7.07' },
-  { tag: 'path', d: 'M19.07 4.93a10 10 0 0 1 0 14.14' },
-];
-
-const THEATER_ICON_NODES: readonly SvgNodeSpec[] = [
+const WORKBENCH_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
   { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
   { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
@@ -98,8 +91,7 @@ function resolveActionPlacement(mesEl: HTMLElement): {
 type FloorActionName =
   | 'annotate-image'
   | 'annotate-comic'
-  | 'play-voice'
-  | 'toggle-voice-theater';
+  | 'open-voice-workbench';
 
 function createActionButton(
   doc: Document,
@@ -127,10 +119,8 @@ function createActionButton(
       binding.handlers.onAnnotateImage(binding.messageId, binding.mesEl);
     } else if (action === 'annotate-comic') {
       binding.handlers.onAnnotateComic(binding.messageId, binding.mesEl);
-    } else if (action === 'play-voice') {
-      binding.handlers.onPlayVoice?.(binding.messageId, binding.mesEl);
     } else {
-      binding.handlers.onToggleVoiceTheater?.(binding.messageId, binding.mesEl);
+      binding.handlers.onOpenVoiceWorkbench?.(binding.messageId, binding.mesEl);
     }
   });
 
@@ -140,7 +130,7 @@ function createActionButton(
 function syncOptionalActionButton(
   doc: Document,
   wrapper: HTMLElement,
-  action: 'play-voice' | 'toggle-voice-theater',
+  action: 'open-voice-workbench',
   title: string,
   iconNodes: readonly SvgNodeSpec[],
   enabled: boolean,
@@ -159,7 +149,7 @@ function syncOptionalActionButton(
 
 /**
  * Idempotently injects compact icon-only floor buttons (image, comic, and
- * optional voice playback / theater toggle) on their own right-aligned row
+ * optional voice workbench entry) on their own right-aligned row
  * above `.mes_text` so native ST header buttons in `.mes_buttons` are never squeezed.
  */
 export function ensureMessageActionButtons(
@@ -177,21 +167,16 @@ export function ensureMessageActionButtons(
 
   if (existing) {
     bindings.set(existing, { messageId, mesEl, handlers });
+    existing
+      .querySelectorAll('.ink-floor-btn[data-inkframe-action="play-voice"], .ink-floor-btn[data-inkframe-action="toggle-voice-theater"]')
+      .forEach((btn) => btn.remove());
     syncOptionalActionButton(
       doc,
       existing,
-      'play-voice',
-      '朗读配音',
-      VOICE_ICON_NODES,
-      Boolean(handlers.onPlayVoice),
-    );
-    syncOptionalActionButton(
-      doc,
-      existing,
-      'toggle-voice-theater',
-      '配音剧场',
-      THEATER_ICON_NODES,
-      Boolean(handlers.onToggleVoiceTheater),
+      'open-voice-workbench',
+      '配音工作台',
+      WORKBENCH_ICON_NODES,
+      Boolean(handlers.onOpenVoiceWorkbench),
     );
     if (existing.parentElement !== parent || (before && existing.nextSibling !== before)) {
       parent.insertBefore(existing, before);
@@ -223,36 +208,19 @@ export function ensureMessageActionButtons(
   syncOptionalActionButton(
     doc,
     wrapper,
-    'play-voice',
-    '朗读配音',
-    VOICE_ICON_NODES,
-    Boolean(handlers.onPlayVoice),
-  );
-  syncOptionalActionButton(
-    doc,
-    wrapper,
-    'toggle-voice-theater',
-    '配音剧场',
-    THEATER_ICON_NODES,
-    Boolean(handlers.onToggleVoiceTheater),
+    'open-voice-workbench',
+    '配音工作台',
+    WORKBENCH_ICON_NODES,
+    Boolean(handlers.onOpenVoiceWorkbench),
   );
   parent.insertBefore(wrapper, before);
 
   return wrapper;
 }
 
-export function setVoiceButtonActive(mesEl: HTMLElement, active: boolean): void {
+export function setVoiceWorkbenchButtonActive(mesEl: HTMLElement, active: boolean): void {
   const btn = mesEl.querySelector<HTMLElement>(
-    '.ink-floor-btn[data-inkframe-action="play-voice"]',
-  );
-  if (!btn) return;
-  btn.classList.toggle('ink-floor-btn--active', active);
-  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-}
-
-export function setVoiceTheaterButtonActive(mesEl: HTMLElement, active: boolean): void {
-  const btn = mesEl.querySelector<HTMLElement>(
-    '.ink-floor-btn[data-inkframe-action="toggle-voice-theater"]',
+    '.ink-floor-btn[data-inkframe-action="open-voice-workbench"]',
   );
   if (!btn) return;
   btn.classList.toggle('ink-floor-btn--active', active);

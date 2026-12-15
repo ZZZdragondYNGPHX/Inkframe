@@ -198,10 +198,6 @@
   margin: 10px 0;
 }
 
-.ink-voice-card-host {
-  margin: 8px 0 4px;
-}
-
 @media (pointer: coarse), (max-width: 768px) {
   .ink-floor-btn {
     width: 32px;

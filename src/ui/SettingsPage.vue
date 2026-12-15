@@ -525,7 +525,7 @@ async function handleImportFile(event: Event): Promise<void> {
         <InkSwitch
           :model-value="settings.ttsEnabled ?? true"
           label="启用语音配音"
-          description="开启楼层配音按钮与剧场条"
+          description="开启楼层配音工作台入口"
           data-ink-switch="settings-tts-enabled"
           @update:model-value="handleTtsEnabledChange"
         />
@@ -535,7 +535,7 @@ async function handleImportFile(event: Event): Promise<void> {
         <InkSwitch
           :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
           label="AI 回复后自动朗读"
-          description="需先配置默认语音方案"
+          description="仅朗读已准备配音剧本的楼层（需配置语音方案）"
           data-ink-switch="settings-tts-auto-play"
           @update:model-value="handleTtsAutoPlayChange"
         />

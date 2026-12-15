@@ -19,7 +19,7 @@ import type { ChronicleConfig } from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
 import { onFloorRefresh } from '../state/pipeline';
 import { activeChatIdRef, chatSettings, settings } from '../state/settings';
-import { playMessageVoice } from '../state/voicePipeline';
+import { MissingVoiceScriptError, playMessageVoice } from '../state/voicePipeline';
 import {
   InkButton,
   InkEmptyState,
@@ -256,13 +256,27 @@ function floorAudioButtonLabel(entry: ChronicleEntry): string {
   return '朗读';
 }
 
+function handleAudioPlaybackError(prefix: string, error: unknown): void {
+  if (error instanceof MissingVoiceScriptError) {
+    toast.info(error.message);
+    return;
+  }
+  if (!(error instanceof Error && error.name === 'AbortError')) {
+    toast.error(`${prefix}：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function handleToggleFloorAudio(messageId: number): Promise<void> {
   if (isFloorAudioPlaying(messageId) || isFloorAudioLoading(messageId)) {
     pause();
     return;
   }
   if (isFloorAudioPaused(messageId)) {
-    await resume();
+    try {
+      await resume();
+    } catch (error) {
+      handleAudioPlaybackError('继续播放失败', error);
+    }
     return;
   }
   try {
@@ -271,19 +285,21 @@ async function handleToggleFloorAudio(messageId: number): Promise<void> {
       settings.ttsEnabled === false ? { allowSynthesize: false } : {},
     );
   } catch (error) {
-    if (!(error instanceof Error && error.name === 'AbortError')) {
-      toast.error(`播放配音失败：${error instanceof Error ? error.message : String(error)}`);
-    }
+    handleAudioPlaybackError('播放配音失败', error);
   }
 }
 
-function handleToggleHeaderAudio(): void {
+async function handleToggleHeaderAudio(): Promise<void> {
   if (audioPlayerState.status === 'playing' || audioPlayerState.status === 'loading') {
     pause();
     return;
   }
   if (audioPlayerState.status === 'paused') {
-    void resume();
+    try {
+      await resume();
+    } catch (error) {
+      handleAudioPlaybackError('继续播放失败', error);
+    }
   }
 }
 
