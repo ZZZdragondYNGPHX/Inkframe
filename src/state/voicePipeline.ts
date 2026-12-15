@@ -2,10 +2,12 @@ import { reactive, ref, watch } from 'vue';
 import { audioPlayerState, invalidateSegmentAudio, jumpToSegment, playPlaylist, stop, stopIfPlaylistInvalid } from '../audio/player';
 import { synthesizeSpeech, type SynthesizeSpeechResult } from '../backends/tts';
 import { ttsEndpoint } from '../backends/tts/types';
+import { BackendError } from '../backends/types';
 import { findCharacter, mergeCharacterCards } from '../core/charExpand';
 import { isVisibleMessage } from '../core/continuity';
+import { stripThinkBlocks } from '../core/promptProtocol';
 import { cleanMessageText } from '../core/textCleaner';
-import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, SpeechEmotion, SpeechSegment, TtsProfile,
+import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, DebugLogLlmDetail, SpeechEmotion, SpeechSegment, TtsProfile,
   TtsReadingMode, TtsScriptMode, VoiceScript } from '../core/types';
 import { buildRuleVoiceScript, buildVoiceDirectorMessages, computeVoiceSourceHash, filterPlayableSegments, parseVoiceDirectorResponse,
   resolveVoiceForSegment } from '../core/voiceScript';
@@ -343,20 +345,27 @@ function cancelTasks(chatId?: string, messageId?: number, keepBuildKey?: string)
   for (const [key, entry] of voiceRuntimeEntries) if (key !== keepBuildKey && matches(entry)) voiceRuntimeEntries.delete(key);
 }
 
-async function logged<T>(entry: Pick<DebugLogEntry, 'kind' | 'llmDetail' | 'ttsDetail'>, target: Target,
+async function logged<T>(entry: { kind: 'llm'; llmDetail: DebugLogLlmDetail }
+  | { kind: 'tts'; ttsDetail: TtsDetail }, target: Target,
   signal: AbortSignal, work: (logId: string) => Promise<T>): Promise<T> {
   const { chatId, messageId, swipeId } = target;
   const started = Date.now(), id = addDebugLog({ ...entry, chatId, messageId, swipeId, status: 'running' });
   try {
     const result = await work(id);
     signal.throwIfAborted();
-    updateDebugLog(id, { status: 'success', durationMs: Date.now() - started });
+    updateDebugLog(id, { ...entry, status: 'success', durationMs: Date.now() - started });
     return result;
   } catch (error) {
     const stopped = signal.aborted || cancelled(error);
-    updateDebugLog(id, { status: stopped ? 'cancelled' : 'error', durationMs: Date.now() - started,
-      errorSummary: stopped ? undefined : errorText(error) });
-    if (stopped) throw abort();
+    const durationMs = Date.now() - started;
+    if (stopped) {
+      updateDebugLog(id, { ...entry, status: 'cancelled', durationMs });
+      throw abort();
+    }
+    const detail = entry.kind === 'llm' ? entry.llmDetail : entry.ttsDetail;
+    detail.errorRaw = errorText(error instanceof BackendError ? error.rawDetail ?? error : error);
+    updateDebugLog(id, { ...entry, status: 'error', durationMs, errorSummary: errorText(error),
+      ...(error instanceof BackendError && error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}) });
     throw error;
   }
 }
@@ -389,16 +398,28 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
       const previous = getStContext().chat?.[messageId - 1];
       const previousContext = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText.slice(-1200) : undefined;
       const messages = buildVoiceDirectorMessages({ ...params, previousContext, extraRules: settings.ttsDirectorExtraRules });
-      const llmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream,
+      const llmDetail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream,
         messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
           ? { ...item, content: '[audio]' } : item) };
       script = await logged({ kind: 'llm', llmDetail }, floor, signal, async id => {
         const result = await generateLlmPrompt({ connection: { ...connection }, messages,
-          secret: readVerifiedConnectionSecret(llmSecretKey(connection.id)), signal });
+          secret: readVerifiedConnectionSecret(llmSecretKey(connection.id)), signal,
+          onPayloadReady(payload, endpoint) {
+            check(floor, signal);
+            const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
+            llmDetail.url = sent.custom_url || sent.reverse_proxy || endpoint;
+            llmDetail.model = sent.model ?? connection.model;
+            updateDebugLog(id, { llmDetail });
+          } });
         check(floor, signal);
-        updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail: { ...llmDetail,
-          rawResponse: containsInlineAudio(result.text) ? '[audio]' : result.text } });
-        return parseVoiceDirectorResponse(result.text, params);
+        const raw = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
+        llmDetail.rawResponse = containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw);
+        updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail });
+        const { thinkContent } = stripThinkBlocks(result.text);
+        llmDetail.thinkContent = containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent);
+        const parsed = parseVoiceDirectorResponse(result.text, params);
+        llmDetail.parsedDraft = containsInlineAudio(JSON.stringify(parsed)) ? '[audio]' : parsed;
+        return parsed;
       });
     }
     let saved!: VoiceScript;
@@ -443,14 +464,13 @@ async function synthesize<T>(target: Target, request: SpeechRequest, signal: Abo
   const connection = getProfileConnection(profile);
   const secret = readVerifiedConnectionSecret(ttsSecretKey(connection.type, connection.id));
   const ttsDetail: TtsDetail = { profileId: profile.id, backendType: profile.backendType, segmentId, emotion, textLength: text.length };
-  return logged({ kind: 'tts', ttsDetail }, target, signal, async id => {
+  return logged({ kind: 'tts', ttsDetail }, target, signal, async () => {
     const result = await synthesizeSpeech({ ...request, profile: JSON.parse(JSON.stringify(profile)),
       connection, secret, signal });
     signal.throwIfAborted();
     ttsDetail.extension = result.extension;
     ttsDetail.byteLength = result.bytes.length;
-    try { return await consume(result, ttsDetail); }
-    finally { updateDebugLog(id, { ttsDetail }); }
+    return consume(result, ttsDetail);
   });
 }
 

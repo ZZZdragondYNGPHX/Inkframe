@@ -56,11 +56,55 @@ export async function uploadAudio(audio: { bytes: Uint8Array; extension: AudioFo
 }
 
 export function containsInlineAudio(text: string): boolean {
-  if (/\b(?:data:(?:audio\/|[^,\s]*;base64,)|blob:)|^\s*data:/i.test(text)) return true;
-  // Match folded Base64 and embedded blocks without collapsing ordinary spaces in prose.
-  const unfolded = text.replace(/[\r\n]/g, '');
-  return /(?:^|[^a-z0-9+/])(?:SUQz|T2dnUw|UklGR|T3B1c0hlYWQ|\/\/[u-z])[a-z0-9+/]*={0,2}(?:$|\s)/i.test(unfolded)
-    || /[a-z0-9+/]{256}/i.test(unfolded);
+  // Traverse decoded payloads iteratively so deeply nested JSON cannot exhaust the call stack.
+  const pending: unknown[] = [text];
+  while (pending.length) {
+    const value = pending.pop();
+    if (value && typeof value === 'object') {
+      for (const child of Object.values(value)) pending.push(child);
+      continue;
+    }
+    if (typeof value !== 'string') continue;
+    if (/^\s*[{["]/.test(value)) {
+      try {
+        const decoded: unknown = JSON.parse(value);
+        if (decoded !== value) pending.push(decoded);
+        continue;
+      } catch { /* Truncated JSON still needs the raw Base64 checks below. */ }
+    }
+    if (/\b(?:data:(?:audio\/|[^,\s]*;base64,)|blob:)/i.test(value)
+      || /^\s*data:(?:[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:;[a-z0-9_.+-]+=[^\s,;]+)*)?(?:;base64)?,/i.test(value)) return true;
+    if (/^[ \t]*data:/m.test(value)) {
+      for (const event of value.split(/\r?\n\r?\n/)) {
+        const lines: string[] = [];
+        for (const [, data] of event.matchAll(/^[ \t]*data: ?(.*)$/gm)) {
+          if (data && data.trim() !== '[DONE]') lines.push(data);
+        }
+        if (lines.length) pending.push(lines.join('\n'));
+      }
+    }
+    const unfolded = value.replace(/(?:\\r|\\n|[\r\n])+[ \t]*/g, '');
+    if (/[A-Za-z0-9+/]{256}/.test(unfolded)
+      || /(?:^|[^A-Za-z0-9+/])(?:SUQz|T2dnUw|UklGR|T3B1c0hlYWQ)[A-Za-z0-9+/]*={0,2}(?:$|[^A-Za-z0-9+/=])/.test(unfolded)) return true;
+    for (const match of unfolded.matchAll(/(?:^|[^:A-Za-z0-9+/])(\/[+/][A-Za-z0-9+/]{6,}={0,2})(?=$|[^A-Za-z0-9+/=])/g)) {
+      const candidate = match[1]!;
+      // Some payloads append padding even after a complete Base64 quartet.
+      const token = candidate.length % 4 === 0 ? candidate : candidate.replace(/={1,2}$/, '');
+      if (token.length % 4 !== 0) continue;
+      // Ignore UNC or protocol-relative file paths such as //MyServer/share/abc.wav.
+      const trailing = unfolded.slice((match.index ?? 0) + match[0].length);
+      if (token.startsWith('//') && token.indexOf('/', 2) !== -1
+        && (/^\.[A-Za-z0-9]{1,8}(?:$|[^A-Za-z0-9])/.test(trailing)
+          || (token.length < 64 && /^\/\/[A-Za-z][A-Za-z0-9]*(?:\/[A-Za-z0-9]+)+$/.test(token)))) continue;
+      const header = atob(token.slice(0, 4));
+      const b0 = header.charCodeAt(0);
+      const b1 = header.charCodeAt(1);
+      const b2 = header.charCodeAt(2);
+      if (b0 === 0xff && (b1 & 0xe0) === 0xe0 && (b1 & 0x18) !== 0x08 && (b1 & 0x06) !== 0
+        && (b2 & 0xf0) !== 0xf0 && (b2 & 0x0c) !== 0x0c) return true;
+    }
+  }
+  return false;
 }
 
 export function assertNoInlineAudio(value: unknown): void {

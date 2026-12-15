@@ -121,9 +121,21 @@ export async function requestSpeech(req: SynthesizeSpeechRequest, endpoint: stri
       if (!recover) throw error;
       response = await recover(error, scope.signal, authorization);
     }
-    const { bytes, contentType, durationMs } = await read(response);
-    scope.signal.throwIfAborted();
-    return { bytes, ...detectAudioFormat(bytes, contentType, format), durationMs, voiceId, endpoint, payloadSent };
+    try {
+      const { bytes, contentType, durationMs } = await read(response);
+      scope.signal.throwIfAborted();
+      return { bytes, ...detectAudioFormat(bytes, contentType, format), durationMs, voiceId, endpoint, payloadSent };
+    } catch (error) {
+      if (scope.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+      const httpStatus = response.status;
+      if (error instanceof BackendError) {
+        if (error.httpStatus !== undefined) throw error;
+        const { code, userMessage, message, retryAfterSec, rawDetail, cause } = error;
+        throw new BackendError({ code, userMessage, message, retryAfterSec, rawDetail, cause, httpStatus });
+      }
+      throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '服务响应处理失败',
+        rawDetail: String(error), httpStatus, cause: error });
+    }
   } catch (error) { throw normalizeRequestError(error, scope); }
   finally { scope.dispose(); }
 }

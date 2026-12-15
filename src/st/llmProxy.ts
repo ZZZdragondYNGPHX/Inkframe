@@ -15,8 +15,12 @@ export interface LlmGenerateOptions extends LlmProxyOptions {
   onPayloadReady?: (payload: unknown, endpoint: string) => void;
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-function invalid(rawDetail: string): never {
-  throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '提示词 API 响应无效，请查看错误原文', rawDetail });
+function invalid(rawDetail: string, httpStatus?: number): never {
+  throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '提示词 API 响应无效，请查看错误原文', rawDetail, httpStatus });
+}
+function responseReadError(error: unknown, httpStatus: number): never {
+  if (error instanceof BackendError || (error instanceof Error && error.name === 'AbortError')) throw error;
+  throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '服务响应处理失败', rawDetail: String(error), httpStatus, cause: error });
 }
 export function buildLlmConnectionPayload(options: LlmProxyOptions): Record<string, unknown> {
   const connection = options.connection;
@@ -32,24 +36,24 @@ export function buildLlmConnectionPayload(options: LlmProxyOptions): Record<stri
 }
 
 interface LlmChunk { text: string; reasoning: string; finished: boolean }
-function stringContent(value: unknown, raw: string): string {
+function stringContent(value: unknown, raw: string, httpStatus?: number): string {
   if (value === undefined || value === null) return '';
-  if (typeof value !== 'string') invalid(raw);
+  if (typeof value !== 'string') invalid(raw, httpStatus);
   return value;
 }
-function responseChunk(value: unknown, raw: string): LlmChunk {
-  if (!record(value) || value.error != null || value.type === 'error') invalid(raw);
+function responseChunk(value: unknown, raw: string, httpStatus?: number): LlmChunk {
+  if (!record(value) || value.error != null || value.type === 'error') invalid(raw, httpStatus);
   const result: LlmChunk = { text: '', reasoning: '', finished: false };
   const blocks = (entries: unknown, gemini = false) => {
-    if (!Array.isArray(entries)) invalid(raw);
+    if (!Array.isArray(entries)) invalid(raw, httpStatus);
     for (const part of entries) {
-      if (!record(part)) invalid(raw);
+      if (!record(part)) invalid(raw, httpStatus);
       if (gemini) {
-        const content = stringContent(part.text, raw);
+        const content = stringContent(part.text, raw, httpStatus);
         if (part.thought) result.reasoning += content;
         else result.text += content;
-      } else if (part.type === 'thinking') result.reasoning += stringContent(part.thinking, raw);
-      else if (part.type === 'text') result.text += stringContent(part.text, raw);
+      } else if (part.type === 'thinking') result.reasoning += stringContent(part.thinking, raw, httpStatus);
+      else if (part.type === 'text') result.text += stringContent(part.text, raw, httpStatus);
     }
   };
   // Prefer richer provider-native blocks over ST's lossy OpenAI-shaped choices wrapper
@@ -61,47 +65,47 @@ function responseChunk(value: unknown, raw: string): LlmChunk {
     blocks(value.responseContent.parts, true);
   } else if (Array.isArray(value.candidates) && value.candidates.length) {
     const candidate: unknown = value.candidates[0];
-    if (!record(candidate)) invalid(raw);
+    if (!record(candidate)) invalid(raw, httpStatus);
     if (candidate.content !== undefined) {
-      if (!record(candidate.content)) invalid(raw);
+      if (!record(candidate.content)) invalid(raw, httpStatus);
       blocks(candidate.content.parts, true);
     }
     result.finished = typeof candidate.finishReason === 'string' && !!candidate.finishReason;
   } else if (Array.isArray(value.choices) && value.choices.length) {
     const choice: unknown = value.choices[0];
-    if (!record(choice)) invalid(raw);
+    if (!record(choice)) invalid(raw, httpStatus);
     const delta = record(choice.delta) ? choice.delta : record(choice.message) ? choice.message : undefined;
-    result.text = stringContent(delta?.content ?? choice.text, raw);
-    result.reasoning = stringContent(delta?.reasoning_content ?? delta?.reasoning, raw);
+    result.text = stringContent(delta?.content ?? choice.text, raw, httpStatus);
+    result.reasoning = stringContent(delta?.reasoning_content ?? delta?.reasoning, raw, httpStatus);
     result.finished = choice.finish_reason !== undefined && choice.finish_reason !== null;
   } else if (value.type === 'content_block_delta') {
-    if (!record(value.delta)) invalid(raw);
-    result.text = stringContent(value.delta.text, raw);
-    result.reasoning = stringContent(value.delta.thinking, raw);
+    if (!record(value.delta)) invalid(raw, httpStatus);
+    result.text = stringContent(value.delta.text, raw, httpStatus);
+    result.reasoning = stringContent(value.delta.thinking, raw, httpStatus);
     result.finished = value.delta.stop_reason != null;
   } else if (value.type === 'message_stop' || value.type === 'message-end' || value.type === 'stream-end') {
     result.finished = true;
   } else if (value.type === 'message_delta') {
-    if (!record(value.delta)) invalid(raw);
+    if (!record(value.delta)) invalid(raw, httpStatus);
     result.finished = value.delta.stop_reason != null;
   } else if (record(value.delta) && record(value.delta.message) && record(value.delta.message.content)) {
-    result.text = stringContent(value.delta.message.content.text, raw);
+    result.text = stringContent(value.delta.message.content.text, raw, httpStatus);
     result.finished = value.delta.finish_reason != null;
   } else if (record(value.message) && Array.isArray(value.message.content)) {
     blocks(value.message.content);
   } else if (!['message_start', 'content_block_start', 'content_block_stop', 'ping', 'message-start', 'content-start', 'content-end'].includes(String(value.type)) && !value.usage) {
-    invalid(raw);
+    invalid(raw, httpStatus);
   }
   return result;
 }
-export function contentFromResponse(value: unknown, raw: string): string {
-  const { text, reasoning } = responseChunk(value, raw);
-  if (!text.trim()) invalid(raw);
+export function contentFromResponse(value: unknown, raw: string, httpStatus?: number): string {
+  const { text, reasoning } = responseChunk(value, raw, httpStatus);
+  if (!text.trim()) invalid(raw, httpStatus);
   return reasoning ? `<think>${reasoning}</think>\n${text}` : text;
 }
 
 export async function collectLlmSse(response: Response, signal?: AbortSignal): Promise<{ text: string; rawResponse: string }> {
-  if (!response.body) invalid('流式响应缺少 body');
+  if (!response.body) invalid('流式响应缺少 body', response.status);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -118,11 +122,11 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
     let parsed: unknown;
     try { parsed = JSON.parse(data); }
     catch {
-      if (!text && !reasoning) invalid(data);
+      if (!text && !reasoning) invalid(data, response.status);
       // Keep the assembled channels next to the unfinished event so a split credential can be redacted.
-      invalid(`流式响应意外中断：data: ${JSON.stringify({ text, reasoning })}\n\n${block}`);
+      invalid(`流式响应意外中断：data: ${JSON.stringify({ text, reasoning })}\n\n${block}`, response.status);
     }
-    const chunk = responseChunk(parsed, data);
+    const chunk = responseChunk(parsed, data, response.status);
     text += chunk.text;
     reasoning += chunk.reasoning;
     finished ||= chunk.finished;
@@ -149,10 +153,12 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
         break;
       }
     }
-    if (!done && !finished) invalid(`流式响应意外中断：${text || reasoning ? assembled() + buffer : rawResponse}`);
-    if (!text.trim()) invalid(rawResponse || '提示词 API 返回空内容');
+    if (!done && !finished) invalid(`流式响应意外中断：${text || reasoning ? assembled() + buffer : rawResponse}`, response.status);
+    if (!text.trim()) invalid(rawResponse || '提示词 API 返回空内容', response.status);
     if (done) await reader.cancel();
     return { text: assembled(), rawResponse };
+  } catch (error) {
+    return responseReadError(error, response.status);
   } finally { signal?.removeEventListener('abort', abort); reader.releaseLock(); }
 }
 
@@ -171,10 +177,10 @@ export async function generateLlmPrompt(options: LlmGenerateOptions): Promise<{ 
     if (response.headers.get('content-type')?.includes('text/event-stream') || (connection.stream && !response.headers.get('content-type')?.includes('application/json'))) {
       result = await collectLlmSse(response, scope.signal);
     } else {
-      const rawResponse = await response.text();
+      const rawResponse = await response.text().catch(error => responseReadError(error, response.status));
       let parsed: unknown;
-      try { parsed = JSON.parse(rawResponse); } catch { invalid(rawResponse); }
-      result = { text: contentFromResponse(parsed, rawResponse), rawResponse };
+      try { parsed = JSON.parse(rawResponse); } catch { invalid(rawResponse, response.status); }
+      result = { text: contentFromResponse(parsed, rawResponse, response.status), rawResponse };
     }
     scope.signal.throwIfAborted();
     return { ...result, payloadSent: payload, httpStatus: response.status };
@@ -185,14 +191,14 @@ export async function fetchLlmModels(options: LlmProxyOptions): Promise<string[]
   const scope = createRequestScope(options.signal, options.connection.timeoutMs || 120_000);
   try {
     const response = await checkedFetch('/api/backends/chat-completions/status', { method: 'POST', headers: { ...(options.headers ?? getStHeaders()), 'Content-Type': 'application/json' }, body: JSON.stringify(buildLlmConnectionPayload(options)), signal: scope.signal });
-    const raw = await response.text();
+    const raw = await response.text().catch(error => responseReadError(error, response.status));
     let parsed: unknown;
-    try { parsed = JSON.parse(raw); } catch { invalid(raw); }
-    if (record(parsed) && parsed.error) invalid(raw);
+    try { parsed = JSON.parse(raw); } catch { invalid(raw, response.status); }
+    if (record(parsed) && parsed.error) invalid(raw, response.status);
     const values = Array.isArray(parsed) ? parsed : record(parsed) ? parsed.data ?? parsed.models : undefined;
-    if (!Array.isArray(values)) invalid(raw);
+    if (!Array.isArray(values)) invalid(raw, response.status);
     const models = values.map((value: unknown) => typeof value === 'string' ? value : record(value) && typeof value.id === 'string' ? value.id : undefined);
-    if (models.some(model => model === undefined)) invalid(raw);
+    if (models.some(model => model === undefined)) invalid(raw, response.status);
     scope.signal.throwIfAborted();
     return [...new Set(models as string[])];
   } catch (error) { throw normalizeRequestError(error, scope); } finally { scope.dispose(); }

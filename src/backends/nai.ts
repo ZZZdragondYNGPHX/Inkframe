@@ -121,11 +121,19 @@ export async function checkedFetch(url: string, init: RequestInit): Promise<Resp
   }
   init.signal?.throwIfAborted();
   if (!response.ok) {
-    const rawDetail = await response.text();
+    const code = response.status === 429 ? 'RATE_LIMIT' : [401, 403].includes(response.status) ? 'AUTH' : 'HTTP_ERROR';
+    let rawDetail: string;
+    try {
+      rawDetail = await response.text();
+    } catch (error) {
+      if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+      throw new BackendError({ code, httpStatus: response.status, userMessage: '服务返回 HTTP ' + response.status,
+        rawDetail: String(error), cause: error });
+    }
     const retry = response.headers.get('Retry-After');
     const retryAfterSec = retry === null ? undefined : /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) : Math.max(0, Math.ceil((Date.parse(retry) - Date.now()) / 1000));
     const upstreamMsg = extractUpstreamErrorMessage(rawDetail);
-    throw new BackendError({ code: response.status === 429 ? 'RATE_LIMIT' : [401, 403].includes(response.status) ? 'AUTH' : 'HTTP_ERROR', httpStatus: response.status, retryAfterSec: Number.isFinite(retryAfterSec) ? retryAfterSec : undefined,
+    throw new BackendError({ code, httpStatus: response.status, retryAfterSec: Number.isFinite(retryAfterSec) ? retryAfterSec : undefined,
       userMessage: response.status === 429 ? `请求过于频繁${upstreamMsg ? `（${upstreamMsg}）` : ''}${retryAfterSec !== undefined ? `，请等待 ${retryAfterSec} 秒后手动重试` : '，请稍后手动重试'}` : [401, 403].includes(response.status) ? '鉴权失败，请检查 API Key 与访问权限' : `服务返回 HTTP ${response.status}${upstreamMsg ? `：${upstreamMsg}` : ''}`, rawDetail });
   }
   return response;

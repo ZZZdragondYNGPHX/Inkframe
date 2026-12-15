@@ -984,5 +984,5 @@ export interface DebugLogEntry {
   llmDetail?: DebugLogLlmDetail;
   imageDetail?: DebugLogImageDetail;
   ttsDetail?: { backendType: TtsBackendType; profileId: string; segmentId?: string; emotion: SpeechEmotion;
-    textLength: number; extension?: AudioFormat; byteLength?: number; storage?: AudioCandidate['storage']; warning?: string };
+    textLength: number; extension?: AudioFormat; byteLength?: number; storage?: AudioCandidate['storage']; warning?: string; errorRaw?: string };
 }

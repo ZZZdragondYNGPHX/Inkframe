@@ -393,6 +393,11 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
                 <span>{{ entry.ttsDetail.warning }}</span>
               </div>
             </div>
+
+            <div v-if="entry.ttsDetail.errorRaw" class="ink-detail-block">
+              <span class="ink-detail-label">报错原文 (errorRaw)</span>
+              <pre class="ink-code-block">{{ entry.ttsDetail.errorRaw }}</pre>
+            </div>
           </template>
         </div>
       </div>
