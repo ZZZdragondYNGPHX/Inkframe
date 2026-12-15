@@ -86,11 +86,17 @@ export function voiceOptions(req: SynthesizeSpeechRequest) {
 
 type AudioResponse = { bytes: Uint8Array; durationMs?: number; contentType?: string | null };
 async function readAudio(response: Response): Promise<AudioResponse> {
-  return { bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('Content-Type') };
+  const duration = Number(response.headers.get('X-Audio-Duration-Ms'));
+  const rounded = Math.round(duration);
+  return {
+    bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('Content-Type'),
+    durationMs: Number.isFinite(duration) && rounded > 0 ? rounded : undefined,
+  };
 }
 
 export async function requestSpeech(req: SynthesizeSpeechRequest, endpoint: string, payload: object,
-  format: AudioFormat, headers: Record<string, string> = {}, read = readAudio): Promise<SynthesizeSpeechResult> {
+  format: AudioFormat, headers: Record<string, string> = {}, read = readAudio,
+  recover?: (error: unknown, signal: AbortSignal, authorization?: string) => Promise<Response>): Promise<SynthesizeSpeechResult> {
   if (req.profile.backendType !== req.connection.type || (req.profile.connectionId && req.profile.connectionId !== req.connection.id)) {
     configError('语音方案与连接不匹配');
   }
@@ -104,10 +110,17 @@ export async function requestSpeech(req: SynthesizeSpeechRequest, endpoint: stri
       typeof value === 'string' && containsInlineAudio(value) ? '[audio]' : value));
     req.onPayloadReady?.(payloadSent, endpoint);
     const secret = req.secret.trim();
-    const response = await checkedFetch(endpoint, {
-      method: 'POST', body, signal: scope.signal,
-      headers: { 'Content-Type': 'application/json', ...headers, ...(secret ? { Authorization: 'Bearer ' + secret } : {}) },
-    });
+    const authorization = secret ? 'Bearer ' + secret : undefined;
+    let response;
+    try {
+      response = await checkedFetch(endpoint, {
+        method: 'POST', body, signal: scope.signal,
+        headers: { 'Content-Type': 'application/json', ...headers, ...(authorization ? { Authorization: authorization } : {}) },
+      });
+    } catch (error) {
+      if (!recover) throw error;
+      response = await recover(error, scope.signal, authorization);
+    }
     const { bytes, contentType, durationMs } = await read(response);
     scope.signal.throwIfAborted();
     return { bytes, ...detectAudioFormat(bytes, contentType, format), durationMs, voiceId, endpoint, payloadSent };

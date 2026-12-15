@@ -334,6 +334,7 @@ export interface InkframeSettings {
   autoGenerateAfterPrompt: boolean;
   imageHistoryLimit: number;
   ttsEnabled?: boolean;
+  voiceLlmConnectionId?: string;
   activeTtsProfileId?: string;
   ttsReadingMode?: TtsReadingMode;
   ttsScriptMode?: TtsScriptMode;

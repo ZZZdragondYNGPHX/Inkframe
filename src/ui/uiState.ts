@@ -3,12 +3,13 @@ import {
   BACKEND_TYPES,
   WORKFLOW_MODES,
   type BackendType,
+  type LlmConnection,
   type SpeechEmotion,
   type StyleModeScope,
   type TtsBackendType,
   type WorkflowMode,
 } from '../core/types';
-import type { IconName } from './components';
+import type { IconName, InkSelectOption } from './components';
 import {
   saveChatSettings,
   saveSettings,
@@ -55,6 +56,30 @@ export function formatStyleModeScopeLabel(scope: StyleModeScope): string {
   if (scope === 'illustration') return '仅单图';
   if (scope === 'comic') return '仅分镜漫画';
   return '通用';
+}
+
+export function buildVoiceLlmConnectionOptions(
+  connections: readonly LlmConnection[],
+  activeLlmConnectionId: string,
+): InkSelectOption<string>[] {
+  const activeImageLlm = connections.find((conn) => conn.id === activeLlmConnectionId);
+  return [
+    {
+      value: '',
+      label: '跟随生图 LLM',
+      subtitle: activeImageLlm
+        ? `当前：${activeImageLlm.name}${activeImageLlm.model ? ` · ${activeImageLlm.model}` : ''}`
+        : '尚未设置生图默认 LLM',
+    },
+    ...connections.map((conn) => ({
+      value: conn.id,
+      label: conn.name,
+      subtitle:
+        conn.mode === 'st_main'
+          ? '跟随酒馆主 API'
+          : conn.model || conn.baseUrl || '未配置模型',
+    })),
+  ];
 }
 
 export function isBackendType(value: unknown): value is BackendType {

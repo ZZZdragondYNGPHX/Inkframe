@@ -37,7 +37,7 @@ const queryKey = `(?:${sensitiveKeyPattern}|key|sig(?:nature)?|x-(?:amz|goog)-(?
 const queryPrefix = `(?:\\?|&(?:amp;)?)${queryKey}=`;
 const queryCredential = new RegExp(`(${queryPrefix})[^&#\\s"'<>]+`, 'gi');
 const urlCredential = new RegExp(`https?:\\/\\/[^/@\\s]+@|${queryPrefix}`, 'i');
-const bearerOrTokenCredential = /\bBearer\s+[^\s"'<>;,}]+|\b(?:sk|pst)-[A-Za-z0-9_.-]+/i;
+const bearerOrTokenCredential = /\bBearer\s+[^\s"'<>;,}]+|\b(?:(?:sk|pst)-|lat_tk_)[A-Za-z0-9_.-]+/i;
 
 export function readSecrets(...args: [scope?: string]): Record<string, string> {
   const scope = args.length === 0 ? getSecretStorageScope() : args[0];
@@ -88,7 +88,7 @@ export function sanitizeSecrets<T>(value: T): T {
       .replace(textCredential, (_, prefix: string, value: string) =>
         prefix + (value.startsWith('"') ? '"***"' : value.startsWith("'") ? "'***'" : '***'))
       .replace(/\bBearer\s+[^\s"'<>;,}]+/gi, 'Bearer ***')
-      .replace(/\b(?:sk|pst)-[A-Za-z0-9_.-]+/g, '***')
+      .replace(/\b(?:(?:sk|pst)-|lat_tk_)[A-Za-z0-9_.-]+/gi, '***')
       .replace(/(https?:\/\/)[^/@\s]+@/gi, '$1***@');
   };
   const walk = (entry: unknown): unknown => {

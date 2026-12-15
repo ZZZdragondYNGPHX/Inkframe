@@ -2,6 +2,7 @@ import { NAI_MODEL_IDS, type NaiConnection } from '../core/types';
 import { joinPromptParts } from '../core/charExpand';
 import { normalizeShotSubjectCenter, resolveEffectiveNaiModel } from '../core/director';
 import { NAI_V5_HEAVY_UC } from '../core/promptAssemble';
+import { sanitizeSecrets } from '../state/secrets';
 import { BackendError, type GenerateImageRequest, type GenerateImageResult } from './types';
 import { normalizeNaiReferenceBase64 } from './imageMedia';
 import { unpackNaiResponse } from './naiUnpack';
@@ -105,7 +106,7 @@ function extractUpstreamErrorMessage(rawDetail: string): string {
     const detail = parsed.detail && typeof parsed.detail === 'object' ? (parsed.detail as Record<string, unknown>) : undefined;
     const err = parsed.error && typeof parsed.error === 'object' ? (parsed.error as Record<string, unknown>) : undefined;
     const msg = detail?.message ?? parsed.message ?? err?.message ?? (typeof parsed.detail === 'string' ? parsed.detail : undefined);
-    return typeof msg === 'string' && msg.trim() ? msg.trim().slice(0, 180) : '';
+    return typeof msg === 'string' && msg.trim() ? sanitizeSecrets(msg.trim()).slice(0, 180) : '';
   } catch {
     return '';
   }
@@ -125,7 +126,7 @@ export async function checkedFetch(url: string, init: RequestInit): Promise<Resp
     const retryAfterSec = retry === null ? undefined : /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) : Math.max(0, Math.ceil((Date.parse(retry) - Date.now()) / 1000));
     const upstreamMsg = extractUpstreamErrorMessage(rawDetail);
     throw new BackendError({ code: response.status === 429 ? 'RATE_LIMIT' : [401, 403].includes(response.status) ? 'AUTH' : 'HTTP_ERROR', httpStatus: response.status, retryAfterSec: Number.isFinite(retryAfterSec) ? retryAfterSec : undefined,
-      userMessage: response.status === 429 ? `请求过于频繁${retryAfterSec !== undefined ? `，请等待 ${retryAfterSec} 秒后手动重试` : '，请稍后手动重试'}` : [401, 403].includes(response.status) ? '鉴权失败，请检查 API Key 与访问权限' : `服务返回 HTTP ${response.status}${upstreamMsg ? `：${upstreamMsg}` : ''}`, rawDetail });
+      userMessage: response.status === 429 ? `请求过于频繁${upstreamMsg ? `（${upstreamMsg}）` : ''}${retryAfterSec !== undefined ? `，请等待 ${retryAfterSec} 秒后手动重试` : '，请稍后手动重试'}` : [401, 403].includes(response.status) ? '鉴权失败，请检查 API Key 与访问权限' : `服务返回 HTTP ${response.status}${upstreamMsg ? `：${upstreamMsg}` : ''}`, rawDetail });
   }
   return response;
 }

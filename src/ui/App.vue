@@ -9,7 +9,7 @@ import AnnotationBar from '../annotation/AnnotationBar.vue';
 import Lightbox from '../floor/Lightbox.vue';
 import { debugLogs } from '../state/debugLog';
 import { branchImpacts } from '../state/pipeline';
-import { settings } from '../state/settings';
+import { resolveVoiceLlmConnection, settings } from '../state/settings';
 import {
   InkButton,
   InkConfirm,
@@ -107,6 +107,16 @@ const activeComicProfileName = computed(
 const activeLlmName = computed(
   () => settings.llmConnections.find((c) => c.id === settings.activeLlmConnectionId)?.name ?? '未配置',
 );
+
+const voiceLlmSummary = computed(() => {
+  if (settings.voiceLlmConnectionId) {
+    return (
+      settings.llmConnections.find((c) => c.id === settings.voiceLlmConnectionId)?.name ?? '未配置'
+    );
+  }
+  const resolved = resolveVoiceLlmConnection(settings);
+  return resolved ? `${resolved.name}（跟随）` : '未配置';
+});
 
 const activeTtsProfileName = computed(
   () => settings.ttsProfiles?.find((p) => p.id === settings.activeTtsProfileId)?.name ?? '未配置',
@@ -210,9 +220,15 @@ function handleAnnotationSelectProfile(profileId: string): void {
                 </span>
               </div>
               <div class="ink-settings-nav-meta">
-                <span class="ink-settings-nav-meta-label">提示词 LLM</span>
+                <span class="ink-settings-nav-meta-label">生图 LLM</span>
                 <span class="ink-settings-nav-meta-value" :title="activeLlmName">
                   {{ activeLlmName }}
+                </span>
+              </div>
+              <div class="ink-settings-nav-meta">
+                <span class="ink-settings-nav-meta-label">语音 LLM</span>
+                <span class="ink-settings-nav-meta-value" :title="voiceLlmSummary">
+                  {{ voiceLlmSummary }}
                 </span>
               </div>
               <div class="ink-settings-nav-meta">

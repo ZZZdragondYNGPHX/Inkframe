@@ -5,7 +5,7 @@ import { ttsEndpoint } from '../backends/tts/types';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { AUDIO_FORMATS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
+import { AUDIO_FORMATS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { assertNoInlineAudio, isServerImagePath } from '../st/files';
@@ -173,16 +173,19 @@ function ttsProfile(entry: unknown): RecordValue {
 
 function validateTtsSettings(value: RecordValue): void {
   for (const key of ['ttsEnabled', 'ttsAutoPlayOnAssistantMessage', 'ttsAutoContinueNextFloor']) bool(value[key], key);
-  for (const key of ['activeTtsProfileId', 'ttsDirectorExtraRules']) text(value[key], key);
+  for (const key of ['voiceLlmConnectionId', 'activeTtsProfileId', 'ttsDirectorExtraRules']) text(value[key], key);
   oneOf(value.ttsReadingMode, ['gal', 'audiobook'], 'ttsReadingMode');
   oneOf(value.ttsScriptMode, ['rule', 'director'], 'ttsScriptMode');
   oneOf(value.ttsStoragePolicy, ['auto', 'server', 'cache_only'], 'ttsStoragePolicy');
   number(value.ttsPlaybackRate, 0.5, 2, 'ttsPlaybackRate');
   number(value.ttsCacheLimitMb, 20, 1024, 'ttsCacheLimitMb');
   number(value.ttsPrefetchCount, 0, 4, 'ttsPrefetchCount', true);
-  const fields = [value.ttsConnections, value.ttsProfiles, value.activeTtsProfileId, value.ttsDirectorExtraRules];
+  const fields = [value.ttsConnections, value.ttsProfiles, value.voiceLlmConnectionId, value.activeTtsProfileId, value.ttsDirectorExtraRules];
   assertNoSecrets(fields);
   assertNoInlineAudio(fields);
+  if (value.voiceLlmConnectionId && !(value.llmConnections as RecordValue[]).some(conn => conn.id === value.voiceLlmConnectionId)) {
+    throw new Error('voiceLlmConnectionId 必须指向已有提示词 LLM 连接');
+  }
   const connections = rows(value.ttsConnections, '语音连接', entry => {
     const row = pick(entry, ['id', 'name', 'type', 'endpoint', 'autoAppendPath', 'timeoutMs', 'groupId'], '语音连接');
     oneOf(row.type, TTS_BACKEND_TYPES, 'TTS backend');
@@ -337,6 +340,12 @@ export function validateSettings(input: unknown, options: { normalizeLegacySeed?
 
 export const settings = reactive<InkframeSettings>(createDefaultSettings());
 export const settingsState = settings;
+
+export function resolveVoiceLlmConnection(config: InkframeSettings = settings): LlmConnection | undefined {
+  const id = config.voiceLlmConnectionId || config.activeLlmConnectionId;
+  return config.llmConnections.find(connection => connection.id === id);
+}
+
 export const settingsResetOnLoad = ref(false);
 export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
@@ -600,6 +609,17 @@ function reconcileDeviceConnectionSecrets(next: InkframeSettings, scope: string 
     }
     throw error;
   }
+}
+
+export function snapshotConnectionFingerprints(): () => void {
+  const bindingsKey = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, getSecretStorageScope());
+  const previous = localStorage.getItem(bindingsKey);
+  return () => {
+    try {
+      if (previous === null) localStorage.removeItem(bindingsKey);
+      else localStorage.setItem(bindingsKey, previous);
+    } catch { /* Best-effort rollback under storage pressure. */ }
+  };
 }
 
 export function saveConnectionSecret(secretKey: string, value: string): void {

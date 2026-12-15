@@ -32,7 +32,7 @@ import {
   ttsSecretKey,
 } from '../state/pipelineContract';
 import { getSecretStorageScope } from '../state/secrets';
-import { readVerifiedConnectionSecret, removeConnectionSecret, saveConnectionSecret, settings } from '../state/settings';
+import { readVerifiedConnectionSecret, removeConnectionSecret, saveConnectionSecret, settings, snapshotConnectionFingerprints } from '../state/settings';
 import {
   InkButton,
   InkEmptyState,
@@ -188,8 +188,21 @@ function handleLlmModeChange(nextMode: LlmConnectionMode): void {
   if (!draft || draft.mode === nextMode) return;
   invalidateLlmAsync();
   draft.mode = nextMode;
+  if (!draft.isNew) {
+    draft.secret = '';
+  }
   fetchedModels.value = [];
   llmTestResult.value = null;
+}
+
+function handleLlmBaseUrlInput(nextBaseUrl: string): void {
+  const draft = llmDraft.value;
+  if (!draft) return;
+  const prev = draft.baseUrl.trim();
+  draft.baseUrl = nextBaseUrl;
+  if (!draft.isNew && nextBaseUrl.trim() !== prev) {
+    draft.secret = '';
+  }
 }
 
 function cancelLlmEdit(): void {
@@ -223,6 +236,7 @@ function saveLlmDraft(): void {
 
   const idx = settings.llmConnections.findIndex((c) => c.id === next.id);
   const previous = idx >= 0 ? { ...settings.llmConnections[idx]! } : null;
+  const previousActiveId = settings.activeLlmConnectionId;
   if (idx >= 0) {
     settings.llmConnections.splice(idx, 1, next);
   } else {
@@ -232,21 +246,72 @@ function saveLlmDraft(): void {
     settings.activeLlmConnectionId = next.id;
   }
 
-  if (!persistSettings(toast)) {
+  const restoreFingerprints = snapshotConnectionFingerprints();
+  const rollbackLlmSave = () => {
     if (previous && idx >= 0) {
       settings.llmConnections.splice(idx, 1, previous);
     } else if (idx === -1) {
       const addedIdx = settings.llmConnections.findIndex((c) => c.id === next.id);
       if (addedIdx >= 0) settings.llmConnections.splice(addedIdx, 1);
     }
+    settings.activeLlmConnectionId = previousActiveId;
+    restoreFingerprints();
+  };
+
+  if (!persistSettings(toast)) {
+    rollbackLlmSave();
     return;
   }
 
   // Strictly persist API key ONLY in localStorage via secrets store (never on settings).
-  saveConnectionSecret(llmSecretKey(next.id), draft.secret);
+  try {
+    saveConnectionSecret(llmSecretKey(next.id), next.mode === 'custom' ? draft.secret : '');
+  } catch (error) {
+    rollbackLlmSave();
+    persistSettings(toast);
+    toast.error(`保存本机密钥失败：${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
   secretRevision.value += 1;
   toast.success(`已保存提示词渠道「${next.name}」`);
   cancelLlmEdit();
+}
+
+function setImageDefaultLlm(conn: LlmConnection): void {
+  if (settings.activeLlmConnectionId === conn.id) return;
+  const previous = settings.activeLlmConnectionId;
+  settings.activeLlmConnectionId = conn.id;
+  if (!persistSettings(toast)) {
+    settings.activeLlmConnectionId = previous;
+    return;
+  }
+  toast.success(`已设「${conn.name}」为生图默认 LLM`);
+}
+
+function setVoiceDirectorLlm(conn: LlmConnection): void {
+  if (settings.voiceLlmConnectionId === conn.id) return;
+  const hadKey = Object.hasOwn(settings, 'voiceLlmConnectionId');
+  const previous = settings.voiceLlmConnectionId;
+  settings.voiceLlmConnectionId = conn.id;
+  if (!persistSettings(toast)) {
+    if (hadKey) settings.voiceLlmConnectionId = previous;
+    else delete settings.voiceLlmConnectionId;
+    return;
+  }
+  toast.success(`已设「${conn.name}」为语音导演 LLM`);
+}
+
+function clearVoiceDirectorLlm(): void {
+  if (!settings.voiceLlmConnectionId) return;
+  const hadKey = Object.hasOwn(settings, 'voiceLlmConnectionId');
+  const previous = settings.voiceLlmConnectionId;
+  settings.voiceLlmConnectionId = '';
+  if (!persistSettings(toast)) {
+    if (hadKey) settings.voiceLlmConnectionId = previous;
+    else delete settings.voiceLlmConnectionId;
+    return;
+  }
+  toast.success('语音导演已恢复跟随生图 LLM');
 }
 
 async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
@@ -259,21 +324,48 @@ async function deleteLlmConnection(conn: LlmConnection): Promise<void> {
   if (!accepted) return;
 
   const idx = settings.llmConnections.findIndex((c) => c.id === conn.id);
-  if (idx >= 0) {
-    settings.llmConnections.splice(idx, 1);
-  }
-  removeConnectionSecret(llmSecretKey(conn.id));
-  secretRevision.value += 1;
+  if (idx < 0) return;
 
+  const removed = settings.llmConnections[idx]!;
+  const previousActiveId = settings.activeLlmConnectionId;
+  const hadVoiceKey = Object.hasOwn(settings, 'voiceLlmConnectionId');
+  const previousVoiceId = settings.voiceLlmConnectionId;
+
+  settings.llmConnections.splice(idx, 1);
   if (settings.activeLlmConnectionId === conn.id) {
     settings.activeLlmConnectionId = settings.llmConnections[0]?.id ?? '';
   }
+  if (settings.voiceLlmConnectionId === conn.id) {
+    settings.voiceLlmConnectionId = '';
+  }
+
+  const restoreFingerprints = snapshotConnectionFingerprints();
+  const rollbackLlmDelete = () => {
+    settings.llmConnections.splice(idx, 0, removed);
+    settings.activeLlmConnectionId = previousActiveId;
+    if (hadVoiceKey) settings.voiceLlmConnectionId = previousVoiceId;
+    else delete settings.voiceLlmConnectionId;
+    restoreFingerprints();
+  };
+
+  if (!persistSettings(toast)) {
+    rollbackLlmDelete();
+    return;
+  }
+
+  try {
+    removeConnectionSecret(llmSecretKey(conn.id));
+  } catch (error) {
+    rollbackLlmDelete();
+    persistSettings(toast);
+    toast.error(`清理本机密钥失败：${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  secretRevision.value += 1;
   if (llmDraft.value?.id === conn.id) {
     cancelLlmEdit();
   }
-  if (persistSettings(toast)) {
-    toast.success(`已删除提示词渠道「${conn.name}」并清理本机密钥`);
-  }
+  toast.success(`已删除提示词渠道「${conn.name}」并清理本机密钥`);
 }
 
 async function handleFetchLlmModels(): Promise<void> {
@@ -1188,11 +1280,25 @@ const isInSubPage = computed(() =>
               <div class="ink-list-title-line">
                 <span class="ink-list-title">{{ conn.name }}</span>
                 <span
-                  v-if="settings.activeLlmConnectionId === conn.id"
+                  v-if="!settings.voiceLlmConnectionId && settings.activeLlmConnectionId === conn.id"
                   class="ink-badge ink-badge--accent"
                 >
-                  当前默认
+                  生图 / 语音默认
                 </span>
+                <template v-else>
+                  <span
+                    v-if="settings.activeLlmConnectionId === conn.id"
+                    class="ink-badge ink-badge--accent"
+                  >
+                    生图默认
+                  </span>
+                  <span
+                    v-if="settings.voiceLlmConnectionId === conn.id"
+                    class="ink-badge ink-badge--accent"
+                  >
+                    语音导演
+                  </span>
+                </template>
                 <span class="ink-badge ink-badge--muted">
                   {{ conn.mode === 'st_main' ? '跟随酒馆主 API' : '自定义反代' }}
                 </span>
@@ -1219,6 +1325,33 @@ const isInSubPage = computed(() =>
             </div>
 
             <div class="ink-list-actions">
+              <InkButton
+                v-if="settings.activeLlmConnectionId !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-image-llm"
+                @click="setImageDefaultLlm(conn)"
+              >
+                <span>设为生图</span>
+              </InkButton>
+              <InkButton
+                v-if="settings.voiceLlmConnectionId !== conn.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-voice-llm"
+                @click="setVoiceDirectorLlm(conn)"
+              >
+                <span>设为语音</span>
+              </InkButton>
+              <InkButton
+                v-else
+                variant="ghost"
+                size="sm"
+                data-ink-action="clear-voice-llm"
+                @click="clearVoiceDirectorLlm"
+              >
+                <span>跟随生图</span>
+              </InkButton>
               <InkButton
                 variant="ghost"
                 size="sm"
@@ -1677,11 +1810,12 @@ const isInSubPage = computed(() =>
       <template v-else>
         <div class="ink-editor-grid ink-editor-grid--2">
           <InkInput
-            v-model="llmDraft.baseUrl"
+            :model-value="llmDraft.baseUrl"
             type="url"
             label="Base URL（OpenAI 兼容地址）"
             placeholder="https://api.example.com/v1"
             data-ink-input="llm-base-url"
+            @update:model-value="(val) => handleLlmBaseUrlInput(String(val))"
           />
           <InkInput
             v-model="llmDraft.secret"

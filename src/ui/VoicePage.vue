@@ -29,6 +29,7 @@ import {
 } from './components';
 import type { InkSelectOption } from './components';
 import {
+  buildVoiceLlmConnectionOptions,
   createUid,
   formatTtsBackendLabel,
   persistChatSettings,
@@ -112,6 +113,9 @@ const CHAT_SCRIPT_OPTIONS: ReadonlyArray<{ value: ScriptModeOverride; label: str
 
 const ttsProfiles = computed<TtsProfile[]>(() => settings.ttsProfiles ?? []);
 const ttsConnections = computed(() => settings.ttsConnections ?? []);
+const voiceLlmConnectionOptions = computed<InkSelectOption<string>[]>(() =>
+  buildVoiceLlmConnectionOptions(settings.llmConnections, settings.activeLlmConnectionId),
+);
 
 function updateGlobalSetting<K extends keyof typeof settings>(
   key: K,
@@ -547,6 +551,10 @@ function handleScriptModeChange(mode: TtsScriptMode): void {
 
 async function handleChatScriptModeOverride(next: ScriptModeOverride): Promise<void> {
   await updateChatOverride('ttsScriptModeOverride', next === 'inherit' ? undefined : next);
+}
+
+function handleVoiceLlmChange(value: string | number): void {
+  updateGlobalSetting('voiceLlmConnectionId', String(value));
 }
 
 function saveDirectorExtraRules(): void {
@@ -1215,6 +1223,15 @@ onMounted(() => {
             </button>
           </div>
         </div>
+
+        <InkSelect
+          :model-value="settings.voiceLlmConnectionId ?? ''"
+          :options="voiceLlmConnectionOptions"
+          label="语音导演 LLM"
+          hint="默认跟随生图提示词 LLM；可单独指定更轻快低价的模型用于语音分句与情绪导演"
+          data-ink-select="voice-llm"
+          @update:model-value="handleVoiceLlmChange"
+        />
 
         <div class="ink-voice-director-rules">
           <InkTextarea

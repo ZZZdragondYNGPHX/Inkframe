@@ -250,7 +250,7 @@ export function createDefaultSettings(): InkframeSettings {
     autoGenerateAfterPrompt: false, imageHistoryLimit: 500, llmConnections: DEFAULT_LLM_CONNECTIONS,
     imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: [],
     stylePresets: [], globalCharacters: [],
-    ttsEnabled: true, activeTtsProfileId: '', ttsReadingMode: 'audiobook', ttsScriptMode: 'rule',
+    ttsEnabled: true, voiceLlmConnectionId: '', activeTtsProfileId: '', ttsReadingMode: 'audiobook', ttsScriptMode: 'rule',
     ttsAutoPlayOnAssistantMessage: false, ttsAutoContinueNextFloor: false, ttsPlaybackRate: 1,
     ttsStoragePolicy: 'auto', ttsCacheLimitMb: 200, ttsPrefetchCount: 2, ttsDirectorExtraRules: '',
     ttsConnections: [], ttsProfiles: [],

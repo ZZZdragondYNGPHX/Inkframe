@@ -24,6 +24,7 @@ import {
 } from './components';
 import type { InkSelectOption } from './components';
 import {
+  buildVoiceLlmConnectionOptions,
   copyTextToClipboard,
   downloadJsonFile,
   formatBackendLabel,
@@ -60,6 +61,10 @@ const llmConnectionOptions = computed<InkSelectOption<string>[]>(() =>
     label: conn.name,
     subtitle: conn.mode === 'st_main' ? '跟随酒馆主 API' : conn.model || conn.baseUrl,
   })),
+);
+
+const voiceLlmConnectionOptions = computed<InkSelectOption<string>[]>(() =>
+  buildVoiceLlmConnectionOptions(settings.llmConnections, settings.activeLlmConnectionId),
 );
 
 const illustrationProfileOptions = computed<InkSelectOption<string>[]>(() =>
@@ -142,6 +147,10 @@ function updateGlobalSetting<K extends keyof typeof settings>(
 
 function handleActiveLlmChange(value: string | number): void {
   updateGlobalSetting('activeLlmConnectionId', String(value));
+}
+
+function handleVoiceLlmChange(value: string | number): void {
+  updateGlobalSetting('voiceLlmConnectionId', String(value));
 }
 
 function handleActiveProfileChange(value: string | number): void {
@@ -375,19 +384,26 @@ async function handleImportFile(event: Event): Promise<void> {
         设为全局默认方案；单次生成可在划选栏临时切换，不影响此处配置。
       </p>
 
-      <div class="ink-editor-grid ink-editor-grid--3">
+      <div class="ink-editor-grid ink-editor-grid--2">
         <InkSelect
           :model-value="settings.activeLlmConnectionId"
           :options="llmConnectionOptions"
-          label="提示词模型"
+          label="生图提示词 LLM"
           :placeholder="
             settings.llmConnections.length === 0
               ? '请先新增 LLM 连接'
-              : '选择提示词模型…'
+              : '选择生图提示词 LLM…'
           "
           empty-text="请先新增 LLM 连接"
           data-ink-select="default-llm"
           @update:model-value="handleActiveLlmChange"
+        />
+        <InkSelect
+          :model-value="settings.voiceLlmConnectionId ?? ''"
+          :options="voiceLlmConnectionOptions"
+          label="语音导演 LLM"
+          data-ink-select="default-voice-llm"
+          @update:model-value="handleVoiceLlmChange"
         />
         <InkSelect
           :model-value="effectiveActiveProfileValue"

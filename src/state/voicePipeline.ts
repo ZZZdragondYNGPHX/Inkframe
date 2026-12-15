@@ -20,7 +20,7 @@ import { getAudioCache, hasAudioCache, putAudioCache } from './audioCache';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
 import { writeMessage } from './pipeline';
 import { llmSecretKey, ttsSecretKey } from './pipelineContract';
-import { activeChatIdRef, chatSettings, onSettingsApplied, readVerifiedConnectionSecret, settings } from './settings';
+import { activeChatIdRef, chatSettings, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
 
 interface Target { chatId: string; messageId: number; swipeId: string }
 interface Floor extends Target { context: STContext; message: STMessage; text: string; sourceHash: string }
@@ -227,7 +227,7 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
     let script: VoiceScript;
     if (mode === 'rule') script = buildRuleVoiceScript({ ...params, text: cleanedText });
     else {
-      const connection = settings.llmConnections.find(item => item.id === settings.activeLlmConnectionId);
+      const connection = resolveVoiceLlmConnection(settings);
       if (!connection) throw new Error('请先配置语音导演使用的提示词连接');
       const previous = getStContext().chat?.[messageId - 1];
       const previousContext = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText.slice(-1200) : undefined;
