@@ -298,8 +298,8 @@ async function exportLlmPresets(single?: LlmPromptPreset): Promise<void> {
   const payload = single ? single : settings.llmPresets;
   const json = JSON.stringify(payload, null, 2);
   const filename = single
-    ? `inkframe-llm-preset-${single.id}.json`
-    : 'inkframe-llm-presets.json';
+    ? `sceneweave-llm-preset-${single.id}.json`
+    : 'sceneweave-llm-presets.json';
   const downloaded = downloadJsonFile(filename, json);
   if (downloaded) {
     toast.success(single ? `已导出「${single.name}」` : '已导出全部提示词预设');
@@ -622,8 +622,8 @@ async function exportStylePresets(single?: StylePreset): Promise<void> {
     : settings.stylePresets.map(serializeStylePresetForExport);
   const json = JSON.stringify(payload, null, 2);
   const filename = single
-    ? `inkframe-style-preset-${single.id}.json`
-    : 'inkframe-style-presets.json';
+    ? `sceneweave-style-preset-${single.id}.json`
+    : 'sceneweave-style-presets.json';
   const downloaded = downloadJsonFile(filename, json);
   if (downloaded) {
     toast.success(single ? `已导出「${single.name}」` : '已导出全部画风预设');

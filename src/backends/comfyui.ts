@@ -123,7 +123,7 @@ async function uploadReference(connection: ComfyConnection, ref: ResolvedVisualR
   signal.throwIfAborted();
   const body = new FormData();
   const extension = ref.mimeType === 'image/jpeg' ? 'jpg' : ref.mimeType.slice(6);
-  body.append('image', new Blob([ref.bytes.slice()], { type: ref.mimeType }), `inkframe-${crypto.randomUUID()}.${extension}`);
+  body.append('image', new Blob([ref.bytes.slice()], { type: ref.mimeType }), `sceneweave-${crypto.randomUUID()}.${extension}`);
   body.append('overwrite', 'true');
   const response = await checkedFetch(endpointFor(connection, '/upload/image'), { method: 'POST', headers, body, signal });
   const uploaded: unknown = await response.json();
@@ -203,7 +203,7 @@ export async function generateComfyImage(request: GenerateImageRequest): Promise
     // Release the queue even if a transport ignores the cleanup signal.
     const timeout = new Promise<void>(resolve => cleanup.signal.addEventListener('abort', () => resolve(), { once: true }));
     cancellation = Promise.race([cancelDirectTask(cleanup.signal), timeout])
-      .catch(error => console.warn('Inkframe ComfyUI 取消请求失败', error instanceof BackendError ? error.code : 'NETWORK'))
+      .catch(error => console.warn('SceneWeave ComfyUI 取消请求失败', error instanceof BackendError ? error.code : 'NETWORK'))
       .finally(cleanup.dispose);
   };
   scope.signal.addEventListener('abort', interrupt, { once: true });

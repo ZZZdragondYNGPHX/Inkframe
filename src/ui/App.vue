@@ -27,11 +27,13 @@ import ContinuityPage from './ContinuityPage.vue';
 import DebugLogPage from './DebugLogPage.vue';
 import GalleryPage from './GalleryPage.vue';
 import IllustrationStudioModal from './IllustrationStudioModal.vue';
+import MiniAudioPlayer from './MiniAudioPlayer.vue';
 import PresetsPage from './PresetsPage.vue';
 import ProfilesPage from './ProfilesPage.vue';
 import SettingsPage from './SettingsPage.vue';
 import StoryboardModal from './StoryboardModal.vue';
 import TextCleaningPage from './TextCleaningPage.vue';
+import VoicePage from './VoicePage.vue';
 import { openBookReaderModal } from './studioState';
 import {
   SETTINGS_NAV_ITEMS,
@@ -106,6 +108,10 @@ const activeLlmName = computed(
   () => settings.llmConnections.find((c) => c.id === settings.activeLlmConnectionId)?.name ?? '未配置',
 );
 
+const activeTtsProfileName = computed(
+  () => settings.ttsProfiles?.find((p) => p.id === settings.activeTtsProfileId)?.name ?? '未配置',
+);
+
 function handleModalOpenChange(next: boolean): void {
   if (!next) closeSettings();
 }
@@ -154,7 +160,7 @@ function handleAnnotationSelectProfile(profileId: string): void {
     <div class="ink-app-settings-modal">
       <InkModal
         :open="uiState.open"
-        title="Inkframe 设置中心"
+        title="SceneWeave 设置中心"
         width="xl"
         @update:open="handleModalOpenChange"
       >
@@ -165,7 +171,7 @@ function handleAnnotationSelectProfile(profileId: string): void {
                 <SvgIcon name="highlighter" :size="17" />
               </span>
               <div class="ink-settings-brand-text">
-                <h2 class="ink-settings-brand-title">Inkframe</h2>
+                <h2 class="ink-settings-brand-title">SceneWeave</h2>
               </div>
             </div>
 
@@ -209,12 +215,19 @@ function handleAnnotationSelectProfile(profileId: string): void {
                   {{ activeLlmName }}
                 </span>
               </div>
+              <div class="ink-settings-nav-meta">
+                <span class="ink-settings-nav-meta-label">默认语音</span>
+                <span class="ink-settings-nav-meta-value" :title="activeTtsProfileName">
+                  {{ activeTtsProfileName }}
+                </span>
+              </div>
             </div>
           </nav>
 
           <main class="ink-settings-content" data-ink-settings-content>
             <ConnectionsPage v-if="uiState.activeTab === 'connections'" />
             <ProfilesPage v-else-if="uiState.activeTab === 'profiles'" />
+            <VoicePage v-else-if="uiState.activeTab === 'voice'" />
             <PresetsPage v-else-if="uiState.activeTab === 'presets'" />
             <CharactersPage v-else-if="uiState.activeTab === 'characters'" />
             <ContinuityPage v-else-if="uiState.activeTab === 'continuity'" />
@@ -246,6 +259,7 @@ function handleAnnotationSelectProfile(profileId: string): void {
     </div>
 
     <!-- Global Overlays -->
+    <MiniAudioPlayer />
     <Lightbox />
     <IllustrationStudioModal />
     <StoryboardModal />

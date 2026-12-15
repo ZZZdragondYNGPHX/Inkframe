@@ -1,6 +1,6 @@
 import type { EnterAnnotationOptions } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
-import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, VisualCritique } from '../core/types';
+import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, TtsBackendType, VisualCritique } from '../core/types';
 import type { ComicViewerPayload, IllustrationStudioPayload } from '../ui/studioState';
 
 export const SECRET_KEY_PREFIX = {
@@ -9,6 +9,12 @@ export const SECRET_KEY_PREFIX = {
   comfyui: 'comfy:',
   openai: 'openai:',
 } as const;
+
+export const TTS_SECRET_KEY_PREFIX = 'tts:';
+
+export function ttsSecretKey(type: TtsBackendType, connectionId: string): string {
+  return `${TTS_SECRET_KEY_PREFIX}${type}:${connectionId}`;
+}
 
 export function llmSecretKey(connectionId: string): string {
   return `${SECRET_KEY_PREFIX.llm}${connectionId}`;

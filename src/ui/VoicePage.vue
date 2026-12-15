@@ -1,0 +1,1420 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, toRaw } from 'vue';
+import {
+  AUDIO_FORMATS,
+  TTS_BACKEND_TYPES,
+  type AudioFormat,
+  type AudioStoragePolicy,
+  type TtsBackendType,
+  type TtsProfile,
+  type TtsReadingMode,
+  type TtsScriptMode,
+} from '../core/types';
+import { setPlaybackRate } from '../audio/player';
+import { getChatId, tryGetStContext } from '../st/context';
+import { clearAudioCache, getAudioCacheStats, pruneAudioCache } from '../state/audioCache';
+import { activeChatIdRef, chatSettings, settings } from '../state/settings';
+import { cancelVoiceTasks, previewVoiceSample } from '../state/voicePipeline';
+import {
+  InkButton,
+  InkEmptyState,
+  InkInput,
+  InkSelect,
+  InkSubPage,
+  InkSwitch,
+  InkTextarea,
+  SvgIcon,
+  useConfirm,
+  useToast,
+} from './components';
+import type { InkSelectOption } from './components';
+import {
+  createUid,
+  formatTtsBackendLabel,
+  persistChatSettings,
+  persistSettings,
+  uiState,
+} from './uiState';
+
+const toast = useToast();
+const { confirm } = useConfirm();
+
+// ============================================================================
+// Constants & Option Lists
+// ============================================================================
+
+const AUDIO_FORMAT_OPTIONS: InkSelectOption<AudioFormat>[] = AUDIO_FORMATS.map((fmt) => ({
+  value: fmt,
+  label: fmt.toUpperCase(),
+  subtitle:
+    fmt === 'mp3'
+      ? '通用压缩，体积小（推荐跨端同步）'
+      : fmt === 'opus'
+        ? '高压缩低延迟语音格式'
+        : fmt === 'ogg'
+          ? '开源压缩音频（GPT-SoVITS / 通用）'
+          : '无损波形（体积较大，默认走本机缓存）',
+}));
+
+const READING_MODE_OPTIONS: ReadonlyArray<{
+  value: TtsReadingMode;
+  label: string;
+  desc: string;
+}> = [
+  { value: 'audiobook', label: '有声剧', desc: '全文对话 + 旁白' },
+  { value: 'gal', label: 'GAL 模式', desc: '仅读角色对白' },
+];
+
+const SCRIPT_MODE_OPTIONS: ReadonlyArray<{
+  value: TtsScriptMode;
+  label: string;
+  desc: string;
+}> = [
+  { value: 'rule', label: '极速规则切分', desc: '零费秒播' },
+  { value: 'director', label: 'LLM 语音导演', desc: '智能辨人 + 情绪表演' },
+];
+
+const STORAGE_POLICY_OPTIONS: ReadonlyArray<{
+  value: AudioStoragePolicy;
+  label: string;
+}> = [
+  { value: 'auto', label: '智能双层（推荐）' },
+  { value: 'server', label: '始终落盘服务端' },
+  { value: 'cache_only', label: '仅本机缓存' },
+];
+
+const PLAYBACK_RATE_OPTIONS: readonly number[] = [0.75, 1, 1.25, 1.5, 2];
+
+type TriState = 'inherit' | 'on' | 'off';
+const TRI_STATE_OPTIONS: ReadonlyArray<{ value: TriState; label: string }> = [
+  { value: 'inherit', label: '跟随全局' },
+  { value: 'on', label: '强制开启' },
+  { value: 'off', label: '强制关闭' },
+];
+
+type ReadingModeOverride = 'inherit' | TtsReadingMode;
+const CHAT_READING_OPTIONS: ReadonlyArray<{ value: ReadingModeOverride; label: string }> = [
+  { value: 'inherit', label: '跟随全局' },
+  { value: 'audiobook', label: '有声剧' },
+  { value: 'gal', label: 'GAL 模式' },
+];
+
+type ScriptModeOverride = 'inherit' | TtsScriptMode;
+const CHAT_SCRIPT_OPTIONS: ReadonlyArray<{ value: ScriptModeOverride; label: string }> = [
+  { value: 'inherit', label: '跟随全局' },
+  { value: 'rule', label: '极速规则' },
+  { value: 'director', label: 'LLM 导演' },
+];
+
+// ============================================================================
+// Reactive Data & Rollback Helpers
+// ============================================================================
+
+const ttsProfiles = computed<TtsProfile[]>(() => settings.ttsProfiles ?? []);
+const ttsConnections = computed(() => settings.ttsConnections ?? []);
+
+function updateGlobalSetting<K extends keyof typeof settings>(
+  key: K,
+  value: (typeof settings)[K],
+): boolean {
+  const hadKey = Object.hasOwn(settings, key);
+  const previous = settings[key];
+  settings[key] = value;
+  if (!persistSettings(toast)) {
+    if (hadKey) {
+      settings[key] = previous;
+    } else {
+      delete settings[key];
+    }
+    return false;
+  }
+  return true;
+}
+
+function connectionNameById(id: string): string {
+  if (!id) return '未绑定连接';
+  return ttsConnections.value.find((conn) => conn.id === id)?.name ?? '连接已失效';
+}
+
+function profileModelSummary(profile: TtsProfile): string {
+  if (profile.backendType === 'openai_tts') return profile.openaiTtsParams?.model || 'gpt-4o-mini-tts';
+  if (profile.backendType === 'fish_audio') return profile.fishAudioParams?.model || 's1';
+  if (profile.backendType === 'minimax') return profile.minimaxParams?.model || 'speech-02-hd';
+  return `${profile.gptsovitsParams?.textLang || 'zh'} / ${profile.gptsovitsParams?.promptLang || 'zh'}`;
+}
+
+// ============================================================================
+// 1. TTS Profile Editor
+// ============================================================================
+
+interface TtsProfileDraft {
+  id: string;
+  isNew: boolean;
+  name: string;
+  backendType: TtsBackendType;
+  connectionId: string;
+  defaultVoiceId: string;
+  narratorVoiceId: string;
+  format: AudioFormat;
+  speed: string;
+  volume: string;
+  pitch: string;
+  // OpenAI TTS
+  openaiModel: string;
+  openaiInstructions: string;
+  openaiExtraBodyJson: string;
+  // Fish Audio
+  fishModel: string;
+  fishLatency: 'normal' | 'balanced';
+  fishNormalize: boolean;
+  fishEmotionTags: boolean;
+  // MiniMax
+  minimaxModel: string;
+  minimaxSampleRate: string;
+  minimaxBitrate: string;
+  minimaxLanguageBoost: string;
+  // GPT-SoVITS
+  gptTextLang: string;
+  gptPromptLang: string;
+  gptRefAudioPath: string;
+  gptPromptText: string;
+  gptTopK: string;
+  gptTopP: string;
+  gptTemperature: string;
+  gptTextSplitMethod: string;
+}
+
+const profileDraft = ref<TtsProfileDraft | null>(null);
+const previewingProfileId = ref<string | null>(null);
+
+const matchingConnectionOptions = computed<InkSelectOption<string>[]>(() => {
+  const draft = profileDraft.value;
+  if (!draft) return [];
+  const filtered = ttsConnections.value.filter((conn) => conn.type === draft.backendType);
+  return [
+    { value: '', label: '暂不绑定连接' },
+    ...filtered.map((conn) => ({
+      value: conn.id,
+      label: conn.name,
+      subtitle: conn.endpoint,
+    })),
+  ];
+});
+
+function startCreateProfile(): void {
+  const firstConn = ttsConnections.value[0];
+  const backendType: TtsBackendType = firstConn?.type ?? 'openai_tts';
+  const defaultConnId =
+    ttsConnections.value.find((conn) => conn.type === backendType)?.id ?? '';
+
+  profileDraft.value = {
+    id: createUid('tts-profile'),
+    isNew: true,
+    name: `${formatTtsBackendLabel(backendType)} 方案 ${ttsProfiles.value.length + 1}`,
+    backendType,
+    connectionId: defaultConnId,
+    defaultVoiceId: backendType === 'openai_tts' ? 'alloy' : '',
+    narratorVoiceId: '',
+    format: backendType === 'gptsovits' ? 'wav' : 'mp3',
+    speed: '1',
+    volume: '1',
+    pitch: '0',
+    openaiModel: 'gpt-4o-mini-tts',
+    openaiInstructions: '',
+    openaiExtraBodyJson: '',
+    fishModel: 's1',
+    fishLatency: 'normal',
+    fishNormalize: true,
+    fishEmotionTags: true,
+    minimaxModel: 'speech-02-hd',
+    minimaxSampleRate: '32000',
+    minimaxBitrate: '128000',
+    minimaxLanguageBoost: '',
+    gptTextLang: 'zh',
+    gptPromptLang: 'zh',
+    gptRefAudioPath: '',
+    gptPromptText: '',
+    gptTopK: '5',
+    gptTopP: '1',
+    gptTemperature: '1',
+    gptTextSplitMethod: 'cut5',
+  };
+}
+
+function startEditProfile(profile: TtsProfile): void {
+  profileDraft.value = {
+    id: profile.id,
+    isNew: false,
+    name: profile.name,
+    backendType: profile.backendType,
+    connectionId: profile.connectionId,
+    defaultVoiceId: profile.defaultVoiceId,
+    narratorVoiceId: profile.narratorVoiceId ?? '',
+    format: profile.format,
+    speed: String(profile.speed),
+    volume: String(profile.volume ?? 1),
+    pitch: String(profile.pitch ?? 0),
+    openaiModel: profile.openaiTtsParams?.model ?? 'gpt-4o-mini-tts',
+    openaiInstructions: profile.openaiTtsParams?.instructions ?? '',
+    openaiExtraBodyJson: profile.openaiTtsParams?.extraBodyJson ?? '',
+    fishModel: profile.fishAudioParams?.model ?? 's1',
+    fishLatency: profile.fishAudioParams?.latency ?? 'normal',
+    fishNormalize: profile.fishAudioParams?.normalize ?? true,
+    fishEmotionTags: profile.fishAudioParams?.emotionTags ?? true,
+    minimaxModel: profile.minimaxParams?.model ?? 'speech-02-hd',
+    minimaxSampleRate: String(profile.minimaxParams?.sampleRate ?? 32000),
+    minimaxBitrate: String(profile.minimaxParams?.bitrate ?? 128000),
+    minimaxLanguageBoost: profile.minimaxParams?.languageBoost ?? '',
+    gptTextLang: profile.gptsovitsParams?.textLang ?? 'zh',
+    gptPromptLang: profile.gptsovitsParams?.promptLang ?? 'zh',
+    gptRefAudioPath: profile.gptsovitsParams?.refAudioPath ?? '',
+    gptPromptText: profile.gptsovitsParams?.promptText ?? '',
+    gptTopK: String(profile.gptsovitsParams?.topK ?? 5),
+    gptTopP: String(profile.gptsovitsParams?.topP ?? 1),
+    gptTemperature: String(profile.gptsovitsParams?.temperature ?? 1),
+    gptTextSplitMethod: profile.gptsovitsParams?.textSplitMethod ?? 'cut5',
+  };
+}
+
+function handleProfileBackendChange(nextBackend: TtsBackendType): void {
+  const draft = profileDraft.value;
+  if (!draft || draft.backendType === nextBackend) return;
+  draft.backendType = nextBackend;
+  const matched = ttsConnections.value.find((conn) => conn.type === nextBackend);
+  draft.connectionId = matched?.id ?? '';
+  if (nextBackend === 'gptsovits' && draft.format !== 'wav' && draft.format !== 'ogg') {
+    draft.format = 'wav';
+  }
+  if (nextBackend === 'openai_tts' && !draft.defaultVoiceId.trim()) {
+    draft.defaultVoiceId = 'alloy';
+  }
+}
+
+function cancelProfileEdit(): void {
+  profileDraft.value = null;
+}
+
+function parseClampedNumber(raw: string, fallback: number, min: number, max: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function parsePositiveInt(raw: string, fallback: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.round(parsed);
+}
+
+function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
+  const speed = parseClampedNumber(draft.speed, 1, 0.5, 2);
+  const volume = parseClampedNumber(draft.volume, 1, 0.1, 2);
+  const pitch = parseClampedNumber(draft.pitch, 0, -12, 12);
+  const narratorVoiceId = draft.narratorVoiceId.trim();
+
+  const base: TtsProfile = {
+    id: draft.id,
+    name: draft.name.trim() || `未命名 ${formatTtsBackendLabel(draft.backendType)} 方案`,
+    backendType: draft.backendType,
+    connectionId: draft.connectionId,
+    defaultVoiceId: draft.defaultVoiceId.trim(),
+    ...(narratorVoiceId ? { narratorVoiceId } : {}),
+    format: draft.format,
+    speed,
+    volume,
+    pitch,
+  };
+
+  if (draft.backendType === 'openai_tts') {
+    const instructions = draft.openaiInstructions.trim();
+    const extraBodyJson = draft.openaiExtraBodyJson.trim();
+    base.openaiTtsParams = {
+      model: draft.openaiModel.trim() || 'gpt-4o-mini-tts',
+      ...(instructions ? { instructions } : {}),
+      ...(extraBodyJson ? { extraBodyJson } : {}),
+    };
+  } else if (draft.backendType === 'fish_audio') {
+    base.fishAudioParams = {
+      model: draft.fishModel.trim() || 's1',
+      latency: draft.fishLatency,
+      normalize: draft.fishNormalize,
+      emotionTags: draft.fishEmotionTags,
+    };
+  } else if (draft.backendType === 'minimax') {
+    const languageBoost = draft.minimaxLanguageBoost.trim();
+    base.minimaxParams = {
+      model: draft.minimaxModel.trim() || 'speech-02-hd',
+      sampleRate: parsePositiveInt(draft.minimaxSampleRate, 32000),
+      bitrate: parsePositiveInt(draft.minimaxBitrate, 128000),
+      ...(languageBoost ? { languageBoost } : {}),
+    };
+  } else {
+    const splitMethod = draft.gptTextSplitMethod.trim();
+    base.gptsovitsParams = {
+      textLang: draft.gptTextLang.trim() || 'zh',
+      promptLang: draft.gptPromptLang.trim() || 'zh',
+      refAudioPath: draft.gptRefAudioPath.trim(),
+      promptText: draft.gptPromptText.trim(),
+      topK: parsePositiveInt(draft.gptTopK, 5),
+      topP: parseClampedNumber(draft.gptTopP, 1, 0, 1),
+      temperature: Math.max(0, Number(draft.gptTemperature) || 1),
+      ...(splitMethod ? { textSplitMethod: splitMethod } : {}),
+    };
+  }
+
+  return base;
+}
+
+function saveProfileDraft(): void {
+  const draft = profileDraft.value;
+  if (!draft) return;
+  const next = buildProfileFromDraft(draft);
+
+  if (!settings.ttsProfiles) {
+    settings.ttsProfiles = [];
+  }
+  const idx = settings.ttsProfiles.findIndex((p) => p.id === next.id);
+  const previous = idx >= 0 ? JSON.parse(JSON.stringify(settings.ttsProfiles[idx])) : null;
+  const previousActiveId = settings.activeTtsProfileId;
+
+  if (idx >= 0) {
+    settings.ttsProfiles.splice(idx, 1, next);
+  } else {
+    settings.ttsProfiles.push(next);
+  }
+  if (!settings.activeTtsProfileId) {
+    settings.activeTtsProfileId = next.id;
+  }
+
+  if (!persistSettings(toast)) {
+    if (previous && idx >= 0) {
+      settings.ttsProfiles.splice(idx, 1, previous);
+    } else if (idx === -1) {
+      const addedIdx = settings.ttsProfiles.findIndex((p) => p.id === next.id);
+      if (addedIdx >= 0) settings.ttsProfiles.splice(addedIdx, 1);
+    }
+    settings.activeTtsProfileId = previousActiveId;
+    return;
+  }
+
+  toast.success(`已保存语音方案「${next.name}」`);
+  profileDraft.value = null;
+}
+
+function setDefaultProfile(profile: TtsProfile): void {
+  if (settings.activeTtsProfileId === profile.id) return;
+  if (updateGlobalSetting('activeTtsProfileId', profile.id)) {
+    toast.success(`已设「${profile.name}」为默认语音方案`);
+  }
+}
+
+async function deleteProfile(profile: TtsProfile): Promise<void> {
+  const accepted = await confirm({
+    title: '删除语音方案',
+    message: `确定删除语音方案「${profile.name}」吗？`,
+    confirmText: '确认删除',
+    danger: true,
+  });
+  if (!accepted) return;
+
+  const list = settings.ttsProfiles ?? [];
+  const idx = list.findIndex((p) => p.id === profile.id);
+  if (idx < 0) return;
+
+  const removed = list[idx]!;
+  const previousActiveId = settings.activeTtsProfileId;
+  list.splice(idx, 1);
+  if (settings.activeTtsProfileId === profile.id) {
+    settings.activeTtsProfileId = list[0]?.id ?? '';
+  }
+
+  if (!persistSettings(toast)) {
+    list.splice(idx, 0, removed);
+    settings.activeTtsProfileId = previousActiveId;
+    return;
+  }
+
+  if (profileDraft.value?.id === profile.id) {
+    profileDraft.value = null;
+  }
+  toast.success(`已删除语音方案「${profile.name}」`);
+}
+
+async function handlePreviewProfile(profileId: string): Promise<void> {
+  if (previewingProfileId.value) return;
+  previewingProfileId.value = profileId;
+  try {
+    const result = await previewVoiceSample({ profileId });
+    toast.success(`试听开始（合成耗时 ${result.elapsedMs}ms）`);
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      toast.error(`试听失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    if (previewingProfileId.value === profileId) {
+      previewingProfileId.value = null;
+    }
+  }
+}
+
+function gotoConnectionsTab(): void {
+  profileDraft.value = null;
+  uiState.activeTab = 'connections';
+}
+
+// ============================================================================
+// 2. Reading & Director Strategy
+// ============================================================================
+
+const directorExtraRulesText = ref(settings.ttsDirectorExtraRules ?? '');
+
+function overrideToTriState(value: boolean | undefined): TriState {
+  if (value === true) return 'on';
+  if (value === false) return 'off';
+  return 'inherit';
+}
+
+type ChatOverrideKey = 'autoTtsOverride' | 'ttsReadingModeOverride' | 'ttsScriptModeOverride';
+
+const chatOverrideVersions: Record<ChatOverrideKey, number> = {
+  autoTtsOverride: 0,
+  ttsReadingModeOverride: 0,
+  ttsScriptModeOverride: 0,
+};
+
+function captureChatSession(): { chatId: string; metadataRef: Record<string, unknown> | undefined } {
+  const ctx = tryGetStContext();
+  return {
+    chatId: ctx ? getChatId(ctx) : activeChatIdRef.value,
+    metadataRef: ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined,
+  };
+}
+
+function isSameChatSession(session: {
+  chatId: string;
+  metadataRef: Record<string, unknown> | undefined;
+}): boolean {
+  const ctx = tryGetStContext();
+  const liveChatId = ctx ? getChatId(ctx) : activeChatIdRef.value;
+  if (liveChatId !== session.chatId) return false;
+  const liveMeta = ctx?.chatMetadata ? toRaw(ctx.chatMetadata) : undefined;
+  if (session.metadataRef !== undefined && liveMeta !== session.metadataRef) return false;
+  return true;
+}
+
+async function updateChatOverride<K extends ChatOverrideKey>(
+  key: K,
+  nextValue: (typeof chatSettings)[K] | undefined,
+): Promise<boolean> {
+  const token = ++chatOverrideVersions[key];
+  const session = captureChatSession();
+  const hadKey = Object.hasOwn(chatSettings, key);
+  const previous = chatSettings[key];
+  if (nextValue === undefined) {
+    delete chatSettings[key];
+  } else {
+    chatSettings[key] = nextValue;
+  }
+  const saved = await persistChatSettings(toast);
+  if (!saved && token === chatOverrideVersions[key] && isSameChatSession(session)) {
+    if (hadKey && previous !== undefined) {
+      chatSettings[key] = previous;
+    } else {
+      delete chatSettings[key];
+    }
+  }
+  return saved;
+}
+
+function handleTtsEnabledChange(checked: boolean): void {
+  if (!updateGlobalSetting('ttsEnabled', checked)) return;
+  if (!checked) {
+    cancelVoiceTasks();
+  }
+}
+
+function handleReadingModeChange(mode: TtsReadingMode): void {
+  updateGlobalSetting('ttsReadingMode', mode);
+}
+
+async function handleChatReadingModeOverride(next: ReadingModeOverride): Promise<void> {
+  await updateChatOverride('ttsReadingModeOverride', next === 'inherit' ? undefined : next);
+}
+
+function handleScriptModeChange(mode: TtsScriptMode): void {
+  updateGlobalSetting('ttsScriptMode', mode);
+}
+
+async function handleChatScriptModeOverride(next: ScriptModeOverride): Promise<void> {
+  await updateChatOverride('ttsScriptModeOverride', next === 'inherit' ? undefined : next);
+}
+
+function saveDirectorExtraRules(): void {
+  const next = directorExtraRulesText.value;
+  if (next === (settings.ttsDirectorExtraRules ?? '')) return;
+  if (updateGlobalSetting('ttsDirectorExtraRules', next)) {
+    toast.success('已保存附加导演规则');
+  } else {
+    directorExtraRulesText.value = settings.ttsDirectorExtraRules ?? '';
+  }
+}
+
+function handleAutoPlayGlobalChange(checked: boolean): void {
+  updateGlobalSetting('ttsAutoPlayOnAssistantMessage', checked);
+}
+
+async function handleAutoPlayOverride(state: TriState): Promise<void> {
+  await updateChatOverride('autoTtsOverride', state === 'inherit' ? undefined : state === 'on');
+}
+
+function handleAutoContinueChange(checked: boolean): void {
+  updateGlobalSetting('ttsAutoContinueNextFloor', checked);
+}
+
+function handlePlaybackRateChange(rate: number): void {
+  if (updateGlobalSetting('ttsPlaybackRate', rate)) {
+    setPlaybackRate(rate);
+  }
+}
+
+function handlePrefetchCountChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const next = Math.max(0, Math.min(4, Math.round(Number(input.value) || 0)));
+  if (!updateGlobalSetting('ttsPrefetchCount', next)) {
+    input.value = String(settings.ttsPrefetchCount ?? 2);
+  }
+}
+
+// ============================================================================
+// 3. Audio Storage & Cache Management
+// ============================================================================
+
+const cacheStats = ref<{ count: number; totalBytes: number }>({ count: 0, totalBytes: 0 });
+const cacheStatsLoading = ref(false);
+const cacheClearing = ref(false);
+
+const formattedCacheSize = computed(() => {
+  const bytes = cacheStats.value.totalBytes;
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+});
+
+async function refreshCacheStats(): Promise<void> {
+  cacheStatsLoading.value = true;
+  try {
+    cacheStats.value = await getAudioCacheStats();
+  } catch (error) {
+    toast.error(`读取缓存统计失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    cacheStatsLoading.value = false;
+  }
+}
+
+function handleStoragePolicyChange(policy: AudioStoragePolicy): void {
+  updateGlobalSetting('ttsStoragePolicy', policy);
+}
+
+async function handleCacheLimitChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const next = Math.max(20, Math.min(1024, Math.round(Number(input.value) || 200)));
+  if (!updateGlobalSetting('ttsCacheLimitMb', next)) {
+    input.value = String(settings.ttsCacheLimitMb ?? 200);
+    return;
+  }
+  try {
+    await pruneAudioCache(next);
+    await refreshCacheStats();
+  } catch (error) {
+    toast.error(`裁剪音频缓存失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function handleClearAudioCache(keepStarred: boolean): Promise<void> {
+  const accepted = await confirm({
+    title: keepStarred ? '清空非星标音频缓存' : '清空全部音频缓存',
+    message: keepStarred
+      ? '将清除本机 IndexedDB 中未星标的临时语音缓存，已落盘至酒馆服务端的音频不受影响。'
+      : '将清除本机 IndexedDB 中全部语音缓存，下次播放缓存音频时会自动重新合成。',
+    confirmText: '确认清空',
+    danger: !keepStarred,
+  });
+  if (!accepted) return;
+
+  cacheClearing.value = true;
+  try {
+    const removed = await clearAudioCache({ keepStarred });
+    await refreshCacheStats();
+    toast.success(`已清理 ${removed} 条本机音频缓存`);
+  } catch (error) {
+    toast.error(`清理音频缓存失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    cacheClearing.value = false;
+  }
+}
+
+onMounted(() => {
+  directorExtraRulesText.value = settings.ttsDirectorExtraRules ?? '';
+  void refreshCacheStats();
+});
+</script>
+
+<template>
+  <div class="ink-page" data-ink-page="voice">
+    <!-- ================================================================== -->
+    <!-- Sub-page: TTS Profile Editor                                       -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-if="profileDraft"
+      subtitle="语音配音 · 语音方案"
+      :title="profileDraft.isNew ? '新建语音方案' : '编辑语音方案'"
+      data-ink-editor="tts-profile"
+      @back="cancelProfileEdit"
+    >
+      <template v-if="!profileDraft.isNew" #actions>
+        <InkButton
+          variant="secondary"
+          size="sm"
+          :loading="previewingProfileId === profileDraft.id"
+          data-ink-action="preview-editing-tts-profile"
+          @click="handlePreviewProfile(profileDraft.id)"
+        >
+          <SvgIcon name="play" :size="13" />
+          <span>试听此方案</span>
+        </InkButton>
+      </template>
+
+      <div class="ink-field">
+        <span class="ink-field-label">TTS 后端类型</span>
+        <div class="ink-segmented" role="radiogroup" aria-label="语音方案后端类型">
+          <button
+            v-for="backend in TTS_BACKEND_TYPES"
+            :key="backend"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': profileDraft.backendType === backend }"
+            :data-ink-tts-profile-backend="backend"
+            @click="handleProfileBackendChange(backend)"
+          >
+            {{ formatTtsBackendLabel(backend) }}
+          </button>
+        </div>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="profileDraft.name"
+          label="方案名称"
+          placeholder="例如：日常中文配音 / Fish 角色声线"
+          data-ink-input="tts-profile-name"
+        />
+
+        <div class="ink-field">
+          <InkSelect
+            :model-value="profileDraft.connectionId"
+            :options="matchingConnectionOptions"
+            label="绑定语音连接（仅显示同类型渠道）"
+            placeholder="选择语音连接..."
+            data-ink-select="tts-profile-connection"
+            @update:model-value="(val) => { if (profileDraft) profileDraft.connectionId = String(val); }"
+          />
+          <div v-if="matchingConnectionOptions.length <= 1" class="ink-voice-conn-hint">
+            <span class="ink-field-hint">
+              尚未添加 {{ formatTtsBackendLabel(profileDraft.backendType) }} 连接。
+            </span>
+            <InkButton variant="ghost" size="sm" @click="gotoConnectionsTab">
+              前往配置连接
+            </InkButton>
+          </div>
+        </div>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--3">
+        <InkInput
+          v-model="profileDraft.defaultVoiceId"
+          label="默认角色音色 ID"
+          :placeholder="
+            profileDraft.backendType === 'openai_tts'
+              ? 'alloy / coral / nova'
+              : profileDraft.backendType === 'fish_audio'
+                ? 'Fish reference_id'
+                : profileDraft.backendType === 'minimax'
+                  ? 'MiniMax voice_id'
+                  : '可选标签（GPT-SoVITS 以参考音频为准）'
+          "
+          data-ink-input="tts-profile-default-voice"
+        />
+        <InkInput
+          v-model="profileDraft.narratorVoiceId"
+          label="旁白音色 ID（可选）"
+          placeholder="留空则回退默认音色"
+          data-ink-input="tts-profile-narrator-voice"
+        />
+        <InkSelect
+          :model-value="profileDraft.format"
+          :options="AUDIO_FORMAT_OPTIONS"
+          label="音频格式"
+          data-ink-select="tts-profile-format"
+          @update:model-value="(val) => { if (profileDraft) profileDraft.format = val as AudioFormat; }"
+        />
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--3">
+        <InkInput
+          v-model="profileDraft.speed"
+          type="number"
+          label="语速 (0.5 – 2.0)"
+          :min="0.5"
+          :max="2"
+          step="0.05"
+          data-ink-input="tts-profile-speed"
+        />
+        <InkInput
+          v-model="profileDraft.volume"
+          type="number"
+          label="音量 (0.1 – 2.0)"
+          :min="0.1"
+          :max="2"
+          step="0.1"
+          data-ink-input="tts-profile-volume"
+        />
+        <InkInput
+          v-model="profileDraft.pitch"
+          type="number"
+          label="音调 (-12 – 12)"
+          :min="-12"
+          :max="12"
+          step="1"
+          data-ink-input="tts-profile-pitch"
+        />
+      </div>
+
+      <!-- Backend-specific Parameters -->
+      <div class="ink-editor-subblock" :data-ink-tts-params="profileDraft.backendType">
+        <h5 class="ink-editor-subtitle">
+          {{ formatTtsBackendLabel(profileDraft.backendType) }} 专属参数
+        </h5>
+
+        <!-- OpenAI TTS -->
+        <template v-if="profileDraft.backendType === 'openai_tts'">
+          <InkInput
+            v-model="profileDraft.openaiModel"
+            label="模型名称"
+            placeholder="gpt-4o-mini-tts / tts-1 / tts-1-hd"
+            data-ink-input="tts-openai-model"
+          />
+          <InkTextarea
+            v-model="profileDraft.openaiInstructions"
+            label="默认表演指令 instructions（可选）"
+            :rows="2"
+            placeholder="例如：自然克制的中文播音腔，情感贴合剧情氛围"
+            data-ink-input="tts-openai-instructions"
+          />
+          <InkTextarea
+            v-model="profileDraft.openaiExtraBodyJson"
+            label="额外 JSON 参数 extraBodyJson（可选）"
+            :rows="3"
+            monospace
+            placeholder='{"custom_param": true}'
+            hint="必须是合法 JSON 对象；核心字段由方案自动填充"
+            data-ink-input="tts-openai-extra"
+          />
+        </template>
+
+        <!-- Fish Audio -->
+        <template v-else-if="profileDraft.backendType === 'fish_audio'">
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.fishModel"
+              label="模型标识"
+              placeholder="s1 / s2-pro"
+              data-ink-input="tts-fish-model"
+            />
+            <div class="ink-field">
+              <span class="ink-field-label">延迟策略 (latency)</span>
+              <div class="ink-segmented" role="radiogroup" aria-label="Fish Audio 延迟策略">
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'normal' }"
+                  data-ink-fish-latency="normal"
+                  @click="profileDraft.fishLatency = 'normal'"
+                >
+                  normal（高质量）
+                </button>
+                <button
+                  type="button"
+                  class="ink-segmented-btn"
+                  :class="{ 'ink-segmented-btn--active': profileDraft.fishLatency === 'balanced' }"
+                  data-ink-fish-latency="balanced"
+                  @click="profileDraft.fishLatency = 'balanced'"
+                >
+                  balanced（低延迟）
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkSwitch
+              v-model="profileDraft.fishNormalize"
+              label="启用文本标准化 (normalize)"
+              data-ink-switch="tts-fish-normalize"
+            />
+            <InkSwitch
+              v-model="profileDraft.fishEmotionTags"
+              label="自动注入情绪标签 (emotionTags)"
+              data-ink-switch="tts-fish-emotion-tags"
+            />
+          </div>
+        </template>
+
+        <!-- MiniMax -->
+        <template v-else-if="profileDraft.backendType === 'minimax'">
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.minimaxModel"
+              label="模型名称"
+              placeholder="speech-02-hd / speech-02-turbo / speech-2.8-hd"
+              data-ink-input="tts-minimax-model"
+            />
+            <InkInput
+              v-model="profileDraft.minimaxLanguageBoost"
+              label="语言增强 languageBoost（可选）"
+              placeholder="例如：Chinese / Japanese / auto"
+              data-ink-input="tts-minimax-lang"
+            />
+          </div>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.minimaxSampleRate"
+              type="number"
+              label="采样率 (Hz)"
+              :min="8000"
+              :max="48000"
+              step="1000"
+              data-ink-input="tts-minimax-sample-rate"
+            />
+            <InkInput
+              v-model="profileDraft.minimaxBitrate"
+              type="number"
+              label="比特率 (bps)"
+              :min="32000"
+              :max="320000"
+              step="32000"
+              data-ink-input="tts-minimax-bitrate"
+            />
+          </div>
+        </template>
+
+        <!-- GPT-SoVITS -->
+        <template v-else>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.gptTextLang"
+              label="合成文本语种 (textLang)"
+              placeholder="zh / ja / en / auto"
+              data-ink-input="tts-gptsovits-text-lang"
+            />
+            <InkInput
+              v-model="profileDraft.gptPromptLang"
+              label="参考音频语种 (promptLang)"
+              placeholder="zh / ja / en"
+              data-ink-input="tts-gptsovits-prompt-lang"
+            />
+          </div>
+          <InkInput
+            v-model="profileDraft.gptRefAudioPath"
+            label="默认参考音频路径 (refAudioPath)"
+            placeholder="例如：/path/to/ref_neutral.wav（GPT-SoVITS 服务端路径）"
+            data-ink-input="tts-gptsovits-ref-audio"
+          />
+          <InkTextarea
+            v-model="profileDraft.gptPromptText"
+            label="默认参考文本 (promptText)"
+            :rows="2"
+            placeholder="参考音频对应的逐字台词文本"
+            data-ink-input="tts-gptsovits-prompt-text"
+          />
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.gptTopK"
+              type="number"
+              label="topK"
+              :min="1"
+              :max="100"
+              step="1"
+              data-ink-input="tts-gptsovits-top-k"
+            />
+            <InkInput
+              v-model="profileDraft.gptTopP"
+              type="number"
+              label="topP (0 – 1)"
+              :min="0"
+              :max="1"
+              step="0.05"
+              data-ink-input="tts-gptsovits-top-p"
+            />
+          </div>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="profileDraft.gptTemperature"
+              type="number"
+              label="temperature"
+              :min="0"
+              :max="2"
+              step="0.05"
+              data-ink-input="tts-gptsovits-temp"
+            />
+            <InkInput
+              v-model="profileDraft.gptTextSplitMethod"
+              label="切句方式 (textSplitMethod)"
+              placeholder="cut5"
+              data-ink-input="tts-gptsovits-split"
+            />
+          </div>
+        </template>
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelProfileEdit">取消</InkButton>
+        <InkButton
+          variant="primary"
+          size="sm"
+          data-ink-action="save-tts-profile"
+          @click="saveProfileDraft"
+        >
+          保存方案
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- ================================================================== -->
+    <!-- Main View                                                          -->
+    <!-- ================================================================== -->
+    <template v-else>
+      <header class="ink-page-header">
+        <div class="ink-page-heading">
+          <h2 class="ink-page-title">语音配音</h2>
+          <p class="ink-page-desc">
+            配置多后端 TTS 方案、有声剧 / GAL 朗读策略与双层音频存储。
+          </p>
+        </div>
+        <div class="ink-page-actions">
+          <InkButton
+            variant="primary"
+            size="sm"
+            data-ink-action="add-tts-profile"
+            @click="startCreateProfile"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建方案</span>
+          </InkButton>
+        </div>
+      </header>
+
+      <!-- 1. TTS Profiles -->
+      <section class="ink-section ink-section--flush" data-ink-section="tts-profiles">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="mic" :size="15" />
+            <span>语音方案</span>
+          </h3>
+        </div>
+
+        <InkEmptyState
+          v-if="ttsProfiles.length === 0"
+          compact
+          icon="headphones"
+          title="暂无语音方案"
+          description="先在「API 连接」添加语音 TTS 渠道，再在此新建语音方案并设为默认。"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateProfile">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建方案</span>
+          </InkButton>
+        </InkEmptyState>
+
+        <div v-else class="ink-list">
+          <div
+            v-for="profile in ttsProfiles"
+            :key="profile.id"
+            class="ink-list-row"
+            :data-ink-tts-profile-id="profile.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ profile.name }}</span>
+                <span
+                  v-if="settings.activeTtsProfileId === profile.id"
+                  class="ink-badge ink-badge--accent"
+                  data-ink-default-tts-badge
+                >
+                  默认方案
+                </span>
+                <span class="ink-badge ink-badge--info">
+                  {{ formatTtsBackendLabel(profile.backendType) }}
+                </span>
+                <span class="ink-badge ink-badge--muted ink-badge--mono">
+                  {{ profile.format.toUpperCase() }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span>连接：{{ connectionNameById(profile.connectionId) }}</span>
+                <span class="ink-list-mono">{{ profileModelSummary(profile) }}</span>
+                <span v-if="profile.defaultVoiceId">音色：{{ profile.defaultVoiceId }}</span>
+                <span>语速 {{ profile.speed }}x</span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                v-if="settings.activeTtsProfileId !== profile.id"
+                variant="ghost"
+                size="sm"
+                data-ink-action="set-default-tts-profile"
+                @click="setDefaultProfile(profile)"
+              >
+                <SvgIcon name="check" :size="13" />
+                <span>设为默认</span>
+              </InkButton>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                :loading="previewingProfileId === profile.id"
+                data-ink-action="preview-tts-profile"
+                @click="handlePreviewProfile(profile.id)"
+              >
+                <SvgIcon name="play" :size="13" />
+                <span>试听</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-tts-profile"
+                @click="startEditProfile(profile)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-tts-profile"
+                @click="deleteProfile(profile)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Reading & Director Strategy -->
+      <section class="ink-section" data-ink-section="tts-strategy">
+        <h3 class="ink-section-title">
+          <SvgIcon name="music" :size="15" />
+          <span>朗读与导演策略</span>
+        </h3>
+
+        <div class="ink-setting-row">
+          <InkSwitch
+            :model-value="settings.ttsEnabled ?? true"
+            label="全局启用语音配音"
+            description="关闭后隐藏楼层配音按钮并暂停自动朗读"
+            data-ink-switch="tts-enabled"
+            @update:model-value="handleTtsEnabledChange"
+          />
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">朗读模式</span>
+            <span class="ink-setting-desc">有声剧读全文；GAL 模式仅朗读角色对白</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="朗读模式">
+            <button
+              v-for="item in READING_MODE_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active': (settings.ttsReadingMode ?? 'audiobook') === item.value,
+              }"
+              :data-ink-tts-reading-mode="item.value"
+              @click="handleReadingModeChange(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">本聊 · 朗读模式覆盖</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="本聊朗读模式覆盖">
+            <button
+              v-for="item in CHAT_READING_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active':
+                  (chatSettings.ttsReadingModeOverride ?? 'inherit') === item.value,
+              }"
+              :data-ink-chat-reading-mode="item.value"
+              @click="handleChatReadingModeOverride(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">剧本切分模式</span>
+            <span class="ink-setting-desc">极速规则零费秒播；LLM 导演智能辨人与情绪标注</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="剧本切分模式">
+            <button
+              v-for="item in SCRIPT_MODE_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active': (settings.ttsScriptMode ?? 'rule') === item.value,
+              }"
+              :data-ink-tts-script-mode="item.value"
+              @click="handleScriptModeChange(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">本聊 · 剧本切分覆盖</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="本聊剧本切分覆盖">
+            <button
+              v-for="item in CHAT_SCRIPT_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active':
+                  (chatSettings.ttsScriptModeOverride ?? 'inherit') === item.value,
+              }"
+              :data-ink-chat-script-mode="item.value"
+              @click="handleChatScriptModeOverride(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-voice-director-rules">
+          <InkTextarea
+            v-model="directorExtraRulesText"
+            label="附加语音导演规则（可选）"
+            :rows="2"
+            placeholder="例如：旁白保持冷静克制；双引号外括号内心声统一标为 thought"
+            data-ink-input="tts-director-extra-rules"
+            @blur="saveDirectorExtraRules"
+          />
+          <div class="ink-voice-rules-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="save-director-extra-rules"
+              @click="saveDirectorExtraRules"
+            >
+              保存附加规则
+            </InkButton>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <InkSwitch
+            :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
+            label="AI 回复后自动朗读"
+            description="收到新的角色回复后自动切分并播放"
+            data-ink-switch="tts-auto-play"
+            @update:model-value="handleAutoPlayGlobalChange"
+          />
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">本聊 · 自动朗读</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="本聊自动朗读">
+            <button
+              v-for="item in TRI_STATE_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active':
+                  overrideToTriState(chatSettings.autoTtsOverride) === item.value,
+              }"
+              :data-ink-auto-tts-override="item.value"
+              @click="handleAutoPlayOverride(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <InkSwitch
+            :model-value="Boolean(settings.ttsAutoContinueNextFloor)"
+            label="自动连播下一楼"
+            description="当前楼层播完后顺延朗读后续可见楼层"
+            data-ink-switch="tts-auto-continue"
+            @update:model-value="handleAutoContinueChange"
+          />
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">默认播放倍速</span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="默认播放倍速">
+            <button
+              v-for="rate in PLAYBACK_RATE_OPTIONS"
+              :key="rate"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active': (settings.ttsPlaybackRate ?? 1) === rate,
+              }"
+              :data-ink-tts-rate="rate"
+              @click="handlePlaybackRateChange(rate)"
+            >
+              {{ rate }}x
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">预取句数</span>
+            <span class="ink-setting-desc">播放当前句时提前合成后续句子，减少停顿</span>
+          </div>
+          <div class="ink-range-wrap">
+            <input
+              type="range"
+              class="ink-range"
+              min="0"
+              max="4"
+              step="1"
+              :value="settings.ttsPrefetchCount ?? 2"
+              aria-label="预取句数"
+              data-ink-range="tts-prefetch"
+              @input="handlePrefetchCountChange"
+            />
+            <span class="ink-range-value">{{ settings.ttsPrefetchCount ?? 2 }} 句</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Audio Storage & Cache Management -->
+      <section class="ink-section" data-ink-section="tts-storage">
+        <h3 class="ink-section-title">
+          <SvgIcon name="layers" :size="15" />
+          <span>音频存储与缓存</span>
+        </h3>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">存储策略</span>
+            <span class="ink-setting-desc">
+              智能双层：压缩音频自动落盘酒馆服务端跨端同步，大体积 WAV 走本机缓存
+            </span>
+          </div>
+          <div class="ink-segmented" role="radiogroup" aria-label="音频存储策略">
+            <button
+              v-for="item in STORAGE_POLICY_OPTIONS"
+              :key="item.value"
+              type="button"
+              class="ink-segmented-btn"
+              :class="{
+                'ink-segmented-btn--active': (settings.ttsStoragePolicy ?? 'auto') === item.value,
+              }"
+              :data-ink-tts-storage-policy="item.value"
+              @click="handleStoragePolicyChange(item.value)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ink-setting-row">
+          <div class="ink-setting-info">
+            <span class="ink-setting-label">本机缓存容量上限</span>
+            <span class="ink-setting-desc">范围 20 – 1024 MB，超出时按 LRU 自动淘汰非星标条目</span>
+          </div>
+          <div class="ink-range-wrap">
+            <input
+              type="range"
+              class="ink-range"
+              min="20"
+              max="1024"
+              step="20"
+              :value="settings.ttsCacheLimitMb ?? 200"
+              aria-label="本机缓存容量上限"
+              data-ink-range="tts-cache-limit"
+              @change="handleCacheLimitChange"
+            />
+            <span class="ink-range-value">{{ settings.ttsCacheLimitMb ?? 200 }} MB</span>
+          </div>
+        </div>
+
+        <div class="ink-voice-cache-card" data-ink-audio-cache-stats>
+          <div class="ink-voice-cache-meta">
+            <span class="ink-voice-cache-title">本机 IndexedDB 音频缓存</span>
+            <span class="ink-voice-cache-summary">
+              {{ cacheStatsLoading ? '统计中…' : `已缓存 ${cacheStats.count} 条 · ${formattedCacheSize}` }}
+            </span>
+          </div>
+          <div class="ink-page-actions">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              :loading="cacheStatsLoading"
+              data-ink-action="refresh-audio-cache-stats"
+              @click="refreshCacheStats"
+            >
+              <SvgIcon name="refresh" :size="13" />
+              <span>刷新</span>
+            </InkButton>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="cacheClearing"
+              data-ink-action="clear-unstarred-audio-cache"
+              @click="handleClearAudioCache(true)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>清空非星标缓存</span>
+            </InkButton>
+            <InkButton
+              variant="ghost"
+              size="sm"
+              :loading="cacheClearing"
+              data-ink-action="clear-all-audio-cache"
+              @click="handleClearAudioCache(false)"
+            >
+              <SvgIcon name="trash" :size="13" />
+              <span>清空全部缓存</span>
+            </InkButton>
+          </div>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>

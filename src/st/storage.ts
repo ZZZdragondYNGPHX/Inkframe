@@ -1,9 +1,12 @@
 import { isProxy } from 'vue';
 import { createLedgerNode } from '../core/continuity';
-import type { ImageCandidate, LedgerNode, MessageInkframeData, SentenceAnnotation, StoryboardPage, SwipeInkframeBucket, VisualCritique } from '../core/types';
+import type { AudioCandidate, SpeechSegment, VoiceScript, ImageCandidate, LedgerNode, MessageInkframeData, SentenceAnnotation, StoryboardPage, SwipeInkframeBucket, VisualCritique } from '../core/types';
 import { getStContext } from './context';
-import { isServerImagePath } from './files';
+import { getMessageInkframe, isInkframeData } from './messageData';
+import { assertNoInlineAudio, isServerAudioPath, isServerImagePath } from './files';
 import type { STContext, STMessage } from './types';
+
+export { getMessageInkframe, getMessageInkframe as getMessageSceneWeave };
 
 // These values cross the host's structuredClone and JSONL boundaries. Nested Vue proxies must also be detached.
 function plainCopy<T>(value: T): T {
@@ -11,19 +14,6 @@ function plainCopy<T>(value: T): T {
 }
 
 export function getSwipeId(message: STMessage): string { return String(message.swipe_id ?? 0); }
-export function getMessageInkframe(message: STMessage, create = false): MessageInkframeData | undefined {
-  const stored = message.extra?.inkframe;
-  if (stored !== undefined) {
-    const data = stored as MessageInkframeData;
-    if (!data || data.version !== 1 || !data.bySwipe || typeof data.bySwipe !== 'object' || Array.isArray(data.bySwipe)) throw new Error('消息 Inkframe 数据格式无效');
-    return data;
-  }
-  if (!create) return undefined;
-  const data: MessageInkframeData = { version: 1, bySwipe: Object.create(null) as Record<string, SwipeInkframeBucket> };
-  message.extra ??= {};
-  message.extra.inkframe = data;
-  return data;
-}
 export function getMessageBucket(message: STMessage, swipeId = getSwipeId(message), create = false): SwipeInkframeBucket | undefined {
   const data = getMessageInkframe(message, create);
   if (!data) return undefined;
@@ -126,28 +116,20 @@ function reindexInkframeData(data: MessageInkframeData, deletedSwipeId: number):
   }
   return changed;
 }
-function isInkframeData(stored: unknown): stored is MessageInkframeData {
-  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return false;
-  const data = stored as MessageInkframeData;
-  return data.version === 1 && !!data.bySwipe && typeof data.bySwipe === 'object' && !Array.isArray(data.bySwipe);
-}
 export function reindexBucketsAfterSwipeDelete(message: STMessage, deletedSwipeId: number): boolean {
   if (!Number.isSafeInteger(deletedSwipeId) || deletedSwipeId < 0) return false;
-  const seen = new Set<MessageInkframeData>();
+  const seen = new Set<MessageInkframeData['bySwipe']>();
   let changed = false;
-  const current = getMessageInkframe(message);
-  if (current) {
-    seen.add(current);
-    changed = reindexInkframeData(current, deletedSwipeId) || changed;
-  }
-  if (Array.isArray(message.swipe_info)) {
-    for (const info of message.swipe_info) {
-      const stored = info?.extra?.inkframe;
-      if (isInkframeData(stored) && !seen.has(stored)) {
-        seen.add(stored);
-        changed = reindexInkframeData(stored, deletedSwipeId) || changed;
-      }
+  function reindex(extra: STMessage['extra']) {
+    for (const stored of [extra?.sceneweave, extra?.inkframe]) {
+      if (!isInkframeData(stored) || seen.has(stored.bySwipe)) continue;
+      seen.add(stored.bySwipe);
+      changed = reindexInkframeData(stored, deletedSwipeId) || changed;
     }
+  }
+  reindex(message.extra);
+  if (Array.isArray(message.swipe_info)) {
+    for (const info of message.swipe_info) reindex(info?.extra);
   }
   return changed;
 }
@@ -191,4 +173,60 @@ export async function saveMessageData(context: STContext = getStContext()): Prom
   if (context.saveChatConditional) await context.saveChatConditional();
   else if (context.saveChat) await context.saveChat();
   else throw new Error('酒馆未提供聊天保存接口');
+}
+
+// Whitelist metadata so transient synthesis results (bytes, payloadSent, etc.) cannot reach chat JSONL.
+const audioFields = ['id', 'createdAt', 'path', 'cacheKey', 'storage', 'mimeType', 'extension', 'byteLength',
+  'durationMs', 'profileId', 'backendType', 'voiceId', 'emotion', 'spokenTextSnapshot'] satisfies (keyof AudioCandidate)[];
+const scriptFields = ['version', 'mode', 'readingMode', 'sourceHash', 'createdAt', 'updatedAt', 'segments',
+  'id', 'index', 'kind', 'speaker', 'characterId', 'rawText', 'spokenText', 'emotion', 'direction',
+  'pauseAfterMs', 'startOffset', 'endOffset', 'candidates', 'selectedCandidateId', ...audioFields];
+
+function validateAudioCandidate(candidate: AudioCandidate): void {
+  if (candidate.storage !== 'server' && candidate.storage !== 'cache') throw new Error('音频存储类型无效');
+  if ((candidate.storage === 'server' || candidate.path !== undefined) && !isServerAudioPath(candidate.path!)) {
+    throw new Error('候选音频必须使用酒馆服务端音频路径');
+  }
+  if (candidate.storage === 'cache' || candidate.cacheKey !== undefined) {
+    if (typeof candidate.cacheKey !== 'string' || !candidate.cacheKey.trim() || /^[a-z0-9+/]+={1,2}$/i.test(candidate.cacheKey)) {
+      throw new Error('缓存音频缺少有效的 cacheKey');
+    }
+  }
+  assertNoInlineAudio(candidate);
+}
+
+export function setMessageVoiceScript(message: STMessage, script: VoiceScript, swipeId = getSwipeId(message)): void {
+  const copy: VoiceScript = JSON.parse(JSON.stringify(script, scriptFields));
+  const { segments, ...header } = copy;
+  assertNoInlineAudio(header);
+  for (const { candidates, ...segment } of segments) {
+    assertNoInlineAudio(segment);
+    for (const candidate of candidates) validateAudioCandidate(candidate);
+    if (segment.selectedCandidateId !== null && !candidates.some(item => item.id === segment.selectedCandidateId)) {
+      throw new Error('候选音频不存在');
+    }
+  }
+  getMessageBucket(message, swipeId, true)!.voice = copy;
+}
+
+export function clearMessageVoiceScript(message: STMessage, swipeId = getSwipeId(message)): void {
+  const bucket = getMessageBucket(message, swipeId);
+  if (bucket) delete bucket.voice;
+}
+
+export function appendAudioCandidate(segment: SpeechSegment, candidate: AudioCandidate): void {
+  const copy: AudioCandidate = JSON.parse(JSON.stringify(candidate, audioFields));
+  validateAudioCandidate(copy);
+  if (segment.candidates.some(item => item.id === copy.id)) return;
+  segment.candidates.push(copy);
+  segment.selectedCandidateId ??= copy.id;
+}
+
+export function selectAudioCandidate(segment: SpeechSegment, candidateId: string | null): void {
+  if (candidateId !== null) {
+    const candidate = segment.candidates.find(item => item.id === candidateId);
+    if (!candidate) throw new Error('候选音频不存在');
+    validateAudioCandidate(candidate);
+  }
+  segment.selectedCandidateId = candidateId;
 }

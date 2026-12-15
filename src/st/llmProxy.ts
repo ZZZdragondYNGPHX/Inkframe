@@ -128,7 +128,7 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
     finished ||= chunk.finished;
     return true;
   };
-  const abort = () => { void reader.cancel().catch(error => console.warn('Inkframe LLM 流取消失败', String(error))); };
+  const abort = () => { void reader.cancel().catch(error => console.warn('SceneWeave LLM 流取消失败', String(error))); };
   signal?.addEventListener('abort', abort, { once: true });
   try {
     signal?.throwIfAborted();

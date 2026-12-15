@@ -1,10 +1,11 @@
+import { getMessageInkframe } from '../st/messageData';
 import type { STMessage } from '../st/types';
 import { resolveAnchor } from './anchor';
 import { findCharacter, joinPromptParts } from './charExpand';
 import { cleanMessageText } from './textCleaner';
 import type {
   AnnotationImpact, CharacterCard, DraftCharacterSlot, DynamicResolution, DynamicResolutionMode, ImpactDetail,
-  LedgerNode, MessageInkframeData, PromptMode, SentenceAnnotation, TextCleaningConfig, TextCleanResult,
+  LedgerNode, PromptMode, SentenceAnnotation, TextCleaningConfig, TextCleanResult,
   UsedFactSnapshot, VisualEvent, VisualEvidenceRef, VisualFact, VisualFactCategory, VisualState,
 } from './types';
 
@@ -313,9 +314,9 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
   for (let messageId = 0; messageId < chat.length && messageId <= last; messageId++) {
     const message = chat[messageId];
     if (!isVisibleMessage(message)) continue;
-    const data = message.extra?.inkframe as MessageInkframeData | undefined;
+    const data = getMessageInkframe(message);
     const swipeId = String(message.swipe_id ?? 0);
-    const bucket = data?.version === 1 ? data.bySwipe?.[swipeId] : undefined;
+    const bucket = data?.bySwipe[swipeId];
     const nodes = Array.isArray(bucket?.ledger) ? bucket.ledger : [];
     const messageUid = data?.messageUid ?? nodes[0]?.messageUid ?? String(messageId);
     const swipeUid = bucket?.swipeUid ?? nodes[0]?.swipeUid ?? swipeId;

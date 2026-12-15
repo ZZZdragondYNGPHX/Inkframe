@@ -2305,7 +2305,7 @@ function buildPersistablePage(): StoryboardPage {
 
 function safeFilename(title: string): string {
   const clean = title.trim().replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48);
-  return `${clean || 'inkframe-storyboard'}.png`;
+  return `${clean || 'sceneweave-storyboard'}.png`;
 }
 
 async function handleSavePage(): Promise<StoryboardPage | null> {

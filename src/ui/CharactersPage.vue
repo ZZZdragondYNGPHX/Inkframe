@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, toRaw } from 'vue';
-import type { CharacterCard } from '../core/types';
+import {
+  SPEECH_EMOTIONS,
+  type CharacterCard,
+  type CharacterEmotionVoiceOverride,
+  type CharacterVoiceConfig,
+  type SpeechEmotion,
+} from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
 import { isServerImagePath } from '../st/files';
 import {
@@ -10,18 +16,24 @@ import {
   loadImageHistory,
 } from '../state/imageHistory';
 import { chatSettings, settings } from '../state/settings';
+import { previewVoiceSample } from '../state/voicePipeline';
 import {
   InkButton,
   InkEmptyState,
   InkInput,
+  InkSelect,
   InkSubPage,
+  InkSwitch,
   InkTextarea,
   SvgIcon,
   useConfirm,
   useToast,
 } from './components';
+import type { InkSelectOption } from './components';
 import {
   createUid,
+  formatSpeechEmotionLabel,
+  formatTtsBackendLabel,
   persistChatSettings,
   persistSettings,
   uploadLocalImageFile,
@@ -36,6 +48,15 @@ const activeScope = ref<CharacterScope>('global');
 const currentList = computed<CharacterCard[]>(() =>
   activeScope.value === 'global' ? settings.globalCharacters : chatSettings.characters,
 );
+
+interface CharacterEmotionRefDraft {
+  emotion: SpeechEmotion;
+  voiceId: string;
+  refAudioPath: string;
+  promptText: string;
+  promptLang: string;
+  styleHint: string;
+}
 
 interface CharacterDraft {
   id: string;
@@ -52,9 +73,25 @@ interface CharacterDraft {
   staticNatural: string;
   dynamicTags: string;
   dynamicNatural: string;
+  // Optional TTS voice configuration
+  hadVoice: boolean;
+  voiceEnabled: boolean;
+  voiceProfileId: string;
+  voiceId: string;
+  voiceRefAudioPath: string;
+  voicePromptText: string;
+  voicePromptLang: string;
+  voiceSpeed: string;
+  voicePitch: string;
+  voiceStyleHint: string;
+  voiceEmotionRefs: CharacterEmotionRefDraft[];
 }
 
 const charDraft = ref<CharacterDraft | null>(null);
+const voiceSectionOpen = ref(false);
+const pendingEmotionToAdd = ref<SpeechEmotion>('happy');
+const previewEmotion = ref<SpeechEmotion>('neutral');
+const voicePreviewing = ref(false);
 const avatarUploadInput = ref<HTMLInputElement | null>(null);
 const avatarUploading = ref(false);
 const avatarPickerOpen = ref(false);
@@ -66,6 +103,7 @@ let avatarActionToken = 0;
 let activeAvatarUploadToken = 0;
 let refActionToken = 0;
 let activeRefUploadToken = 0;
+let chatCharacterMutationVersion = 0;
 
 function bumpAvatarActionToken(): number {
   avatarActionToken += 1;
@@ -131,6 +169,162 @@ function hasDefaultDynamic(card: CharacterCard): boolean {
   return Boolean(card.defaultDynamic?.tags?.trim() || card.defaultDynamic?.natural?.trim());
 }
 
+function hasConfiguredVoice(card: CharacterCard): boolean {
+  const voice = card.voice;
+  if (!voice || voice.enabled === false) return false;
+  return Boolean(
+    voice.voiceId?.trim() ||
+      voice.refAudioPath?.trim() ||
+      voice.profileId?.trim() ||
+      voice.styleHint?.trim() ||
+      (voice.emotionRefs && Object.keys(voice.emotionRefs).length > 0),
+  );
+}
+
+const ttsProfileOptions = computed<InkSelectOption<string>[]>(() => [
+  { value: '', label: '跟随全局默认语音方案' },
+  ...(settings.ttsProfiles ?? []).map((profile) => ({
+    value: profile.id,
+    label: profile.name,
+    subtitle: formatTtsBackendLabel(profile.backendType),
+  })),
+]);
+
+const emotionOptions: InkSelectOption<SpeechEmotion>[] = SPEECH_EMOTIONS.map((emotion) => ({
+  value: emotion,
+  label: formatSpeechEmotionLabel(emotion),
+}));
+
+const availableEmotionOptions = computed<InkSelectOption<SpeechEmotion>[]>(() => {
+  const used = new Set(charDraft.value?.voiceEmotionRefs.map((row) => row.emotion) ?? []);
+  return emotionOptions.filter((opt) => !used.has(opt.value));
+});
+
+function syncPendingEmotionSelection(): void {
+  const remaining = availableEmotionOptions.value;
+  if (remaining.length > 0 && !remaining.some((opt) => opt.value === pendingEmotionToAdd.value)) {
+    pendingEmotionToAdd.value = remaining[0]!.value;
+  }
+}
+
+function addEmotionRefRow(): void {
+  const draft = charDraft.value;
+  if (!draft) return;
+  const target = pendingEmotionToAdd.value;
+  if (draft.voiceEmotionRefs.some((row) => row.emotion === target)) return;
+  draft.voiceEmotionRefs.push({
+    emotion: target,
+    voiceId: '',
+    refAudioPath: '',
+    promptText: '',
+    promptLang: '',
+    styleHint: '',
+  });
+  syncPendingEmotionSelection();
+}
+
+function removeEmotionRefRow(emotion: SpeechEmotion): void {
+  const draft = charDraft.value;
+  if (!draft) return;
+  const idx = draft.voiceEmotionRefs.findIndex((row) => row.emotion === emotion);
+  if (idx >= 0) {
+    draft.voiceEmotionRefs.splice(idx, 1);
+    syncPendingEmotionSelection();
+  }
+}
+
+function buildVoiceConfigFromDraft(draft: CharacterDraft): CharacterVoiceConfig | undefined {
+  const voiceId = draft.voiceId.trim();
+  const refAudioPath = draft.voiceRefAudioPath.trim();
+  const promptText = draft.voicePromptText.trim();
+  const promptLang = draft.voicePromptLang.trim();
+  const styleHint = draft.voiceStyleHint.trim();
+  const profileId = draft.voiceProfileId.trim();
+  const speedRaw = draft.voiceSpeed.trim();
+  const pitchRaw = draft.voicePitch.trim();
+
+  const emotionEntries: Array<[SpeechEmotion, CharacterEmotionVoiceOverride]> = [];
+  for (const row of draft.voiceEmotionRefs) {
+    const entry: CharacterEmotionVoiceOverride = {};
+    if (row.voiceId.trim()) entry.voiceId = row.voiceId.trim();
+    if (row.refAudioPath.trim()) entry.refAudioPath = row.refAudioPath.trim();
+    if (row.promptText.trim()) entry.promptText = row.promptText.trim();
+    if (row.promptLang.trim()) entry.promptLang = row.promptLang.trim();
+    if (row.styleHint.trim()) entry.styleHint = row.styleHint.trim();
+    if (Object.keys(entry).length > 0) {
+      emotionEntries.push([row.emotion, entry]);
+    }
+  }
+
+  const hasFields = Boolean(
+    voiceId ||
+      refAudioPath ||
+      promptText ||
+      promptLang ||
+      styleHint ||
+      profileId ||
+      speedRaw ||
+      pitchRaw ||
+      emotionEntries.length > 0,
+  );
+
+  if (!hasFields && !draft.voiceEnabled) {
+    return undefined;
+  }
+
+  const config: CharacterVoiceConfig = {
+    enabled: draft.voiceEnabled,
+    ...(profileId ? { profileId } : {}),
+    ...(voiceId ? { voiceId } : {}),
+    ...(refAudioPath ? { refAudioPath } : {}),
+    ...(promptText ? { promptText } : {}),
+    ...(promptLang ? { promptLang } : {}),
+    ...(styleHint ? { styleHint } : {}),
+  };
+
+  if (speedRaw) {
+    const speed = Number(speedRaw);
+    if (Number.isFinite(speed)) {
+      config.speed = Math.max(0.5, Math.min(2, speed));
+    }
+  }
+  if (pitchRaw) {
+    const pitch = Number(pitchRaw);
+    if (Number.isFinite(pitch)) {
+      config.pitch = Math.max(-12, Math.min(12, pitch));
+    }
+  }
+  if (emotionEntries.length > 0) {
+    config.emotionRefs = Object.fromEntries(emotionEntries) as Partial<
+      Record<SpeechEmotion, CharacterEmotionVoiceOverride>
+    >;
+  }
+  return config;
+}
+
+async function handlePreviewCharacterVoice(): Promise<void> {
+  const draft = charDraft.value;
+  if (!draft || voicePreviewing.value) return;
+  voicePreviewing.value = true;
+  try {
+    const voice = buildVoiceConfigFromDraft(draft) ?? { enabled: true };
+    const effectiveVoice: CharacterVoiceConfig = { ...voice, enabled: true };
+    const result = await previewVoiceSample({
+      profileId: draft.voiceProfileId || undefined,
+      characterVoice: effectiveVoice,
+      emotion: previewEmotion.value,
+      text: `你好，我是${draft.name.trim() || '角色'}，这是声线试听。`,
+    });
+    toast.success(`角色声线试听开始（耗时 ${result.elapsedMs}ms）`);
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      toast.error(`试听失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    voicePreviewing.value = false;
+  }
+}
+
 function currentChatScopeId(): string {
   const ctx = tryGetStContext();
   return ctx ? getChatId(ctx) : '';
@@ -144,6 +338,7 @@ function closeEditor(): void {
   avatarUploading.value = false;
   refUploading.value = false;
   charDraft.value = null;
+  voiceSectionOpen.value = false;
   avatarPickerOpen.value = false;
   refPickerOpen.value = false;
 }
@@ -157,6 +352,9 @@ function startCreateCharacter(): void {
   refUploading.value = false;
   avatarPickerOpen.value = false;
   refPickerOpen.value = false;
+  voiceSectionOpen.value = false;
+  previewEmotion.value = 'neutral';
+  pendingEmotionToAdd.value = 'happy';
   charDraft.value = {
     id: createUid('char'),
     isNew: true,
@@ -170,6 +368,17 @@ function startCreateCharacter(): void {
     staticNatural: '',
     dynamicTags: '',
     dynamicNatural: '',
+    hadVoice: false,
+    voiceEnabled: false,
+    voiceProfileId: '',
+    voiceId: '',
+    voiceRefAudioPath: '',
+    voicePromptText: '',
+    voicePromptLang: '',
+    voiceSpeed: '',
+    voicePitch: '',
+    voiceStyleHint: '',
+    voiceEmotionRefs: [],
   };
 }
 
@@ -182,6 +391,21 @@ function startEditCharacter(card: CharacterCard): void {
   refUploading.value = false;
   avatarPickerOpen.value = false;
   refPickerOpen.value = false;
+  const voice = card.voice;
+  const emotionRefs: CharacterEmotionRefDraft[] = voice?.emotionRefs
+    ? (Object.entries(voice.emotionRefs) as Array<[SpeechEmotion, CharacterEmotionVoiceOverride]>).map(
+        ([emotion, entry]) => ({
+          emotion,
+          voiceId: entry.voiceId ?? '',
+          refAudioPath: entry.refAudioPath ?? '',
+          promptText: entry.promptText ?? '',
+          promptLang: entry.promptLang ?? '',
+          styleHint: entry.styleHint ?? '',
+        }),
+      )
+    : [];
+  voiceSectionOpen.value = Boolean(voice);
+  previewEmotion.value = 'neutral';
   charDraft.value = {
     id: card.id,
     isNew: false,
@@ -197,7 +421,19 @@ function startEditCharacter(card: CharacterCard): void {
     staticNatural: card.staticTraits.natural,
     dynamicTags: card.defaultDynamic?.tags ?? '',
     dynamicNatural: card.defaultDynamic?.natural ?? '',
+    hadVoice: Boolean(voice),
+    voiceEnabled: voice ? voice.enabled !== false : false,
+    voiceProfileId: voice?.profileId ?? '',
+    voiceId: voice?.voiceId ?? '',
+    voiceRefAudioPath: voice?.refAudioPath ?? '',
+    voicePromptText: voice?.promptText ?? '',
+    voicePromptLang: voice?.promptLang ?? '',
+    voiceSpeed: voice?.speed !== undefined ? String(voice.speed) : '',
+    voicePitch: voice?.pitch !== undefined ? String(voice.pitch) : '',
+    voiceStyleHint: voice?.styleHint ?? '',
+    voiceEmotionRefs: emotionRefs,
   };
+  syncPendingEmotionSelection();
 }
 
 async function handleAvatarFileChange(event: Event): Promise<void> {
@@ -321,6 +557,8 @@ async function saveCharacterDraft(): Promise<void> {
       ? draft.referenceImage
       : undefined;
 
+  const voiceConfig = buildVoiceConfigFromDraft(draft);
+
   const next: CharacterCard = {
     id: draft.id,
     name: cleanName,
@@ -340,12 +578,15 @@ async function saveCharacterDraft(): Promise<void> {
           },
         }
       : {}),
+    ...(voiceConfig ? { voice: voiceConfig } : {}),
   };
 
   const targetList =
     draft.scope === 'global' ? settings.globalCharacters : chatSettings.characters;
   const idx = targetList.findIndex((c) => c.id === next.id);
   const previous = idx >= 0 ? JSON.parse(JSON.stringify(targetList[idx])) : null;
+  const previousChatSnapshot: CharacterCard[] | null =
+    draft.scope === 'chat' ? JSON.parse(JSON.stringify(chatSettings.characters)) : null;
   if (idx >= 0) {
     targetList.splice(idx, 1, next);
   } else {
@@ -363,10 +604,19 @@ async function saveCharacterDraft(): Promise<void> {
     }
     toast.success(`已保存「@${next.name}」`);
   } else {
+    const token = ++chatCharacterMutationVersion;
     const saved = await persistChatSettings(toast);
-    if (saved) {
-      toast.success(`已保存「@${next.name}」`);
+    if (!saved) {
+      const sameChat =
+        (draft.chatId === undefined || currentChatScopeId() === draft.chatId) &&
+        (draft.metadataRef === undefined ||
+          tryGetStContext()?.chatMetadata === toRaw(draft.metadataRef));
+      if (token === chatCharacterMutationVersion && sameChat && previousChatSnapshot) {
+        chatSettings.characters.splice(0, chatSettings.characters.length, ...previousChatSnapshot);
+      }
+      return;
     }
+    toast.success(`已保存「@${next.name}」`);
   }
 
   if (charDraft.value === expectedDraft) {
@@ -375,6 +625,10 @@ async function saveCharacterDraft(): Promise<void> {
 }
 
 async function deleteCharacter(card: CharacterCard): Promise<void> {
+  const scope = activeScope.value;
+  const frozenChatId = scope === 'chat' ? currentChatScopeId() : undefined;
+  const frozenMetadataRef = scope === 'chat' ? tryGetStContext()?.chatMetadata : undefined;
+
   const accepted = await confirm({
     title: '删除角色卡',
     message: `确定删除「@${card.name}」吗？`,
@@ -383,25 +637,50 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
   });
   if (!accepted) return;
 
-  const targetList =
-    activeScope.value === 'global' ? settings.globalCharacters : chatSettings.characters;
-  const idx = targetList.findIndex((c) => c.id === card.id);
-  if (idx >= 0) {
-    targetList.splice(idx, 1);
-  }
-  if (charDraft.value?.id === card.id) {
-    closeEditor();
+  if (
+    scope === 'chat' &&
+    ((frozenChatId !== undefined && currentChatScopeId() !== frozenChatId) ||
+      (frozenMetadataRef !== undefined &&
+        tryGetStContext()?.chatMetadata !== toRaw(frozenMetadataRef)))
+  ) {
+    toast.warning('当前聊天已切换，已取消删除角色卡');
+    return;
   }
 
-  if (activeScope.value === 'global') {
-    if (persistSettings(toast)) {
-      toast.success(`已删除「@${card.name}」`);
+  const targetList =
+    scope === 'global' ? settings.globalCharacters : chatSettings.characters;
+  const idx = targetList.findIndex((c) => c.id === card.id);
+  if (idx < 0) return;
+
+  const previousSnapshot: CharacterCard[] = JSON.parse(JSON.stringify(targetList));
+  targetList.splice(idx, 1);
+
+  if (scope === 'global') {
+    if (!persistSettings(toast)) {
+      settings.globalCharacters.splice(0, settings.globalCharacters.length, ...previousSnapshot);
+      return;
     }
+    if (charDraft.value?.id === card.id) {
+      closeEditor();
+    }
+    toast.success(`已删除「@${card.name}」`);
   } else {
+    const token = ++chatCharacterMutationVersion;
     const saved = await persistChatSettings(toast);
-    if (saved) {
-      toast.success(`已删除「@${card.name}」`);
+    if (!saved) {
+      const sameChat =
+        (frozenChatId === undefined || currentChatScopeId() === frozenChatId) &&
+        (frozenMetadataRef === undefined ||
+          tryGetStContext()?.chatMetadata === toRaw(frozenMetadataRef));
+      if (token === chatCharacterMutationVersion && sameChat) {
+        chatSettings.characters.splice(0, chatSettings.characters.length, ...previousSnapshot);
+      }
+      return;
     }
+    if (charDraft.value?.id === card.id) {
+      closeEditor();
+    }
+    toast.success(`已删除「@${card.name}」`);
   }
 }
 
@@ -517,6 +796,13 @@ onBeforeUnmount(() => {
                 data-ink-char-ref-badge
               >
                 含基准图
+              </span>
+              <span
+                v-if="hasConfiguredVoice(card)"
+                class="ink-badge ink-badge--success"
+                data-ink-char-voice-badge
+              >
+                含声线
               </span>
             </div>
             <div class="ink-list-meta">
@@ -804,6 +1090,220 @@ onBeforeUnmount(() => {
             placeholder="wearing a white knit sweater and pleated skirt"
             data-ink-input="char-dynamic-natural"
           />
+        </div>
+      </div>
+
+      <!-- Collapsible Character Voice (TTS) Config -->
+      <div class="ink-editor-subblock ink-char-voice-block" data-ink-char-voice-section>
+        <button
+          type="button"
+          class="ink-char-voice-toggle"
+          :aria-expanded="voiceSectionOpen ? 'true' : 'false'"
+          data-ink-action="toggle-char-voice-section"
+          @click="voiceSectionOpen = !voiceSectionOpen"
+        >
+          <span class="ink-char-voice-toggle-left">
+            <SvgIcon name="mic" :size="14" />
+            <span class="ink-editor-subtitle">声线配置（TTS）</span>
+            <span
+              v-if="charDraft.voiceEnabled"
+              class="ink-badge ink-badge--success"
+            >
+              已启用
+            </span>
+          </span>
+          <SvgIcon
+            name="chevron-down"
+            :size="15"
+            class="ink-collapse-chevron"
+            :class="{ 'ink-collapse-chevron--open': voiceSectionOpen }"
+          />
+        </button>
+
+        <div v-if="voiceSectionOpen" class="ink-char-voice-body" data-ink-char-voice-body>
+          <InkSwitch
+            v-model="charDraft.voiceEnabled"
+            label="启用角色独立声线"
+            description="关闭时该角色回退使用全局语音方案默认音色"
+            data-ink-switch="char-voice-enabled"
+          />
+
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkSelect
+              :model-value="charDraft.voiceProfileId"
+              :options="ttsProfileOptions"
+              label="指定语音方案（可选）"
+              data-ink-select="char-voice-profile"
+              @update:model-value="(val) => { if (charDraft) charDraft.voiceProfileId = String(val); }"
+            />
+            <InkInput
+              v-model="charDraft.voiceId"
+              label="音色 ID（云端 TTS 用）"
+              placeholder="例如：alloy / Fish reference_id / MiniMax voice_id"
+              data-ink-input="char-voice-id"
+            />
+          </div>
+
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="charDraft.voiceRefAudioPath"
+              label="参考音频路径（GPT-SoVITS 用）"
+              placeholder="/path/to/character_neutral.wav"
+              data-ink-input="char-voice-ref-audio"
+            />
+            <InkInput
+              v-model="charDraft.voicePromptLang"
+              label="参考语种（GPT-SoVITS 用）"
+              placeholder="zh / ja / en"
+              data-ink-input="char-voice-prompt-lang"
+            />
+          </div>
+
+          <InkInput
+            v-model="charDraft.voicePromptText"
+            label="参考音频文本（GPT-SoVITS 用）"
+            placeholder="参考音频对应的逐字台词"
+            data-ink-input="char-voice-prompt-text"
+          />
+
+          <div class="ink-editor-grid ink-editor-grid--3">
+            <InkInput
+              v-model="charDraft.voiceSpeed"
+              type="number"
+              label="语速覆写 (0.5 – 2.0)"
+              placeholder="留空跟随方案"
+              :min="0.5"
+              :max="2"
+              step="0.05"
+              data-ink-input="char-voice-speed"
+            />
+            <InkInput
+              v-model="charDraft.voicePitch"
+              type="number"
+              label="音调覆写 (-12 – 12)"
+              placeholder="留空跟随方案"
+              :min="-12"
+              :max="12"
+              step="1"
+              data-ink-input="char-voice-pitch"
+            />
+            <InkInput
+              v-model="charDraft.voiceStyleHint"
+              label="表演风格提示 (styleHint)"
+              placeholder="例如：轻柔克制、语速偏缓"
+              data-ink-input="char-voice-style-hint"
+            />
+          </div>
+
+          <!-- Per-Emotion Voice / Ref Overrides -->
+          <div class="ink-char-emotion-refs" data-ink-char-emotion-refs>
+            <div class="ink-section-head">
+              <span class="ink-field-label">按情绪覆写音色 / 参考音频</span>
+              <div v-if="availableEmotionOptions.length > 0" class="ink-char-emotion-add-row">
+                <InkSelect
+                  :model-value="pendingEmotionToAdd"
+                  :options="availableEmotionOptions"
+                  size="sm"
+                  data-ink-select="char-emotion-add"
+                  @update:model-value="(val) => { pendingEmotionToAdd = val as SpeechEmotion; }"
+                />
+                <InkButton
+                  variant="secondary"
+                  size="sm"
+                  data-ink-action="add-emotion-ref"
+                  @click="addEmotionRefRow"
+                >
+                  <SvgIcon name="plus" :size="13" />
+                  <span>添加情绪</span>
+                </InkButton>
+              </div>
+            </div>
+
+            <div
+              v-if="charDraft.voiceEmotionRefs.length === 0"
+              class="ink-field-hint"
+            >
+              可选：为开心、悲伤、愤怒、低语、温柔等情绪单独指定云端音色 ID 或 GPT-SoVITS 参考音频。
+            </div>
+
+            <div
+              v-for="row in charDraft.voiceEmotionRefs"
+              :key="row.emotion"
+              class="ink-char-emotion-row"
+              :data-ink-char-emotion-ref="row.emotion"
+            >
+              <div class="ink-char-emotion-row-head">
+                <span class="ink-badge ink-badge--accent">
+                  {{ formatSpeechEmotionLabel(row.emotion) }}
+                </span>
+                <InkButton
+                  variant="ghost"
+                  size="sm"
+                  data-ink-action="remove-emotion-ref"
+                  @click="removeEmotionRefRow(row.emotion)"
+                >
+                  <SvgIcon name="trash" :size="12" />
+                  <span>移除</span>
+                </InkButton>
+              </div>
+              <div class="ink-editor-grid ink-editor-grid--2">
+                <InkInput
+                  v-model="row.voiceId"
+                  size="sm"
+                  label="音色 ID（可选）"
+                  placeholder="覆盖云端音色 ID"
+                  :data-ink-input="`char-emotion-voice-${row.emotion}`"
+                />
+                <InkInput
+                  v-model="row.refAudioPath"
+                  size="sm"
+                  label="参考音频路径（可选）"
+                  placeholder="/path/to/emotion_ref.wav"
+                  :data-ink-input="`char-emotion-ref-${row.emotion}`"
+                />
+              </div>
+              <div class="ink-editor-grid ink-editor-grid--2">
+                <InkInput
+                  v-model="row.promptText"
+                  size="sm"
+                  label="参考文本（可选）"
+                  placeholder="该情绪参考音频台词"
+                  :data-ink-input="`char-emotion-prompt-${row.emotion}`"
+                />
+                <InkInput
+                  v-model="row.styleHint"
+                  size="sm"
+                  label="表演风格提示（可选）"
+                  placeholder="该情绪专属表演风格"
+                  :data-ink-input="`char-emotion-style-${row.emotion}`"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Voice Preview Row -->
+          <div class="ink-char-voice-preview">
+            <div class="ink-char-voice-preview-select">
+              <InkSelect
+                :model-value="previewEmotion"
+                :options="emotionOptions"
+                size="sm"
+                label="试听情绪"
+                data-ink-select="char-voice-preview-emotion"
+                @update:model-value="(val) => { previewEmotion = val as SpeechEmotion; }"
+              />
+            </div>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              :loading="voicePreviewing"
+              data-ink-action="preview-char-voice"
+              @click="handlePreviewCharacterVoice"
+            >
+              <SvgIcon name="play" :size="13" />
+              <span>试听角色声线</span>
+            </InkButton>
+          </div>
         </div>
       </div>
 

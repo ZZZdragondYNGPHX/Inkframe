@@ -11,6 +11,7 @@ import {
   importSettings,
   settings,
 } from '../state/settings';
+import { cancelVoiceTasks } from '../state/voicePipeline';
 import { setThemeMode } from './shadow';
 import {
   InkButton,
@@ -28,6 +29,7 @@ import {
   formatBackendLabel,
   persistChatSettings,
   persistSettings,
+  uiState,
 } from './uiState';
 
 const toast = useToast();
@@ -209,6 +211,21 @@ function handleAutoAttachCharacterRefsChange(checked: boolean): void {
   updateGlobalSetting('autoAttachCharacterRefs', checked);
 }
 
+function handleTtsEnabledChange(checked: boolean): void {
+  if (!updateGlobalSetting('ttsEnabled', checked)) return;
+  if (!checked) {
+    cancelVoiceTasks();
+  }
+}
+
+function handleTtsAutoPlayChange(checked: boolean): void {
+  updateGlobalSetting('ttsAutoPlayOnAssistantMessage', checked);
+}
+
+function openVoiceSettingsTab(): void {
+  uiState.activeTab = 'voice';
+}
+
 function handleContextMessagesChange(event: Event): void {
   const input = event.target as HTMLInputElement;
   const next = Math.max(0, Math.min(5, Number(input.value) || 0));
@@ -238,7 +255,7 @@ function handleFloatingBallChange(checked: boolean): void {
 async function handleExportConfig(): Promise<void> {
   try {
     const json = exportSettings();
-    const downloaded = downloadJsonFile('inkframe-settings.json', json);
+    const downloaded = downloadJsonFile('sceneweave-settings.json', json);
     if (downloaded) {
       toast.success('已导出配置（不含密钥）');
     } else {
@@ -486,6 +503,42 @@ async function handleImportFile(event: Event): Promise<void> {
             {{ item.label }}
           </button>
         </div>
+      </div>
+
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="settings.ttsEnabled ?? true"
+          label="启用语音配音"
+          description="开启楼层配音按钮与剧场条"
+          data-ink-switch="settings-tts-enabled"
+          @update:model-value="handleTtsEnabledChange"
+        />
+      </div>
+
+      <div class="ink-setting-row">
+        <InkSwitch
+          :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
+          label="AI 回复后自动朗读"
+          description="需先配置默认语音方案"
+          data-ink-switch="settings-tts-auto-play"
+          @update:model-value="handleTtsAutoPlayChange"
+        />
+      </div>
+
+      <div class="ink-setting-row">
+        <div class="ink-setting-info">
+          <span class="ink-setting-label">详细语音方案与缓存</span>
+          <span class="ink-setting-desc">管理音色方案、GAL/有声剧模式与本机音频缓存</span>
+        </div>
+        <InkButton
+          variant="secondary"
+          size="sm"
+          data-ink-action="goto-voice-tab"
+          @click="openVoiceSettingsTab"
+        >
+          <SvgIcon name="headphones" :size="13" />
+          <span>语音配音设置</span>
+        </InkButton>
       </div>
     </section>
 

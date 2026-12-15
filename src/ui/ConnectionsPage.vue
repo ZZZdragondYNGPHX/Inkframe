@@ -1,20 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
-import type {
-  BackendType,
-  ComfyChannel,
-  ComfyConnection,
-  ImageConnection,
-  LlmConnection,
-  LlmConnectionMode,
-  NaiConnection,
-  OpenAiImageConnection,
+import {
+  TTS_BACKEND_TYPES,
+  type BackendType,
+  type ComfyChannel,
+  type ComfyConnection,
+  type ImageConnection,
+  type LlmConnection,
+  type LlmConnectionMode,
+  type NaiConnection,
+  type OpenAiImageConnection,
+  type TtsBackendType,
+  type TtsConnection,
 } from '../core/types';
 import { resolveNaiEndpoint } from '../backends/nai';
 import {
   fetchOpenAiImageModels,
   resolveOpenAiImageEndpoint,
 } from '../backends/openai';
+import { resolveFishAudioEndpoint } from '../backends/tts/fishAudio';
+import { resolveGptSovitsEndpoint } from '../backends/tts/gptsovits';
+import { resolveMinimaxEndpoint } from '../backends/tts/minimax';
+import { resolveOpenAiTtsEndpoint } from '../backends/tts/openaiTts';
 import { fetchLlmModels, testLlmConnection } from '../st/llmProxy';
 import {
   comfySecretKey,
@@ -22,7 +29,9 @@ import {
   llmSecretKey,
   naiSecretKey,
   openaiSecretKey,
+  ttsSecretKey,
 } from '../state/pipelineContract';
+import { getSecretStorageScope } from '../state/secrets';
 import { readVerifiedConnectionSecret, removeConnectionSecret, saveConnectionSecret, settings } from '../state/settings';
 import {
   InkButton,
@@ -36,7 +45,7 @@ import {
   useToast,
 } from './components';
 import type { InkSelectOption } from './components';
-import { createUid, persistSettings } from './uiState';
+import { createUid, formatTtsBackendLabel, persistSettings } from './uiState';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -54,6 +63,7 @@ const comfyConnections = computed(() =>
 const openaiConnections = computed(() =>
   settings.imageConnections.filter((conn): conn is OpenAiImageConnection => conn.type === 'openai'),
 );
+const ttsConnections = computed<TtsConnection[]>(() => settings.ttsConnections ?? []);
 
 function hasLocalSecret(secretKey: string): boolean {
   void secretRevision.value;
@@ -80,6 +90,11 @@ function defaultImageConnectionId(type: BackendType): string {
   const firstProfile = settings.profiles.find((p) => p.backendType === type && p.connectionId);
   if (firstProfile) return firstProfile.connectionId;
   return settings.imageConnections.find((c) => c.type === type)?.id ?? '';
+}
+
+function isActiveTtsConnection(conn: TtsConnection): boolean {
+  const active = settings.ttsProfiles?.find((p) => p.id === settings.activeTtsProfileId);
+  return Boolean(active && active.backendType === conn.type && active.connectionId === conn.id);
 }
 
 // ============================================================================
@@ -729,15 +744,395 @@ async function deleteImageConnection(conn: ImageConnection): Promise<void> {
     toast.success(`已删除「${conn.name}」并清理本机密钥`);
   }
 }
+// ============================================================================
+// 5. TTS Connection Editor (OpenAI TTS / Fish Audio / MiniMax / GPT-SoVITS)
+// ============================================================================
+
+const TTS_DEFAULT_ENDPOINTS: Record<TtsBackendType, string> = {
+  openai_tts: 'https://api.openai.com',
+  fish_audio: 'https://api.fish.audio',
+  minimax: 'https://api.minimax.chat',
+  gptsovits: 'http://127.0.0.1:9880',
+};
+
+const TTS_AUTO_APPEND_LABELS: Record<TtsBackendType, string> = {
+  openai_tts: '自动补全 /v1/audio/speech',
+  fish_audio: '自动补全 /v1/tts',
+  minimax: '自动补全 /v1/t2a_v2',
+  gptsovits: '自动补全 /tts',
+};
+
+interface TtsBindingSnapshot {
+  type: TtsBackendType;
+  endpoint: string;
+  autoAppendPath: boolean;
+  groupId: string;
+}
+
+interface TtsDraft {
+  id: string;
+  isNew: boolean;
+  accountScope: string | undefined;
+  type: TtsBackendType;
+  name: string;
+  endpoint: string;
+  autoAppendPath: boolean;
+  groupId: string;
+  secret: string;
+  timeoutSec: string;
+  originalBinding?: TtsBindingSnapshot;
+  hasExistingSecret: boolean;
+  clearSecret: boolean;
+  secretDirty: boolean;
+}
+
+const ttsDraft = ref<TtsDraft | null>(null);
+
+function getTtsDraftBinding(draft: TtsDraft): TtsBindingSnapshot {
+  return {
+    type: draft.type,
+    endpoint: draft.endpoint.trim(),
+    autoAppendPath: draft.autoAppendPath,
+    groupId: draft.type === 'minimax' ? draft.groupId.trim() : '',
+  };
+}
+
+function isSameTtsBinding(a: TtsBindingSnapshot, b: TtsBindingSnapshot): boolean {
+  return (
+    a.type === b.type &&
+    a.endpoint === b.endpoint &&
+    a.autoAppendPath === b.autoAppendPath &&
+    a.groupId === b.groupId
+  );
+}
+
+const ttsBindingChanged = computed<boolean>(() => {
+  const draft = ttsDraft.value;
+  if (!draft || draft.isNew || !draft.originalBinding) return false;
+  return !isSameTtsBinding(draft.originalBinding, getTtsDraftBinding(draft));
+});
+
+const ttsSecretPlaceholder = computed<string>(() => {
+  const draft = ttsDraft.value;
+  if (!draft) return '';
+  if (!draft.isNew && draft.hasExistingSecret && !ttsBindingChanged.value && !draft.clearSecret) {
+    return '已保存本机密钥，留空保持不变';
+  }
+  if (ttsBindingChanged.value) {
+    return '请为新端点重新输入密钥（留空将清除旧密钥）';
+  }
+  if (draft.clearSecret) {
+    return '保存后将清除已保存密钥，或输入新密钥';
+  }
+  return draft.type === 'gptsovits' ? '本地部署通常可留空' : 'Bearer 密钥（本地兼容服务可留空）';
+});
+
+function buildTtsFromDraft(draft: TtsDraft): TtsConnection {
+  const timeoutSec = Math.max(1, Math.min(3600, Math.round(Number(draft.timeoutSec) || 60)));
+  const base = {
+    id: draft.id,
+    name: draft.name.trim() || `未命名 ${formatTtsBackendLabel(draft.type)}`,
+    endpoint: draft.endpoint.trim(),
+    autoAppendPath: draft.autoAppendPath,
+    timeoutMs: timeoutSec * 1000,
+  };
+  if (draft.type === 'minimax') {
+    const groupId = draft.groupId.trim();
+    return {
+      ...base,
+      type: 'minimax',
+      ...(groupId ? { groupId } : {}),
+    };
+  }
+  return { ...base, type: draft.type };
+}
+
+const ttsResolvedPreview = computed<{ ok: boolean; text: string }>(() => {
+  const draft = ttsDraft.value;
+  if (!draft) return { ok: true, text: '' };
+  if (!draft.endpoint.trim()) {
+    return { ok: false, text: '请输入 HTTP(S) 服务地址' };
+  }
+  const previewConn = buildTtsFromDraft(draft);
+  try {
+    let url = '';
+    if (previewConn.type === 'openai_tts') url = resolveOpenAiTtsEndpoint(previewConn);
+    else if (previewConn.type === 'fish_audio') url = resolveFishAudioEndpoint(previewConn);
+    else if (previewConn.type === 'minimax') url = resolveMinimaxEndpoint(previewConn);
+    else url = resolveGptSovitsEndpoint(previewConn);
+    return { ok: true, text: url };
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : '地址格式无效' };
+  }
+});
+
+function startCreateTts(type: TtsBackendType = 'openai_tts'): void {
+  closeAllDrafts();
+  ttsDraft.value = {
+    id: createUid('tts'),
+    isNew: true,
+    accountScope: getSecretStorageScope(),
+    type,
+    name: `${formatTtsBackendLabel(type)} ${ttsConnections.value.length + 1}`,
+    endpoint: TTS_DEFAULT_ENDPOINTS[type],
+    autoAppendPath: true,
+    groupId: '',
+    secret: '',
+    timeoutSec: '60',
+    hasExistingSecret: false,
+    clearSecret: false,
+    secretDirty: false,
+  };
+}
+
+function startEditTts(conn: TtsConnection): void {
+  closeAllDrafts();
+  const groupId = conn.type === 'minimax' ? (conn.groupId ?? '') : '';
+  const originalBinding: TtsBindingSnapshot = {
+    type: conn.type,
+    endpoint: conn.endpoint.trim(),
+    autoAppendPath: conn.autoAppendPath,
+    groupId: groupId.trim(),
+  };
+  ttsDraft.value = {
+    id: conn.id,
+    isNew: false,
+    accountScope: getSecretStorageScope(),
+    type: conn.type,
+    name: conn.name,
+    endpoint: conn.endpoint,
+    autoAppendPath: conn.autoAppendPath,
+    groupId,
+    secret: '',
+    timeoutSec: String(Math.max(1, Math.round(conn.timeoutMs / 1000))),
+    originalBinding,
+    hasExistingSecret: hasLocalSecret(ttsSecretKey(conn.type, conn.id)),
+    clearSecret: false,
+    secretDirty: false,
+  };
+}
+
+function handleTtsTypeChange(nextType: TtsBackendType): void {
+  const draft = ttsDraft.value;
+  if (!draft || draft.type === nextType) return;
+  draft.secret = '';
+  draft.secretDirty = false;
+  draft.clearSecret = false;
+  if (!draft.isNew) return;
+  const oldDefaultEndpoint = TTS_DEFAULT_ENDPOINTS[draft.type];
+  const oldDefaultPrefix = `${formatTtsBackendLabel(draft.type)} `;
+  draft.type = nextType;
+  if (!draft.endpoint.trim() || draft.endpoint.trim() === oldDefaultEndpoint) {
+    draft.endpoint = TTS_DEFAULT_ENDPOINTS[nextType];
+  }
+  if (draft.name.startsWith(oldDefaultPrefix)) {
+    draft.name = `${formatTtsBackendLabel(nextType)} ${ttsConnections.value.length + 1}`;
+  }
+  if (nextType !== 'minimax') {
+    draft.groupId = '';
+  }
+}
+
+function handleTtsEndpointInput(nextEndpoint: string): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  const prev = draft.endpoint.trim();
+  draft.endpoint = nextEndpoint;
+  if (!draft.isNew && nextEndpoint.trim() !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleTtsAutoAppendChange(nextAutoAppend: boolean): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  const prev = draft.autoAppendPath;
+  draft.autoAppendPath = nextAutoAppend;
+  if (!draft.isNew && nextAutoAppend !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleTtsGroupIdInput(nextGroupId: string): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  const prev = draft.groupId.trim();
+  draft.groupId = nextGroupId;
+  if (!draft.isNew && nextGroupId.trim() !== prev) {
+    draft.secret = '';
+    draft.secretDirty = false;
+  }
+}
+
+function handleTtsSecretInput(nextSecret: string): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  draft.secret = nextSecret;
+  const hasValue = nextSecret.trim().length > 0;
+  draft.secretDirty = hasValue;
+  if (hasValue) {
+    draft.clearSecret = false;
+  }
+}
+
+function handleClearTtsSecret(): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  draft.secret = '';
+  draft.secretDirty = false;
+  draft.clearSecret = true;
+}
+
+function cancelTtsEdit(): void {
+  ttsDraft.value = null;
+}
+
+function saveTtsDraft(): void {
+  const draft = ttsDraft.value;
+  if (!draft) return;
+  if (getSecretStorageScope() !== draft.accountScope) {
+    toast.error('当前账号已切换，请重新打开连接编辑');
+    return;
+  }
+  const next = buildTtsFromDraft(draft);
+  if (!settings.ttsConnections) {
+    settings.ttsConnections = [];
+  }
+
+  const idx = settings.ttsConnections.findIndex((c) => c.id === next.id);
+  const previous = idx >= 0 ? { ...settings.ttsConnections[idx]! } : null;
+  const rollbackConnections = () => {
+    if (!settings.ttsConnections) return;
+    if (previous && idx >= 0) {
+      settings.ttsConnections.splice(idx, 1, previous);
+    } else if (idx === -1) {
+      const addedIdx = settings.ttsConnections.findIndex((c) => c.id === next.id);
+      if (addedIdx >= 0) settings.ttsConnections.splice(addedIdx, 1);
+    }
+  };
+  if (idx >= 0) {
+    settings.ttsConnections.splice(idx, 1, next);
+  } else {
+    settings.ttsConnections.push(next);
+  }
+
+  if (!persistSettings(toast)) {
+    rollbackConnections();
+    return;
+  }
+
+  const newKey = ttsSecretKey(next.type, next.id);
+  const oldKey = draft.originalBinding
+    ? ttsSecretKey(draft.originalBinding.type, draft.id)
+    : newKey;
+  const nextBinding = getTtsDraftBinding(draft);
+  const bindingChanged =
+    !draft.isNew &&
+    Boolean(draft.originalBinding) &&
+    !isSameTtsBinding(draft.originalBinding!, nextBinding);
+  const trimmedSecret = draft.secret.trim();
+
+  try {
+    if (trimmedSecret.length > 0) {
+      const oldValue = oldKey !== newKey ? readLocalSecretSafe(oldKey) : '';
+      saveConnectionSecret(newKey, trimmedSecret);
+      if (oldKey !== newKey && oldValue) {
+        try {
+          removeConnectionSecret(oldKey);
+        } catch (cleanupErr) {
+          removeConnectionSecret(newKey);
+          throw cleanupErr;
+        }
+      }
+    } else if (bindingChanged || draft.clearSecret) {
+      removeConnectionSecret(oldKey);
+      if (oldKey !== newKey) {
+        removeConnectionSecret(newKey);
+      }
+    } else if (draft.isNew) {
+      removeConnectionSecret(newKey);
+    }
+  } catch (error) {
+    rollbackConnections();
+    persistSettings();
+    toast.error(`保存本机密钥失败，已回滚连接配置：${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+
+  secretRevision.value += 1;
+  toast.success(`已保存语音渠道「${next.name}」`);
+  ttsDraft.value = null;
+}
+
+async function deleteTtsConnection(conn: TtsConnection): Promise<void> {
+  const frozenAccountScope = getSecretStorageScope();
+  const profiles = settings.ttsProfiles ?? [];
+  const referencedProfiles = profiles.filter(
+    (profile) => profile.connectionId === conn.id,
+  );
+  const refNotice =
+    referencedProfiles.length > 0
+      ? `该连接正被语音方案「${referencedProfiles.map((p) => p.name).join('、')}」引用，删除后将解除绑定并清理本机密钥。`
+      : '同时会清理本机保存的对应密钥。';
+  const accepted = await confirm({
+    title: `删除 ${formatTtsBackendLabel(conn.type)} 连接`,
+    message: `确定删除「${conn.name}」吗？${refNotice}`,
+    confirmText: '确认删除',
+    danger: true,
+  });
+  if (!accepted) return;
+  if (getSecretStorageScope() !== frozenAccountScope) {
+    toast.error('当前账号已切换，已取消删除连接');
+    return;
+  }
+
+  const list = settings.ttsConnections ?? [];
+  const idx = list.findIndex((c) => c.id === conn.id);
+  if (idx < 0) return;
+  const removed = list[idx]!;
+  const currentReferencedProfiles = (settings.ttsProfiles ?? []).filter(
+    (profile) => profile.connectionId === conn.id,
+  );
+  const previousBindings = currentReferencedProfiles.map((profile) => ({
+    profile,
+    connectionId: profile.connectionId,
+  }));
+
+  list.splice(idx, 1);
+  for (const profile of currentReferencedProfiles) {
+    profile.connectionId = '';
+  }
+
+  if (!persistSettings(toast)) {
+    list.splice(idx, 0, removed);
+    for (const item of previousBindings) {
+      item.profile.connectionId = item.connectionId;
+    }
+    return;
+  }
+
+  removeConnectionSecret(ttsSecretKey(conn.type, conn.id));
+  secretRevision.value += 1;
+  if (ttsDraft.value?.id === conn.id) {
+    ttsDraft.value = null;
+  }
+  toast.success(`已删除语音渠道「${conn.name}」并清理本机密钥`);
+}
+
 function closeAllDrafts(): void {
   cancelLlmEdit();
   cancelNaiEdit();
   cancelComfyEdit();
   cancelOpenAiEdit();
+  cancelTtsEdit();
 }
 
 const isInSubPage = computed(() =>
-  Boolean(llmDraft.value || naiDraft.value || comfyDraft.value || openaiDraft.value),
+  Boolean(
+    llmDraft.value || naiDraft.value || comfyDraft.value || openaiDraft.value || ttsDraft.value,
+  ),
 );
 </script>
 
@@ -1115,6 +1510,111 @@ const isInSubPage = computed(() =>
                 size="sm"
                 data-ink-action="delete-openai"
                 @click="deleteImageConnection(conn)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- Group 5: Voice TTS Connections                                     -->
+      <!-- ================================================================== -->
+      <section class="ink-section" data-ink-section="tts">
+        <div class="ink-section-head">
+          <h3 class="ink-section-title">
+            <SvgIcon name="headphones" :size="15" />
+            <span>语音 TTS 渠道</span>
+          </h3>
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="add-tts"
+            @click="startCreateTts('openai_tts')"
+          >
+            <SvgIcon name="plus" :size="14" />
+            <span>新建语音渠道</span>
+          </InkButton>
+        </div>
+
+        <InkEmptyState
+          v-if="ttsConnections.length === 0"
+          compact
+          icon="headphones"
+          title="暂无语音 TTS 渠道"
+          description="支持 OpenAI 兼容 TTS、Fish Audio、MiniMax Speech 与本地 GPT-SoVITS。"
+        >
+          <InkButton variant="primary" size="sm" @click="startCreateTts('openai_tts')">
+            <SvgIcon name="plus" :size="14" />
+            <span>新建语音渠道</span>
+          </InkButton>
+        </InkEmptyState>
+
+        <div v-else class="ink-list">
+          <div
+            v-for="conn in ttsConnections"
+            :key="conn.id"
+            class="ink-list-row"
+            :data-ink-tts-id="conn.id"
+          >
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">{{ conn.name }}</span>
+                <span
+                  v-if="isActiveTtsConnection(conn)"
+                  class="ink-badge ink-badge--accent"
+                >
+                  默认使用中
+                </span>
+                <span class="ink-badge ink-badge--info">
+                  {{ formatTtsBackendLabel(conn.type) }}
+                </span>
+                <span
+                  class="ink-badge"
+                  :class="
+                    hasLocalSecret(ttsSecretKey(conn.type, conn.id))
+                      ? 'ink-badge--success'
+                      : conn.type === 'gptsovits'
+                        ? 'ink-badge--muted'
+                        : 'ink-badge--warning'
+                  "
+                >
+                  {{
+                    hasLocalSecret(ttsSecretKey(conn.type, conn.id))
+                      ? '已存本机密钥'
+                      : conn.type === 'gptsovits'
+                        ? '免密钥（本地）'
+                        : '未填密钥'
+                  }}
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span class="ink-list-mono">{{ conn.endpoint || '未填地址' }}</span>
+                <span>{{ conn.autoAppendPath ? '自动补全路径' : '使用完整路径' }}</span>
+                <span v-if="conn.type === 'minimax' && conn.groupId">
+                  GroupId：{{ conn.groupId }}
+                </span>
+                <span>超时 {{ Math.round(conn.timeoutMs / 1000) }}s</span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-tts"
+                @click="startEditTts(conn)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-tts"
+                @click="deleteTtsConnection(conn)"
               >
                 <SvgIcon name="trash" :size="13" />
                 <span>删除</span>
@@ -1586,6 +2086,152 @@ const isInSubPage = computed(() =>
         <InkButton variant="ghost" size="sm" @click="cancelOpenAiEdit">取消</InkButton>
         <InkButton variant="primary" size="sm" data-ink-action="save-openai" @click="saveOpenAiDraft">
           保存连接
+        </InkButton>
+      </template>
+    </InkSubPage>
+
+    <!-- ================================================================== -->
+    <!-- Sub-page 5: Voice TTS Connection Editor                            -->
+    <!-- ================================================================== -->
+    <InkSubPage
+      v-else-if="ttsDraft"
+      subtitle="API 连接 · 语音 TTS"
+      :title="ttsDraft.isNew ? '新建语音 TTS 渠道' : '编辑语音 TTS 渠道'"
+      data-ink-editor="tts"
+      @back="cancelTtsEdit"
+    >
+      <div class="ink-field">
+        <span class="ink-field-label">TTS 后端类型</span>
+        <div class="ink-segmented" role="radiogroup" aria-label="TTS 后端类型">
+          <button
+            v-for="backend in TTS_BACKEND_TYPES"
+            :key="backend"
+            type="button"
+            class="ink-segmented-btn"
+            :class="{ 'ink-segmented-btn--active': ttsDraft.type === backend }"
+            :disabled="!ttsDraft.isNew && ttsDraft.type !== backend"
+            :data-ink-tts-type="backend"
+            @click="handleTtsTypeChange(backend)"
+          >
+            {{ formatTtsBackendLabel(backend) }}
+          </button>
+        </div>
+        <span v-if="!ttsDraft.isNew" class="ink-field-hint">
+          已有连接的后端类型已锁定，如需切换后端请新建语音渠道。
+        </span>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="ttsDraft.name"
+          label="渠道名称"
+          placeholder="例如：OpenAI TTS / Fish Audio / 本机 GPT-SoVITS"
+          data-ink-input="tts-name"
+        />
+        <InkInput
+          :model-value="ttsDraft.endpoint"
+          type="url"
+          label="服务地址 (Endpoint)"
+          :placeholder="TTS_DEFAULT_ENDPOINTS[ttsDraft.type]"
+          data-ink-input="tts-endpoint"
+          @update:model-value="handleTtsEndpointInput"
+        />
+      </div>
+
+      <InkSwitch
+        :model-value="ttsDraft.autoAppendPath"
+        :label="TTS_AUTO_APPEND_LABELS[ttsDraft.type]"
+        data-ink-switch="tts-auto-append"
+        @update:model-value="handleTtsAutoAppendChange"
+      />
+
+      <div class="ink-endpoint-preview" data-ink-tts-resolved>
+        <span class="ink-endpoint-preview-label">实际请求地址预览</span>
+        <span
+          :class="
+            ttsResolvedPreview.ok ? 'ink-endpoint-preview-url' : 'ink-endpoint-preview-err'
+          "
+        >
+          {{ ttsResolvedPreview.text }}
+        </span>
+      </div>
+
+      <div
+        v-if="ttsBindingChanged"
+        class="ink-callout ink-callout--warning"
+        data-ink-tts-binding-changed
+      >
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>连接端点/协议/GroupId 已变更，旧密钥将失效，请重新输入密钥</span>
+        </div>
+      </div>
+
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <div class="ink-field">
+          <InkInput
+            :model-value="ttsDraft.secret"
+            type="password"
+            label="API Key / 鉴权令牌（本机保存）"
+            :placeholder="ttsSecretPlaceholder"
+            autocomplete="off"
+            :hint="
+              ttsDraft.clearSecret && !ttsDraft.secretDirty
+                ? '保存后将移除本机已保存的密钥'
+                : '仅存本机 localStorage，不随配置导出；GPT-SoVITS 与部分本地 OpenAI 兼容服务可留空'
+            "
+            data-ink-input="tts-secret"
+            @update:model-value="handleTtsSecretInput"
+          />
+          <div
+            v-if="!ttsDraft.isNew && ttsDraft.hasExistingSecret && !ttsBindingChanged && !ttsDraft.clearSecret"
+            class="ink-page-actions"
+          >
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="clear-tts-secret"
+              @click="handleClearTtsSecret"
+            >
+              <SvgIcon name="trash" :size="12" />
+              <span>清除已保存密钥</span>
+            </InkButton>
+          </div>
+        </div>
+        <InkInput
+          v-model="ttsDraft.timeoutSec"
+          type="number"
+          label="超时时间（秒）"
+          :min="1"
+          :max="3600"
+          step="10"
+          data-ink-input="tts-timeout"
+        />
+      </div>
+
+      <InkInput
+        v-if="ttsDraft.type === 'minimax'"
+        :model-value="ttsDraft.groupId"
+        label="MiniMax GroupId（可选）"
+        placeholder="若接口需要 GroupId 查询参数请在此填写"
+        hint="将自动作为 ?GroupId=... 附加到请求 URL"
+        data-ink-input="tts-group-id"
+        @update:model-value="handleTtsGroupIdInput"
+      />
+
+      <div class="ink-callout ink-callout--warning">
+        <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+        <div class="ink-callout-body">
+          <span>
+            语音请求由浏览器直连目标接口。若本地 GPT-SoVITS 或第三方站点遇到 CORS 跨域拦截，请在本地服务端开启 CORS 跨域头，或填写同源反代地址。
+          </span>
+        </div>
+      </div>
+
+      <template #footer>
+        <InkButton variant="ghost" size="sm" @click="cancelTtsEdit">取消</InkButton>
+        <InkButton variant="primary" size="sm" data-ink-action="save-tts" @click="saveTtsDraft">
+          保存语音渠道
         </InkButton>
       </template>
     </InkSubPage>

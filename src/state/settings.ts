@@ -1,15 +1,16 @@
 import { parseComfyWorkflowJson } from '../backends/comfyui';
 import { normalizeNaiSeed } from '../backends/nai';
 import { parseOpenAiExtraBody } from '../backends/openai';
+import { ttsEndpoint } from '../backends/tts/types';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
+import { AUDIO_FORMATS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
-import { isServerImagePath } from '../st/files';
-import { assertNoSecrets, containsSecretText, deleteSecret, getSecret, readSecrets, setSecret } from './secrets';
-import { imageSecretKey, llmSecretKey } from './pipelineContract';
+import { assertNoInlineAudio, isServerImagePath } from '../st/files';
+import { assertNoSecrets, containsSecretText, deleteSecret, getSecret, getSecretStorageScope, readSecrets, scopedLocalStorageKey, setSecret } from './secrets';
+import { imageSecretKey, llmSecretKey, TTS_SECRET_KEY_PREFIX, ttsSecretKey } from './pipelineContract';
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown, label: string): RecordValue {
@@ -44,8 +45,34 @@ function imagePath(row: RecordValue, key: string): void {
   if (typeof value !== 'string' || !isServerImagePath(value)) throw new Error(`${key} 必须为有效的服务端图片路径`);
   assertNoSecrets(value);
 }
+function optionalText(row: RecordValue, ...keys: string[]): void {
+  for (const key of keys) if (row[key] !== undefined) text(row[key], key);
+}
+
+function characterVoice(input: unknown): RecordValue {
+  assertNoSecrets(input);
+  assertNoInlineAudio(input);
+  const fields = ['voiceId', 'refAudioPath', 'promptText', 'promptLang', 'styleHint'];
+  const voice = pick(input, [...fields, 'enabled', 'profileId', 'speed', 'pitch', 'emotionRefs'], 'voice');
+  optionalText(voice, ...fields, 'profileId');
+  if (voice.enabled !== undefined) bool(voice.enabled, 'voice.enabled');
+  if (voice.speed !== undefined) number(voice.speed, 0.5, 2, 'voice.speed');
+  if (voice.pitch !== undefined) number(voice.pitch, -12, 12, 'voice.pitch');
+  if (voice.emotionRefs !== undefined) {
+    const refs = object(voice.emotionRefs, 'emotionRefs');
+    voice.emotionRefs = Object.fromEntries(Object.entries(refs).map(([emotion, entry]) => {
+      oneOf(emotion, SPEECH_EMOTIONS, 'emotion');
+      const ref = pick(entry, fields, '情绪声线');
+      optionalText(ref, ...fields);
+      return [emotion, ref];
+    }));
+  }
+  return voice;
+}
+
 function character(entry: unknown): RecordValue {
-  const card = pick(entry, ['id', 'name', 'avatarImage', 'referenceImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic'], '角色卡');
+  const card = pick(entry, ['id', 'name', 'avatarImage', 'referenceImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic', 'voice'], '角色卡');
+  if (card.voice !== undefined) card.voice = characterVoice(card.voice);
   imagePath(card, 'avatarImage');
   imagePath(card, 'referenceImage');
   if (!Array.isArray(card.aliases) || card.aliases.some(alias => typeof alias !== 'string')) throw new Error('角色 aliases 必须为字符串数组');
@@ -96,6 +123,88 @@ export function assertNoWorkflowImages(json: string): void {
   if (hasWorkflowImages(parseComfyWorkflowJson(json))) {
     throw new Error('ComfyUI 工作流禁止内嵌 Base64 图片或图片 DataURL，请使用图片占位符');
   }
+}
+
+function ttsProfile(entry: unknown): RecordValue {
+  const row = pick(entry, ['id', 'name', 'backendType', 'connectionId', 'defaultVoiceId', 'narratorVoiceId', 'format',
+    'speed', 'volume', 'pitch', 'openaiTtsParams', 'fishAudioParams', 'minimaxParams', 'gptsovitsParams'], '语音方案');
+  oneOf(row.backendType, TTS_BACKEND_TYPES, 'backendType');
+  oneOf(row.format, AUDIO_FORMATS, 'format');
+  text(row.connectionId, 'connectionId');
+  text(row.defaultVoiceId, 'defaultVoiceId');
+  optionalText(row, 'narratorVoiceId');
+  number(row.speed, 0.5, 2, 'speed');
+  if (row.volume !== undefined) number(row.volume, 0.1, 2, 'volume');
+  if (row.pitch !== undefined) number(row.pitch, -12, 12, 'pitch');
+  if (row.openaiTtsParams !== undefined) {
+    const params = pick(row.openaiTtsParams, ['model', 'instructions', 'extraBodyJson'], 'OpenAI TTS 参数');
+    text(params.model, 'model');
+    optionalText(params, 'instructions', 'extraBodyJson');
+    assertNoInlineAudio(parseOpenAiExtraBody(params.extraBodyJson as string | undefined));
+    row.openaiTtsParams = params;
+  }
+  if (row.fishAudioParams !== undefined) {
+    const params = pick(row.fishAudioParams, ['model', 'latency', 'normalize', 'emotionTags'], 'Fish Audio 参数');
+    text(params.model, 'model');
+    if (params.latency !== undefined) oneOf(params.latency, ['normal', 'balanced'], 'latency');
+    for (const key of ['normalize', 'emotionTags']) if (params[key] !== undefined) bool(params[key], key);
+    row.fishAudioParams = params;
+  }
+  if (row.minimaxParams !== undefined) {
+    const params = pick(row.minimaxParams, ['model', 'sampleRate', 'bitrate', 'languageBoost'], 'MiniMax 参数');
+    text(params.model, 'model');
+    optionalText(params, 'languageBoost');
+    for (const key of ['sampleRate', 'bitrate']) if (params[key] !== undefined) number(params[key], 1, Number.MAX_SAFE_INTEGER, key, true);
+    row.minimaxParams = params;
+  }
+  if (row.gptsovitsParams !== undefined) {
+    const params = pick(row.gptsovitsParams, ['textLang', 'promptLang', 'refAudioPath', 'promptText', 'topK', 'topP',
+      'temperature', 'textSplitMethod', 'streamingMode'], 'GPT-SoVITS 参数');
+    for (const key of ['textLang', 'promptLang', 'refAudioPath', 'promptText']) text(params[key], key);
+    optionalText(params, 'textSplitMethod');
+    if (params.topK !== undefined) number(params.topK, 1, Number.MAX_SAFE_INTEGER, 'topK', true);
+    if (params.topP !== undefined) number(params.topP, 0, 1, 'topP');
+    if (params.temperature !== undefined) number(params.temperature, 0, Number.MAX_VALUE, 'temperature');
+    if (params.streamingMode !== undefined) bool(params.streamingMode, 'streamingMode');
+    row.gptsovitsParams = params;
+  }
+  return row;
+}
+
+function validateTtsSettings(value: RecordValue): void {
+  for (const key of ['ttsEnabled', 'ttsAutoPlayOnAssistantMessage', 'ttsAutoContinueNextFloor']) bool(value[key], key);
+  for (const key of ['activeTtsProfileId', 'ttsDirectorExtraRules']) text(value[key], key);
+  oneOf(value.ttsReadingMode, ['gal', 'audiobook'], 'ttsReadingMode');
+  oneOf(value.ttsScriptMode, ['rule', 'director'], 'ttsScriptMode');
+  oneOf(value.ttsStoragePolicy, ['auto', 'server', 'cache_only'], 'ttsStoragePolicy');
+  number(value.ttsPlaybackRate, 0.5, 2, 'ttsPlaybackRate');
+  number(value.ttsCacheLimitMb, 20, 1024, 'ttsCacheLimitMb');
+  number(value.ttsPrefetchCount, 0, 4, 'ttsPrefetchCount', true);
+  const fields = [value.ttsConnections, value.ttsProfiles, value.activeTtsProfileId, value.ttsDirectorExtraRules];
+  assertNoSecrets(fields);
+  assertNoInlineAudio(fields);
+  const connections = rows(value.ttsConnections, '语音连接', entry => {
+    const row = pick(entry, ['id', 'name', 'type', 'endpoint', 'autoAppendPath', 'timeoutMs', 'groupId'], '语音连接');
+    oneOf(row.type, TTS_BACKEND_TYPES, 'TTS backend');
+    text(row.endpoint, 'endpoint');
+    bool(row.autoAppendPath, 'autoAppendPath');
+    if (row.endpoint) ttsEndpoint({ endpoint: row.endpoint as string, autoAppendPath: false }, '');
+    number(row.timeoutMs, 1, 3_600_000, 'timeoutMs', true);
+    if (row.type === 'minimax') optionalText(row, 'groupId');
+    else delete row.groupId;
+    return row;
+  });
+  const profiles = rows(value.ttsProfiles, '语音方案', ttsProfile);
+  if (value.activeTtsProfileId && !profiles.some(profile => profile.id === value.activeTtsProfileId)) {
+    throw new Error('activeTtsProfileId 必须指向已有语音方案');
+  }
+  for (const profile of profiles) {
+    if (profile.connectionId && !connections.some(conn => conn.id === profile.connectionId && conn.type === profile.backendType)) {
+      throw new Error('语音方案绑定的连接不存在或后端不匹配');
+    }
+  }
+  value.ttsConnections = connections;
+  value.ttsProfiles = profiles;
 }
 
 export function validateSettings(input: unknown, options: { normalizeLegacySeed?: boolean } = {}): InkframeSettings {
@@ -206,6 +315,7 @@ export function validateSettings(input: unknown, options: { normalizeLegacySeed?
     if (row.builtin !== undefined) bool(row.builtin, 'builtin');
     return row;
   });
+  validateTtsSettings(value);
   value.globalCharacters = rows(value.globalCharacters, '角色卡', character);
   const config = pick(value, [...Object.keys(defaults), ...optionalFlags], '配置') as unknown as InkframeSettings;
   if (config.activeProfileId && !config.profiles.some(p => p.id === config.activeProfileId && p.mode === 'illustration')) {
@@ -231,12 +341,25 @@ export const settingsResetOnLoad = ref(false);
 export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
 
-function replaceSettings(validated: InkframeSettings): void {
+let settingsScope: string | undefined;
+function replaceSettings(validated: InkframeSettings, scope: string | undefined): void {
+  settingsScope = scope;
   for (const key of optionalFlags) if (validated[key] === undefined) delete settings[key];
   Object.assign(settings, validated);
 }
-export function loadSettings(context: STContext | undefined = tryGetStContext()): InkframeSettings {
-  const stored = context?.extensionSettings.inkframe;
+const settingsAppliedListeners = new Set<(next: InkframeSettings) => void>();
+export function onSettingsApplied(listener: (next: InkframeSettings) => void): () => void {
+  settingsAppliedListeners.add(listener);
+  return () => { settingsAppliedListeners.delete(listener); };
+}
+function notifySettingsApplied(next: InkframeSettings): void {
+  for (const listener of [...settingsAppliedListeners]) listener(next);
+}
+
+export function loadSettings(...args: [context?: STContext | undefined]): InkframeSettings {
+  const hasExplicit = args.length > 0;
+  const context = hasExplicit ? args[0] : tryGetStContext();
+  const stored = context?.extensionSettings.sceneweave ?? context?.extensionSettings.inkframe;
   let validated: InkframeSettings | undefined;
   try {
     validated = stored === undefined ? createDefaultSettings() : validateSettings(stored, { normalizeLegacySeed: true });
@@ -244,34 +367,58 @@ export function loadSettings(context: STContext | undefined = tryGetStContext())
     // An incompatible host configuration is not evidence that a device connection was removed.
     settingsResetOnLoad.value = true;
   }
+  const scope = hasExplicit ? getSecretStorageScope(context?.accountStorage) : getSecretStorageScope();
   if (validated) {
-    reconcileDeviceConnectionSecrets(settings, validated);
+    reconcileDeviceConnectionSecrets(validated, scope);
     settingsResetOnLoad.value = false;
   }
-  replaceSettings(validated ?? createDefaultSettings());
+  replaceSettings(validated ?? createDefaultSettings(), scope);
   loadChatSettings(context);
+  notifySettingsApplied(settings);
   return settings;
 }
 export function saveSettings(context?: STContext): void {
   persistSettings(validateSettings(settings), context ?? getStContext(), 'save');
 }
-function persistSettings(validated: InkframeSettings, st: STContext, operation: 'save' | 'import'): void {
+// Preserve absent vs explicitly undefined keys, even when both namespaces existed.
+function stageHostSettings(target: RecordValue, value: InkframeSettings | InkframeChatMetadata): () => void {
+  const hadCurrent = Object.hasOwn(target, 'sceneweave'), previous = target.sceneweave;
+  const hadLegacy = Object.hasOwn(target, 'inkframe'), legacy = target.inkframe;
+  target.sceneweave = value;
+  const written = target.sceneweave;
+  const rollback = () => {
+    // A later save may already have replaced this snapshot while saveMetadata was pending.
+    if (target.sceneweave !== written) return;
+    if (hadCurrent) target.sceneweave = previous;
+    else delete target.sceneweave;
+    if (hadLegacy && !Object.hasOwn(target, 'inkframe')) target.inkframe = legacy;
+  };
+  try {
+    if (hadLegacy) delete target.inkframe;
+  } catch (error) {
+    rollback();
+    throw error;
+  }
+  return rollback;
+}
+
+function persistSettings(validated: InkframeSettings, st: STContext, operation: 'save' | 'import'): string | undefined {
   const { extensionSettings } = st;
-  const hadSettings = Object.hasOwn(extensionSettings, 'inkframe');
-  const previous = extensionSettings.inkframe;
-  const previousFingerprints = localStorage.getItem(ENDPOINT_BINDINGS_KEY);
-  const secrets = readSecrets();
-  extensionSettings.inkframe = validated;
+  const scope = getSecretStorageScope(st.accountStorage);
+  const bindingsKey = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
+  const previousFingerprints = localStorage.getItem(bindingsKey);
+  const secrets = readSecrets(scope);
+  const rollback = stageHostSettings(extensionSettings, validated);
   try {
     st.saveSettingsDebounced?.();
-    if (operation === 'import') reconcileDeviceConnectionSecrets(settings, validated, secrets);
-    else recordDeviceConnectionFingerprints(validated, Object.keys(secrets));
+    if (operation === 'import') reconcileDeviceConnectionSecrets(validated, scope, secrets);
+    else recordDeviceConnectionFingerprints(validated, scope, Object.keys(secrets));
+    return scope;
   } catch (error) {
-    if (hadSettings) extensionSettings.inkframe = previous;
-    else delete extensionSettings.inkframe;
-    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== previousFingerprints) {
-      if (previousFingerprints === null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
-      else localStorage.setItem(ENDPOINT_BINDINGS_KEY, previousFingerprints);
+    rollback();
+    if (localStorage.getItem(bindingsKey) !== previousFingerprints) {
+      if (previousFingerprints === null) localStorage.removeItem(bindingsKey);
+      else localStorage.setItem(bindingsKey, previousFingerprints);
     }
     throw error;
   }
@@ -292,29 +439,42 @@ function chronicle(input: unknown): ChronicleConfig {
   return config as unknown as ChronicleConfig;
 }
 
-const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride'] as const;
-function validateChatSettings(input: unknown): InkframeChatMetadata {
+const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride', 'autoTtsOverride'] as const;
+export function validateChatSettings(input: unknown): InkframeChatMetadata {
   const source = object(input, '聊天配置');
   oneOf(source.version, [1], '聊天 version');
   const value: InkframeChatMetadata = { version: 1, characters: rows(source.characters, '聊天角色', character) as unknown as InkframeChatMetadata['characters'] };
   for (const key of chatOverrides) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
+  if (source.ttsReadingModeOverride !== undefined) {
+    oneOf(source.ttsReadingModeOverride, ['gal', 'audiobook'], 'ttsReadingModeOverride');
+    value.ttsReadingModeOverride = source.ttsReadingModeOverride as InkframeChatMetadata['ttsReadingModeOverride'];
+  }
+  if (source.ttsScriptModeOverride !== undefined) {
+    oneOf(source.ttsScriptModeOverride, ['rule', 'director'], 'ttsScriptModeOverride');
+    value.ttsScriptModeOverride = source.ttsScriptModeOverride as InkframeChatMetadata['ttsScriptModeOverride'];
+  }
   if (source.chronicle !== undefined) value.chronicle = chronicle(source.chronicle);
   return value;
 }
 export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
-  for (const key of [...chatOverrides, 'chronicle'] as const) delete chatSettings[key];
+  for (const key of [...chatOverrides, 'ttsReadingModeOverride', 'ttsScriptModeOverride', 'chronicle'] as const) delete chatSettings[key];
   chatSettings.characters = [];
   chatSettings.version = 1;
   try { activeChatIdRef.value = context ? getChatId(context) : ''; }
   catch { activeChatIdRef.value = ''; }
-  const input = context?.chatMetadata?.inkframe;
+  const input = context?.chatMetadata?.sceneweave ?? context?.chatMetadata?.inkframe;
   if (input !== undefined && input !== null) Object.assign(chatSettings, validateChatSettings(input));
   return chatSettings;
 }
 export async function saveChatSettings(context = getStContext()): Promise<void> {
   if (!context.chatMetadata) throw new Error('当前没有可保存的聊天元数据');
-  context.chatMetadata.inkframe = validateChatSettings(chatSettings);
-  await context.saveMetadata?.();
+  const rollback = stageHostSettings(context.chatMetadata, validateChatSettings(chatSettings));
+  try {
+    await context.saveMetadata?.();
+  } catch (error) {
+    rollback();
+    throw error;
+  }
 }
 export function exportSettings(value: InkframeSettings = settings): string {
   return JSON.stringify(validateSettings(value), null, 2);
@@ -339,7 +499,8 @@ function normalizeEndpointForSecretCheck(raw: string): string {
   }
 }
 
-const ENDPOINT_BINDINGS_KEY = 'inkframe_endpoints_v1';
+const ENDPOINT_BINDINGS_KEY = 'sceneweave_endpoints_v1';
+const LEGACY_ENDPOINT_BINDINGS_KEY = 'inkframe_endpoints_v1';
 
 function buildConnectionFingerprints(config: InkframeSettings): Record<string, string> {
   const map: Record<string, string> = {};
@@ -351,12 +512,18 @@ function buildConnectionFingerprints(config: InkframeSettings): Record<string, s
     const extra = conn.type === 'comfyui' ? `|${conn.channel}|${conn.authHeaderName ?? ''}` : '';
     map[key] = `${conn.type}${extra}|${normalizeEndpointForSecretCheck(conn.endpoint)}`;
   }
+  for (const conn of config.ttsConnections ?? []) {
+    map[ttsSecretKey(conn.type, conn.id)] = JSON.stringify([
+      conn.type, conn.endpoint.trim(), conn.autoAppendPath, conn.type === 'minimax' ? conn.groupId ?? '' : '',
+    ]);
+  }
   return map;
 }
 
-function readStoredFingerprints(): Record<string, string> {
+function readStoredFingerprints(scope: string | undefined): Record<string, string> {
   try {
-    const raw = localStorage.getItem(ENDPOINT_BINDINGS_KEY);
+    const raw = localStorage.getItem(scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope))
+      ?? localStorage.getItem(scopedLocalStorageKey(LEGACY_ENDPOINT_BINDINGS_KEY, scope));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -366,16 +533,26 @@ function readStoredFingerprints(): Record<string, string> {
   }
 }
 
+function clearDeviceFingerprints(scope: string | undefined): void {
+  const key = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
+  // An empty snapshot prevents fallback to stale bindings after the last secret is removed.
+  if (localStorage.getItem(scopedLocalStorageKey(LEGACY_ENDPOINT_BINDINGS_KEY, scope)) !== null) {
+    if (localStorage.getItem(key) !== '{}') localStorage.setItem(key, '{}');
+  } else if (localStorage.getItem(key) !== null) localStorage.removeItem(key);
+}
+
 function recordDeviceConnectionFingerprints(
   config: InkframeSettings,
-  keys = Object.keys(readSecrets()),
+  scope: string | undefined,
+  keys = Object.keys(readSecrets(scope)),
   rebindKey?: string,
 ): void {
+  const bindingsKey = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
   if (!keys.length) {
-    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+    clearDeviceFingerprints(scope);
     return;
   }
-  const stored = readStoredFingerprints();
+  const stored = readStoredFingerprints(scope);
   const current = buildConnectionFingerprints(config);
   const next: Record<string, string> = {};
   for (const key of keys) {
@@ -383,56 +560,91 @@ function recordDeviceConnectionFingerprints(
       if (current[key]) next[key] = current[key]!;
     } else if (stored[key]) {
       next[key] = stored[key]!;
-    } else if (current[key]) {
+    } else if (current[key] && !key.startsWith(TTS_SECRET_KEY_PREFIX)) {
       next[key] = current[key]!;
     }
   }
-  if (Object.keys(next).length) localStorage.setItem(ENDPOINT_BINDINGS_KEY, JSON.stringify(next));
-  else localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+  if (Object.keys(next).length) localStorage.setItem(bindingsKey, JSON.stringify(next));
+  else clearDeviceFingerprints(scope);
 }
 
 export function readVerifiedConnectionSecret(secretKey: string, config: InkframeSettings = settings): string {
   const secret = getSecret(secretKey);
   if (!secret) return '';
-  const stored = readStoredFingerprints()[secretKey];
-  if (!stored) return secret;
+  const stored = readStoredFingerprints(getSecretStorageScope())[secretKey];
+  if (!stored) return secretKey.startsWith(TTS_SECRET_KEY_PREFIX) ? '' : secret;
   const current = buildConnectionFingerprints(config)[secretKey];
   return current && current === stored ? secret : '';
 }
 
-function reconcileDeviceConnectionSecrets(previous: InkframeSettings, next: InkframeSettings, secrets = readSecrets()): void {
+function reconcileDeviceConnectionSecrets(next: InkframeSettings, scope: string | undefined, secrets = readSecrets(scope)): void {
   const secretKeys = Object.keys(secrets);
   if (!secretKeys.length) {
-    if (localStorage.getItem(ENDPOINT_BINDINGS_KEY) !== null) localStorage.removeItem(ENDPOINT_BINDINGS_KEY);
+    clearDeviceFingerprints(scope);
     return;
   }
-  const stored = readStoredFingerprints();
-  const prevMap = buildConnectionFingerprints(previous);
+  const stored = readStoredFingerprints(scope);
+  const prevMap = settingsScope === scope ? buildConnectionFingerprints(settings) : {};
   const nextMap = buildConnectionFingerprints(next);
   const obsolete = secretKeys.filter(key => {
     const baseline = stored[key] ?? prevMap[key];
     return baseline && nextMap[key] !== baseline;
   });
   try {
-    for (const key of obsolete) deleteSecret(key);
-    recordDeviceConnectionFingerprints(next);
+    for (const key of obsolete) deleteSecret(key, scope);
+    recordDeviceConnectionFingerprints(next, scope);
   } catch (error) {
-    const remaining = readSecrets();
+    const remaining = readSecrets(scope);
     for (const key of obsolete) {
-      if (!Object.hasOwn(remaining, key)) setSecret(key, secrets[key]!);
+      if (!Object.hasOwn(remaining, key)) setSecret(key, secrets[key]!, scope);
     }
     throw error;
   }
 }
 
 export function saveConnectionSecret(secretKey: string, value: string): void {
-  setSecret(secretKey, value);
-  recordDeviceConnectionFingerprints(settings, Object.keys(readSecrets()), secretKey);
+  const scope = getSecretStorageScope();
+  const previousSecrets = readSecrets(scope);
+  const hadPrevious = Object.hasOwn(previousSecrets, secretKey);
+  const previousValue = previousSecrets[secretKey] ?? '';
+  const bindingsKey = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
+  const previousFingerprints = localStorage.getItem(bindingsKey);
+  try {
+    setSecret(secretKey, value, scope);
+    recordDeviceConnectionFingerprints(settings, scope, Object.keys(readSecrets(scope)), secretKey);
+  } catch (error) {
+    try {
+      if (hadPrevious) setSecret(secretKey, previousValue, scope);
+      else deleteSecret(secretKey, scope);
+    } catch { /* Best-effort rollback under storage pressure. */ }
+    try {
+      if (previousFingerprints === null) localStorage.removeItem(bindingsKey);
+      else localStorage.setItem(bindingsKey, previousFingerprints);
+    } catch { /* Best-effort rollback under storage pressure. */ }
+    throw error;
+  }
 }
 
 export function removeConnectionSecret(secretKey: string): void {
-  deleteSecret(secretKey);
-  recordDeviceConnectionFingerprints(settings);
+  const scope = getSecretStorageScope();
+  const previousSecrets = readSecrets(scope);
+  const hadPrevious = Object.hasOwn(previousSecrets, secretKey);
+  const previousValue = previousSecrets[secretKey] ?? '';
+  const bindingsKey = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
+  const previousFingerprints = localStorage.getItem(bindingsKey);
+  try {
+    deleteSecret(secretKey, scope);
+    recordDeviceConnectionFingerprints(settings, scope);
+  } catch (error) {
+    try {
+      if (hadPrevious) setSecret(secretKey, previousValue, scope);
+    } catch { /* Best-effort rollback under storage pressure. */ }
+    try {
+      if (previousFingerprints === null) localStorage.removeItem(bindingsKey);
+      else localStorage.setItem(bindingsKey, previousFingerprints);
+    } catch { /* Best-effort rollback under storage pressure. */ }
+    throw error;
+  }
 }
 
 export function importSettings(json: string, context = getStContext()): InkframeSettings {
@@ -440,13 +652,14 @@ export function importSettings(json: string, context = getStContext()): Inkframe
   const root = object(parsed, '导入配置');
   for (const key of FULL_IMPORT_REQUIRED_KEYS) {
     if (!Object.hasOwn(root, key)) {
-      throw new Error('不是完整的 Inkframe 全局配置文件；单条预设请前往「预设库」导入');
+      throw new Error('不是完整的 SceneWeave 全局配置文件；单条预设请前往「预设库」导入');
     }
   }
   assertNoSecrets(parsed);
   const validated = validateSettings(parsed);
   // Keep unsaved edits to the reactive settings isolated from the host snapshot.
-  persistSettings(structuredClone(validated), context, 'import');
-  replaceSettings(validated);
+  const scope = persistSettings(structuredClone(validated), context, 'import');
+  replaceSettings(validated, scope);
+  notifySettingsApplied(settings);
   return settings;
 }

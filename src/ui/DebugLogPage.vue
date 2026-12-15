@@ -3,30 +3,33 @@ import { computed, reactive, ref } from 'vue';
 import type { DebugLogEntry, DebugLogStatus } from '../core/types';
 import { clearDebugLogs, debugLogs, exportDebugLogs } from '../state/debugLog';
 import { InkButton, InkEmptyState, SvgIcon, useToast } from './components';
-import { copyTextToClipboard } from './uiState';
+import { copyTextToClipboard, formatSpeechEmotionLabel, formatTtsBackendLabel } from './uiState';
 
 const toast = useToast();
 
-type DebugFilter = 'all' | 'llm' | 'image' | 'error';
+type DebugFilter = 'all' | 'llm' | 'image' | 'tts' | 'error';
 const activeFilter = ref<DebugFilter>('all');
 const expandedIds = reactive<Record<string, boolean>>({});
 
 const counts = computed(() => {
   let llm = 0;
   let image = 0;
+  let tts = 0;
   let error = 0;
   for (const entry of debugLogs) {
     if (entry.kind === 'llm') llm += 1;
     if (entry.kind === 'image') image += 1;
+    if (entry.kind === 'tts') tts += 1;
     if (entry.status === 'error') error += 1;
   }
-  return { all: debugLogs.length, llm, image, error };
+  return { all: debugLogs.length, llm, image, tts, error };
 });
 
 const filterItems = computed<Array<{ id: DebugFilter; label: string; count: number }>>(() => [
   { id: 'all', label: '全部', count: counts.value.all },
   { id: 'llm', label: 'LLM 写词', count: counts.value.llm },
   { id: 'image', label: '生图', count: counts.value.image },
+  { id: 'tts', label: '语音 TTS', count: counts.value.tts },
   { id: 'error', label: '仅报错', count: counts.value.error },
 ]);
 
@@ -35,6 +38,7 @@ const filteredLogs = computed<DebugLogEntry[]>(() => {
   if (activeFilter.value === 'all') return ordered;
   if (activeFilter.value === 'llm') return ordered.filter((item) => item.kind === 'llm');
   if (activeFilter.value === 'image') return ordered.filter((item) => item.kind === 'image');
+  if (activeFilter.value === 'tts') return ordered.filter((item) => item.kind === 'tts');
   return ordered.filter((item) => item.status === 'error');
 });
 
@@ -79,6 +83,24 @@ function formatJson(value: unknown): string {
     return String(value);
   }
 }
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+const KIND_LABEL: Record<DebugLogEntry['kind'], string> = {
+  llm: 'LLM 写词',
+  image: '生图',
+  tts: '语音 TTS',
+};
+
+const KIND_CLASS: Record<DebugLogEntry['kind'], string> = {
+  llm: 'ink-badge--accent',
+  image: 'ink-badge--info',
+  tts: 'ink-badge--warning',
+};
 
 const STATUS_LABEL: Record<DebugLogStatus, string> = {
   running: '进行中',
@@ -164,9 +186,9 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
               <span class="ink-log-time">{{ formatTime(entry.timestamp) }}</span>
               <span
                 class="ink-badge"
-                :class="entry.kind === 'llm' ? 'ink-badge--accent' : 'ink-badge--info'"
+                :class="KIND_CLASS[entry.kind]"
               >
-                {{ entry.kind === 'llm' ? 'LLM 写词' : '生图' }}
+                {{ KIND_LABEL[entry.kind] }}
               </span>
               <span class="ink-badge" :class="STATUS_CLASS[entry.status]">
                 {{ STATUS_LABEL[entry.status] }}
@@ -316,6 +338,60 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             <div v-if="entry.imageDetail.errorRaw" class="ink-detail-block">
               <span class="ink-detail-label">报错原文 (errorRaw)</span>
               <pre class="ink-code-block">{{ entry.imageDetail.errorRaw }}</pre>
+            </div>
+          </template>
+
+          <!-- Stage 3: TTS Detail -->
+          <template v-else-if="entry.kind === 'tts' && entry.ttsDetail">
+            <div class="ink-kv-grid">
+              <div class="ink-kv-item">
+                <span class="ink-kv-label">TTS 后端</span>
+                <span class="ink-kv-value">
+                  {{ formatTtsBackendLabel(entry.ttsDetail.backendType) }}
+                </span>
+              </div>
+              <div class="ink-kv-item">
+                <span class="ink-kv-label">语音方案 ID</span>
+                <span class="ink-kv-value">{{ entry.ttsDetail.profileId }}</span>
+              </div>
+              <div class="ink-kv-item">
+                <span class="ink-kv-label">情绪</span>
+                <span class="ink-kv-value">
+                  {{ formatSpeechEmotionLabel(entry.ttsDetail.emotion) }}
+                </span>
+              </div>
+              <div class="ink-kv-item">
+                <span class="ink-kv-label">合成文本长度</span>
+                <span class="ink-kv-value">{{ entry.ttsDetail.textLength }} 字</span>
+              </div>
+              <div v-if="entry.ttsDetail.segmentId" class="ink-kv-item">
+                <span class="ink-kv-label">片段 ID</span>
+                <span class="ink-kv-value">{{ entry.ttsDetail.segmentId }}</span>
+              </div>
+              <div v-if="entry.ttsDetail.extension" class="ink-kv-item">
+                <span class="ink-kv-label">音频格式</span>
+                <span class="ink-kv-value">{{ entry.ttsDetail.extension.toUpperCase() }}</span>
+              </div>
+              <div v-if="entry.ttsDetail.byteLength !== undefined" class="ink-kv-item">
+                <span class="ink-kv-label">音频大小</span>
+                <span class="ink-kv-value">{{ formatBytes(entry.ttsDetail.byteLength) }}</span>
+              </div>
+              <div v-if="entry.ttsDetail.storage" class="ink-kv-item">
+                <span class="ink-kv-label">存储位置</span>
+                <span class="ink-kv-value">
+                  {{ entry.ttsDetail.storage === 'server' ? '服务端落盘' : '本机缓存' }}
+                </span>
+              </div>
+            </div>
+
+            <div
+              v-if="entry.ttsDetail.warning"
+              class="ink-callout ink-callout--warning"
+            >
+              <SvgIcon name="alert" :size="14" class="ink-callout-icon" />
+              <div class="ink-callout-body">
+                <span>{{ entry.ttsDetail.warning }}</span>
+              </div>
             </div>
           </template>
         </div>

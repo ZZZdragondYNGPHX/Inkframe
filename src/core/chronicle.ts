@@ -1,12 +1,14 @@
-import { isServerImagePath } from '../st/files';
+import { bytesToBase64, isServerAudioPath, isServerImagePath } from '../st/files';
 import { getMessageBucket, getSwipeId } from '../st/storage';
 import type { STMessage } from '../st/types';
 import { sanitizeSecrets } from '../state/secrets';
 import { collectValidBranchEvents, resolveVisibleAnchor } from './continuity';
+import { computeVoiceSourceHash } from './voiceScript';
 import { escapeMarkup, isInlineRaster, loadStoryboardImage, renderStoryboardSvg, storyboardImageSize } from './storyboard';
 import { BUILTIN_TEXT_CLEAN_PRESETS, cleanMessageText } from './textCleaner';
 import type {
-  CharacterCard, ChronicleChapter, ChronicleConfig, ImageDimensions, StoryboardPage, SwipeInkframeBucket, TextCleaningConfig, VisualEvent,
+  AudioCandidate, CharacterCard, ChronicleChapter, ChronicleConfig, ImageDimensions, SpeechEmotion, SpeechSegmentKind,
+  StoryboardPage, SwipeInkframeBucket, TextCleaningConfig, VisualEvent, VoiceScript,
 } from './types';
 
 export interface ChronicleIllustration {
@@ -32,6 +34,24 @@ export interface ChronicleStoryboard extends StoryboardPage {
   staleOverlayIds: string[];
 }
 
+export interface ChronicleAudioSegment {
+  messageId: number;
+  swipeId: string;
+  segmentId: string;
+  candidateId: string;
+  index: number;
+  kind: SpeechSegmentKind;
+  speaker: string;
+  emotion: SpeechEmotion;
+  text: string;
+  storage: 'server' | 'cache';
+  path?: string;
+  cacheKey?: string;
+  mimeType: AudioCandidate['mimeType'];
+  durationMs?: number;
+  byteLength: number;
+}
+
 export interface ChronicleEntry {
   messageId: number;
   swipeId: string;
@@ -42,6 +62,7 @@ export interface ChronicleEntry {
   /** Standalone plates only. Storyboard sources remain in book.illustrations and the character index. */
   illustrations: ChronicleIllustration[];
   storyboards: ChronicleStoryboard[];
+  audioSegments: ChronicleAudioSegment[];
   milestones: string[];
 }
 
@@ -53,6 +74,7 @@ export interface ChronicleBook {
   fontSize: number;
   entries: ChronicleEntry[];
   chapters: ChronicleChapter[];
+  audioSegments: ChronicleAudioSegment[];
   illustrations: ChronicleIllustration[];
   charactersIndex: Record<string, ChronicleIllustration[]>;
   stats: {
@@ -60,6 +82,8 @@ export interface ChronicleBook {
     wordCount: number;
     illustrationCount: number;
     storyboardCount: number;
+    audioSegmentCount: number;
+    serverAudioCount: number;
     orphanedCount: number;
     missingCount: number;
     pendingCount: number;
@@ -143,6 +167,23 @@ function milestone(event: VisualEvent): string {
 const defaultCleaning = BUILTIN_TEXT_CLEAN_PRESETS.find(p => p.id === 'preset-deep-cot');
 const safeFontSize = (value?: number) => value && Number.isFinite(value) ? Math.max(14, Math.min(32, Math.round(value))) : 19;
 
+function selectedAudio(voice: VoiceScript, messageId: number, swipeId: string): ChronicleAudioSegment[] {
+  const result: ChronicleAudioSegment[] = [];
+  for (const segment of voice.segments) {
+    if (!segment.selectedCandidateId?.trim()) continue;
+    const candidate = segment.candidates.find(c => c.id === segment.selectedCandidateId);
+    if (!candidate) continue;
+    const { storage, path, cacheKey, mimeType, durationMs, byteLength } = candidate;
+    if (storage === 'server') {
+      if (!path || !isServerAudioPath(path)) continue;
+    } else if (storage !== 'cache' || typeof cacheKey !== 'string' || !cacheKey.trim()) continue;
+    result.push({ messageId, swipeId, segmentId: segment.id, candidateId: candidate.id, index: segment.index,
+      kind: segment.kind, speaker: segment.speaker, emotion: segment.emotion, text: segment.spokenText,
+      storage, ...(storage === 'server' ? { path } : { cacheKey }), mimeType, durationMs, byteLength });
+  }
+  return result.sort((a, b) => a.index - b.index);
+}
+
 export function buildChronicleBook(chat: readonly STMessage[], options: BuildChronicleOptions = {}): ChronicleBook {
   const { config = {}, textCleaning = defaultCleaning, characters } = options;
   const { eventsByMessage } = collectValidBranchEvents(chat, { textCleaning, characters });
@@ -156,6 +197,9 @@ export function buildChronicleBook(chat: readonly STMessage[], options: BuildChr
     if (message.is_system && !options.includeSystem) return;
     const swipeId = getSwipeId(message);
     const bucket = getMessageBucket(message, swipeId);
+    const voice = bucket?.voice;
+    const audioSegments = voice && voice.sourceHash === computeVoiceSourceHash(message, textCleaning)
+      ? selectedAudio(voice, messageId, swipeId) : [];
     const clean = cleanMessageText(message.mes, textCleaning);
     const paragraphs = clean.cleanedText ? clean.cleanedText.split(paragraphBreak) : [];
     const selected: ChronicleIllustration[] = [];
@@ -200,15 +244,17 @@ export function buildChronicleBook(chat: readonly STMessage[], options: BuildChr
     entries.push({ messageId, swipeId, chapterId: chapters.at(-1)!.id,
       speaker: message.name || (message.is_user ? '我' : message.is_system ? '系统' : '旁白'),
       isUser: !!message.is_user, paragraphs, illustrations: selected.filter(item => !item.storyboardId),
-      storyboards, milestones: [...new Set(events.map(milestone))] });
+      storyboards, audioSegments, milestones: [...new Set(events.map(milestone))] });
   });
 
   const orphanedCount = illustrations.filter(item => item.orphaned).length;
+  const audioSegments = entries.flatMap(entry => entry.audioSegments);
   return {
     title: config.bookTitle?.trim() || '插画编年史', authorNote: config.authorNote, coverImage: config.coverImage,
     readingTheme: config.readingTheme ?? 'paper', fontSize: safeFontSize(config.fontSize),
-    chapters, entries, illustrations, charactersIndex,
+    chapters, entries, illustrations, charactersIndex, audioSegments,
     stats: { messageCount: entries.length, wordCount, illustrationCount: illustrations.length, storyboardCount,
+      audioSegmentCount: audioSegments.length, serverAudioCount: audioSegments.filter(s => s.storage === 'server').length,
       orphanedCount, missingCount, pendingCount: orphanedCount + missingCount },
   };
 }
@@ -219,6 +265,8 @@ export interface ChronicleExportOptions {
   /** Inclusive original ST message ids. */
   messageRange?: { start: number; end: number };
   redactNames?: Record<string, string>;
+  includeAudio?: boolean;
+  fetchAudio?: (path: string, signal?: AbortSignal) => Promise<{ bytes: Uint8Array; mimeType?: string }>;
   maxDimension?: number;
   resolveImageDataUrl?: (path: string, options: { stripMetadata: boolean; maxDimension: number }) => Promise<string> | string;
 }
@@ -226,9 +274,18 @@ export interface ChronicleExportOptions {
 function exportScope(book: ChronicleBook, options: ChronicleExportOptions) {
   const share = options.mode === 'share';
   const { chapterIds, messageRange } = options;
-  const entries = share ? book.entries.filter(e =>
+  const inRange = (e: ChronicleEntry) =>
     (!chapterIds || chapterIds.includes(e.chapterId)) &&
-    (!messageRange || (e.messageId >= messageRange.start && e.messageId <= messageRange.end))) : book.entries;
+    (!messageRange || (e.messageId >= messageRange.start && e.messageId <= messageRange.end));
+  const entries = share ? book.entries.filter(inRange) : book.entries;
+  function* audioFor(entry: ChronicleEntry) {
+    if (options.includeAudio !== true || !inRange(entry)) return;
+    for (const segment of entry.audioSegments) {
+      if (segment.storage === 'server' && segment.path && isServerAudioPath(segment.path)) {
+        yield { segment, path: segment.path };
+      }
+    }
+  }
   const active = new Set(entries.map(e => e.chapterId));
   const included = new Set(entries.map(entry => entry.messageId));
   const chapters = book.chapters.filter(c => active.has(c.id)).map((chapter, i) =>
@@ -236,19 +293,35 @@ function exportScope(book: ChronicleBook, options: ChronicleExportOptions) {
   const maxDimension = Math.min(4096, Math.floor(options.maxDimension ?? (share ? 1440 : 4096)));
   if (!(maxDimension > 0)) throw new RangeError('插画最大边长无效');
   const cover = !share && book.coverImage && isServerImagePath(book.coverImage) ? book.coverImage : undefined;
-  return { entries, chapters, cover, share, maxDimension };
+  return { entries, chapters, cover, share, maxDimension, audioFor };
 }
 
-/** Estimated bytes in the resulting HTML, counting one encoded raster per distinct source per SVG. */
-export function estimateChronicleExportSize(book: ChronicleBook, options: ChronicleExportOptions = {}): number {
-  const { entries, cover, share, maxDimension } = exportScope(book, options);
+export interface ChronicleExportEstimate {
+  bytes: number;
+  audioCount: number;
+  /** Estimated Base64 bytes for distinct server files, excluding markup. */
+  audioBytes: number;
+}
+
+/** Returns total HTML bytes by default. Pass details: true for the audio breakdown. */
+export function estimateChronicleExportSize(book: ChronicleBook, options: ChronicleExportOptions & { details: true }): ChronicleExportEstimate;
+export function estimateChronicleExportSize(book: ChronicleBook, options?: ChronicleExportOptions): number;
+export function estimateChronicleExportSize(book: ChronicleBook, options: ChronicleExportOptions & { details?: boolean } = {}) {
+  const { entries, cover, share, maxDimension, audioFor } = exportScope(book, options);
   const rasterBytes = ({ width, height }: ImageDimensions = { width: 1024, height: 1536 }) => {
     const scale = Math.min(1, maxDimension / Math.max(width, height));
     return width * height * scale ** 2 * (share ? .32 : 1.65) * 4 / 3;
   };
   let bytes = 12500 + (cover ? rasterBytes() : 0);
+  const files = new Set<string>();
+  let rawAudioBytes = 0;
   const encoder = new TextEncoder();
   for (const entry of entries) {
+    for (const { segment, path } of audioFor(entry)) {
+      if (files.has(path)) continue;
+      files.add(path);
+      if (Number.isFinite(segment.byteLength) && segment.byteLength > 0) rawAudioBytes += segment.byteLength;
+    }
     bytes += 200 + encoder.encode(entry.paragraphs.join('\n')).length;
     for (const plate of entry.illustrations) bytes += rasterBytes(plate.imageSize) + 250;
     for (const page of entry.storyboards) {
@@ -257,7 +330,9 @@ export function estimateChronicleExportSize(book: ChronicleBook, options: Chroni
       for (const size of images.values()) bytes += rasterBytes(size);
     }
   }
-  return Math.ceil(bytes);
+  const audioBytes = Math.ceil(rawAudioBytes * 4 / 3);
+  bytes = Math.ceil(bytes) + audioBytes;
+  return options.details ? { bytes, audioCount: files.size, audioBytes } : bytes;
 }
 
 async function encodeIllustration(path: string, { stripMetadata, maxDimension }: { stripMetadata: boolean; maxDimension: number }) {
@@ -297,7 +372,7 @@ function nameReplacer(names: Record<string, string> = {}) {
 function exportText(options: ChronicleExportOptions) {
   const rename = nameReplacer(options.mode === 'share' ? options.redactNames : undefined);
   // Chat prose can contain pasted request fragments outside a well-formed JSON document.
-  const field = /(?<![\w-])["']?(?:authorization|(?:x[_-]?)?api[_-]?key|(?:positive|negative|base|nl)?[_-]?prompt|seed)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'<>;,，。}\]]+)/gi;
+  const field = /(?<![\w-])["']?(?:authorization|(?:x[_-]?)?api[_-]?key|(?:positive|negative|base|nl)?[_-]?prompt|(?:modelOr)?workflow|seed)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'<>;,，。}\]]+)/gi;
   return (value: string) => {
     const safe = sanitizeSecrets(value);
     const renamed = rename(safe);
@@ -308,17 +383,53 @@ function exportText(options: ChronicleExportOptions) {
 
 export function formatChronicleExportFilename(book: Pick<ChronicleBook, 'title'>, options: ChronicleExportOptions = {}): string {
   const title = exportText(options)(book.title).trim().replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, '_');
-  const name = Array.from(title).slice(0, 48).join('').replace(/[. ]+$/, '') || 'inkframe-chronicle';
+  const name = Array.from(title).slice(0, 48).join('').replace(/[. ]+$/, '') || 'sceneweave-chronicle';
   const safe = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? '_' + name : name;
   return options.mode === 'share' ? `${safe}-分享版.html` : `${safe}.html`;
 }
 
+async function fetchServerAudio(path: string, signal?: AbortSignal) {
+  const response = await fetch(path, { signal, redirect: 'error' });
+  if (!response.ok) throw new Error('配音读取失败');
+  return { bytes: new Uint8Array(await response.arrayBuffer()), mimeType: response.headers.get('Content-Type') ?? undefined };
+}
+
+const emotionLabels: Record<SpeechEmotion, string> = {
+  neutral: '平静', happy: '开心', sad: '悲伤', angry: '生气', fear: '害怕',
+  whisper: '低语', excited: '兴奋', tender: '温柔', sarcastic: '讽刺',
+};
+
 export async function exportChronicleHtml(book: ChronicleBook, options: ChronicleExportOptions = {}): Promise<string> {
-  const { entries, chapters, cover, share, maxDimension } = exportScope(book, options);
+  const { entries, chapters, cover, share, maxDimension, audioFor } = exportScope(book, options);
   const redact = exportText(options);
   const text = (value: string) => escapeMarkup(redact(value));
   const resolve = options.resolveImageDataUrl ?? encodeIllustration;
   const images = new Map<string, string>();
+  const fetchAudio = options.fetchAudio ?? fetchServerAudio;
+  // Only the first player carries the bytes. Later occurrences refer to its generated id.
+  const audioIds = new Map<string, string | null>();
+  let failedAudio = 0;
+  async function audioSource(path: string, fallback: AudioCandidate['mimeType']): Promise<string | null> {
+    const existing = audioIds.get(path);
+    if (existing !== undefined) return existing && `data-source="${existing}"`;
+    try {
+      const { bytes, mimeType } = await fetchAudio(path);
+      const supplied = mimeType?.split(';')[0]?.trim().toLowerCase();
+      const mime = !supplied || supplied === 'application/octet-stream' ? fallback : supplied;
+      if (!bytes.length || !/^audio\/(?:mpeg|mp3|ogg|opus|wav|wave|x-wav|mp4|aac)$/.test(mime)) {
+        throw new Error('配音内容或格式无效');
+      }
+      const id = `voice-${audioIds.size}`;
+      const src = `data:${mime};base64,${bytesToBase64(bytes)}`;
+      audioIds.set(path, id);
+      return `id="${id}" src="${src}"`;
+    } catch {
+      audioIds.set(path, null);
+      failedAudio++;
+      return null;
+    }
+  }
+
   async function inline(path: string): Promise<string> {
     const existing = images.get(path);
     if (existing) return existing;
@@ -392,6 +503,15 @@ export async function exportChronicleHtml(book: ChronicleBook, options: Chronicl
       body.push(`<p>${text(paragraph)}</p>`, ...(figures.get(index) ?? []));
     });
     body.push(...(figures.get(-1) ?? []));
+    for (const { segment, path } of audioFor(entry)) {
+      const source = await audioSource(path, segment.mimeType);
+      if (!source) continue;
+      const name = text(segment.speaker);
+      const speaker = name === 'narrator' ? '旁白' : name;
+      const emotion = Object.hasOwn(emotionLabels, segment.emotion) ? emotionLabels[segment.emotion] : emotionLabels.neutral;
+      body.push(`<div class="voice"><b>${speaker} · ${emotion}</b><span>${text(segment.text)}</span>` +
+        `<audio controls preload="none" ${source} aria-label="${speaker}配音"></audio></div>`);
+    }
     if (!share && entry.milestones.length) body.push(`<aside>${entry.milestones.map(text).join(' · ')}</aside>`);
     body.push('</article>');
   }
@@ -401,12 +521,15 @@ export async function exportChronicleHtml(book: ChronicleBook, options: Chronicl
   const people = [...cast].map(([name, id]) => `<option value="${id}">${escapeMarkup(name)}</option>`).join('');
   const front = cover ? `<img class="cover" fetchpriority="high" src="${await inline(cover)}" alt="封面">` : '';
   const note = !share && book.authorNote ? `<p>${text(book.authorNote)}</p>` : '';
+  const hasAudio = audioIds.size > failedAudio;
+  const playback = hasAudio ? '<button id="play-page" aria-pressed="false" data-stop="停止配音">连播本页配音</button>' : '';
+  const skipped = failedAudio ? `<aside>已跳过 ${failedAudio} 个无法读取的配音文件。</aside>` : '';
   const theme = book.readingTheme === 'ink' || book.readingTheme === 'sepia' ? book.readingTheme : 'paper';
   const nonce = crypto.getRandomValues(new Uint32Array(4)).join('');
   return `<!doctype html>
 <html lang="zh-CN" data-theme="${theme}" style="--size:${safeFontSize(book.fontSize)}px">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; ${hasAudio ? 'media-src data:; ' : ''}style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'">
 <title>${title}</title><style>${readerCss}</style></head>
 <body>
 <a class="skip" href="#story">跳到正文</a>
@@ -414,9 +537,9 @@ export async function exportChronicleHtml(book: ChronicleBook, options: Chronicl
 <a href="#contents">目录</a><button id="mode" aria-pressed="false">逐镜</button>
 <select id="theme" aria-label="纸张主题"><option value="paper">暖纸</option><option value="ink">暗墨</option><option value="sepia">羊皮纸</option></select>
 <button id="smaller" aria-label="减小字号">字−</button><button id="larger" aria-label="增大字号">字＋</button>
-<select id="cast" aria-label="筛选角色"><option value="">全部角色</option>${people}</select>
+<select id="cast" aria-label="筛选角色"><option value="">全部角色</option>${people}</select>${playback}
 </nav>
-<main><header id="contents">${front}<h1>${title}</h1>${note}<nav aria-label="章节目录">${contents}</nav></header>
+<main><header id="contents">${front}<h1>${title}</h1>${note}${skipped}<nav aria-label="章节目录">${contents}</nav></header>
 <div id="steps" hidden><button id="prev">上一镜</button><output id="position" aria-live="polite"></output><button id="next">下一镜</button></div>
 <section id="story" aria-label="正文">${body.join('') || '<p>选定范围内没有正文。</p>'}</section>
 </main>
@@ -441,6 +564,9 @@ article{padding:1.8em 0;border-top:1px solid var(--rule)}
 article header{display:flex;align-items:baseline;justify-content:space-between;gap:1em;color:var(--seal)}
 article header span,aside,figcaption{font-size:.82em;color:var(--muted)}
 article header span{white-space:nowrap}
+.voice{margin:.9em 0;padding-left:1em;border-left:2px solid var(--rule);font-size:.88em;line-height:1.6}
+.voice b{color:var(--seal);margin-right:.7em}
+.voice audio{display:block;width:100%;margin-top:.45em;height:42px}
 p{white-space:pre-wrap;margin:.8em 0}
 figure{margin:1.5em 0;text-align:center}
 figure img,figure svg,.cover{display:block;height:auto;max-width:100%;margin:auto;box-shadow:0 .4em 1.3em #211a1417}
@@ -470,14 +596,17 @@ dialog{max-width:100vw;max-height:100dvh;overscroll-behavior:contain;background:
 dialog::backdrop{background:#090906e0}
 dialog button{position:sticky;top:0;float:right;font:15px system-ui}
 dialog :is(img,svg){display:block;clear:both;max-width:100%;height:auto}
+@media(max-width:760px){:root:has(#play-page){scroll-padding-top:7rem}}
 @media(max-width:540px){
   :root{scroll-padding-top:7rem}
   #tools{display:grid;grid-template-columns:1fr 1fr 1.5fr;gap:.3rem}
   #tools>*{min-width:0;max-width:none;width:100%;text-align:center;padding:.35rem .52rem}
+  #play-page{grid-column:1/-1}
+  :root:has(#play-page){scroll-padding-top:10rem}
 }
 `;
 
-// This script is constant. Chapter links, typed text and raster URLs live exclusively in the static markup.
+// This script is constant. All book text and media URLs live exclusively in the static markup.
 const readerScript = `
 (() => {
   const byId = id => document.getElementById(id);
@@ -491,14 +620,14 @@ const readerScript = `
   let film = false, index = 0, active = shots, restorePanel, source;
   function preferences() {
     try {
-      localStorage.setItem('inkframe-reader-theme', root.dataset.theme);
-      localStorage.setItem('inkframe-reader-size', root.style.getPropertyValue('--size'));
+      localStorage.setItem('sceneweave-reader-theme', root.dataset.theme);
+      localStorage.setItem('sceneweave-reader-size', root.style.getPropertyValue('--size'));
     } catch {}
   }
   try {
-    const saved = localStorage.getItem('inkframe-reader-theme');
+    const saved = localStorage.getItem('sceneweave-reader-theme') ?? localStorage.getItem('inkframe-reader-theme');
     if (['ink','paper','sepia'].includes(saved)) root.dataset.theme = saved;
-    const size = parseInt(localStorage.getItem('inkframe-reader-size'), 10);
+    const size = parseInt(localStorage.getItem('sceneweave-reader-size') ?? localStorage.getItem('inkframe-reader-size'), 10);
     if (size >= 14 && size <= 32) root.style.setProperty('--size', size + 'px');
   } catch {}
   theme.value = root.dataset.theme;
@@ -510,6 +639,54 @@ const readerScript = `
   }
   byId('larger').onclick = () => resize(2);
   byId('smaller').onclick = () => resize(-2);
+
+  const playPage = byId('play-page');
+  let resetPlayback;
+  if (playPage) {
+    const tracks = Array.from(document.querySelectorAll('#story audio'));
+    const label = playPage.textContent;
+    const visible = track => !track.closest('article').hidden;
+    let current, queue;
+    function select(track) {
+      if (current && current !== track) current.pause();
+      current = track;
+      playPage.textContent = track ? playPage.dataset.stop : label;
+      playPage.setAttribute('aria-pressed', String(!!track));
+    }
+    function stop() {
+      queue = null;
+      if (current) current.currentTime = 0;
+      select(null);
+    }
+    function advance() {
+      const run = queue;
+      const track = run && run.shift();
+      if (!track) return stop();
+      select(track);
+      track.currentTime = 0;
+      track.play().catch(error => {
+        if (queue !== run || current !== track) return;
+        if (error.name === 'NotSupportedError') advance();
+        else stop();
+      });
+    }
+    for (const track of tracks) {
+      if (track.dataset.source) track.src = byId(track.dataset.source).src;
+      track.onplay = () => {
+        if (!track.paused && track !== current) { queue = null; select(track); }
+      };
+      track.onended = track.onerror = () => { if (track === current) advance(); };
+    }
+    playPage.onclick = () => {
+      if (current) return stop();
+      queue = tracks.filter(visible);
+      advance();
+    };
+    resetPlayback = () => {
+      if (current) stop();
+      playPage.disabled = !tracks.some(visible);
+    };
+  }
 
   function show() {
     if (restorePanel) { restorePanel(); restorePanel = null; }
@@ -523,6 +700,7 @@ const readerScript = `
     for (const article of document.querySelectorAll('article')) {
       article.hidden = (film || !!cast.value) && !article.querySelector('figure:not([hidden])');
     }
+    if (resetPlayback) resetPlayback();
     if (!film) return;
     if (current.panel) {
       const svg = current.panel.ownerSVGElement;
@@ -567,7 +745,7 @@ const readerScript = `
   byId('prev').onclick = () => move(-1);
   byId('next').onclick = () => move(1);
   document.addEventListener('keydown', e => {
-    if (!film || zoom.open || e.target.tagName === 'SELECT' || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!film || zoom.open || e.target.matches('select,audio') || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       move(e.key === 'ArrowLeft' ? -1 : 1);

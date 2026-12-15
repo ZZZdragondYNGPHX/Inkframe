@@ -137,7 +137,7 @@ export function buildCritiquePredicates(annotation: SentenceAnnotation, options:
   return items;
 }
 
-const VISION_SYSTEM_PROMPT = `你是 Inkframe 视觉连续性审核员。请对照给定插画与「原子视觉核查清单」，逐项客观判断画面是否符合剧情事实。
+const VISION_SYSTEM_PROMPT = `你是 SceneWeave 视觉连续性审核员。请对照给定插画与「原子视觉核查清单」，逐项客观判断画面是否符合剧情事实。
 规则：
 1. 严格区分四种结论：pass（画面明确符合）、fail（画面明确冲突或缺失）、not_visible（因构图裁切或遮挡无法判断）、uncertain（模糊难以确认）。
 2. 若前置条件未满足（例如主体不在画面内），后续依赖该主体的细节必须判为 not_visible，禁止编造错误。

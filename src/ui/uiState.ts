@@ -3,7 +3,9 @@ import {
   BACKEND_TYPES,
   WORKFLOW_MODES,
   type BackendType,
+  type SpeechEmotion,
   type StyleModeScope,
+  type TtsBackendType,
   type WorkflowMode,
 } from '../core/types';
 import type { IconName } from './components';
@@ -20,6 +22,29 @@ export function formatBackendLabel(backend: BackendType): string {
   if (backend === 'nai') return 'NovelAI';
   if (backend === 'openai') return 'OpenAI 兼容';
   return 'ComfyUI';
+}
+
+export function formatTtsBackendLabel(backend: TtsBackendType): string {
+  if (backend === 'openai_tts') return 'OpenAI 兼容 TTS';
+  if (backend === 'fish_audio') return 'Fish Audio';
+  if (backend === 'minimax') return 'MiniMax Speech';
+  return 'GPT-SoVITS';
+}
+
+const SPEECH_EMOTION_LABELS: Record<SpeechEmotion, string> = {
+  neutral: '中性',
+  happy: '开心',
+  sad: '悲伤',
+  angry: '愤怒',
+  fear: '恐惧',
+  whisper: '低语',
+  excited: '激动',
+  tender: '温柔',
+  sarcastic: '讽刺',
+};
+
+export function formatSpeechEmotionLabel(emotion: SpeechEmotion): string {
+  return SPEECH_EMOTION_LABELS[emotion] ?? emotion;
 }
 
 export function formatWorkflowModeLabel(mode: WorkflowMode): string {
@@ -47,6 +72,7 @@ export function isStyleModeScope(value: unknown): value is StyleModeScope {
 export type SettingsTabId =
   | 'connections'
   | 'profiles'
+  | 'voice'
   | 'presets'
   | 'characters'
   | 'continuity'
@@ -64,6 +90,7 @@ export interface SettingsNavItem {
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: 'connections', label: 'API 连接', icon: 'link' },
   { id: 'profiles', label: '模型方案', icon: 'layers' },
+  { id: 'voice', label: '语音配音', icon: 'headphones' },
   { id: 'presets', label: '预设库', icon: 'palette' },
   { id: 'characters', label: '角色卡', icon: 'user' },
   { id: 'continuity', label: '视觉账本', icon: 'git-branch' },

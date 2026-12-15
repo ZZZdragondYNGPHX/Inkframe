@@ -21,13 +21,13 @@ export interface SharedTagCleanRule {
 }
 export interface TagCleanSyncPayload {
   version: 1;
-  source: 'inkframe' | 'chronoweave';
+  source: 'sceneweave' | 'inkframe' | 'chronoweave';
   updatedAt: number;
   stripInvisibleChars: boolean;
   rules: SharedTagCleanRule[];
 }
 export interface TagCleanBridgePlugin {
-  id: 'inkframe' | 'chronoweave';
+  id: TagCleanSyncPayload['source'];
   displayName: string;
   exportRules(): TagCleanSyncPayload;
   importRules(payload: TagCleanSyncPayload): Promise<{ count: number }> | { count: number };
@@ -82,11 +82,12 @@ export function fromSharedTagCleanRules(rules: SharedTagCleanRule[]): TextCleanR
 }
 function validatePayload(payload: TagCleanSyncPayload): void {
   assertNoSecrets(payload);
-  if (!isObject(payload) || payload.version !== 1 || !['inkframe', 'chronoweave'].includes(payload.source)
+  if (!isObject(payload) || payload.version !== 1 || !['sceneweave', 'inkframe', 'chronoweave'].includes(payload.source)
     || typeof payload.updatedAt !== 'number' || !Number.isFinite(payload.updatedAt)
     || typeof payload.stripInvisibleChars !== 'boolean' || !Array.isArray(payload.rules)) throw new Error('标签清洗同步数据格式无效');
 }
 function exportRules(): TagCleanSyncPayload {
+  // Older ChronoWeave versions only accept the original source ID.
   const payload: TagCleanSyncPayload = { version: 1, source: 'inkframe', updatedAt: Date.now(),
     stripInvisibleChars: settings.textCleaning.stripInvisibleChars, rules: toSharedTagCleanRules(settings.textCleaning.rules) };
   assertNoSecrets(payload);
@@ -104,11 +105,14 @@ function importRules(payload: TagCleanSyncPayload): { count: number } {
 export function registerInkframeTagCleanBridge(): () => void {
   const registry = bridge() ?? {};
   (globalThis as RecordValue)[TAG_CLEAN_BRIDGE_KEY] = registry;
-  const plugin: TagCleanBridgePlugin = { id: 'inkframe', displayName: 'Inkframe', exportRules, importRules };
-  registry.inkframe = plugin;
+  const plugin: TagCleanBridgePlugin = { id: 'sceneweave', displayName: 'SceneWeave', exportRules, importRules };
+  const legacy: TagCleanBridgePlugin = { ...plugin, id: 'inkframe' };
+  registry.sceneweave = plugin;
+  registry.inkframe = legacy;
   return () => {
     const current = bridge();
-    if (current?.inkframe === plugin) delete current.inkframe;
+    if (current?.sceneweave === plugin) delete current.sceneweave;
+    if (current?.inkframe === legacy) delete current.inkframe;
   };
 }
 export function detectChronoWeavePeer(): { available: boolean; mode: 'bridge' | 'settings' | 'none' } {

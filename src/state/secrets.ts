@@ -1,4 +1,27 @@
-const STORAGE_KEY = 'inkframe_secrets_v1';
+import { tryGetStContext } from '../st/context';
+import type { STAccountStorage } from '../st/types';
+
+const STORAGE_KEY = 'sceneweave_secrets_v1';
+const LEGACY_STORAGE_KEY = 'inkframe_secrets_v1';
+const SCOPE_KEY = 'sceneweave_secret_scope_v1';
+const LEGACY_SCOPE_KEY = 'inkframe_secret_scope_v1';
+
+export function getSecretStorageScope(...args: [storage?: STAccountStorage | null]): string | undefined {
+  const storage = args.length === 0 ? tryGetStContext()?.accountStorage : args[0];
+  if (!storage) return undefined;
+  let scope = storage.getItem(SCOPE_KEY)?.trim();
+  if (!scope) {
+    scope = storage.getItem(LEGACY_SCOPE_KEY)?.trim() || crypto.randomUUID();
+    storage.setItem(SCOPE_KEY, scope);
+  }
+  return scope;
+}
+
+export function scopedLocalStorageKey(base: string, ...args: [scope?: string]): string {
+  const scope = args.length === 0 ? getSecretStorageScope() : args[0];
+  return scope ? base + ':' + encodeURIComponent(scope) : base;
+}
+
 const sensitiveKeyPattern = '(?:(?:[a-z0-9]+[_-])*(?:(?:api|subscription|private|secret|access|auth)[_-]?key|(?:auth|access|refresh|id)[_-]?token|auth[_-]?value|proxy[_-]?password|password|passwd|client[_-]?secret|secrets?)|authorization|token|cookie|set[_-]?cookie)';
 const sensitiveKey = new RegExp(`^${sensitiveKeyPattern}$`, 'i');
 const sensitiveText = new RegExp(`(?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}["']?\\s*[:=]`, 'i');
@@ -16,21 +39,27 @@ const queryCredential = new RegExp(`(${queryPrefix})[^&#\\s"'<>]+`, 'gi');
 const urlCredential = new RegExp(`https?:\\/\\/[^/@\\s]+@|${queryPrefix}`, 'i');
 const bearerOrTokenCredential = /\bBearer\s+[^\s"'<>;,}]+|\b(?:sk|pst)-[A-Za-z0-9_.-]+/i;
 
-export function readSecrets(): Record<string, string> {
-  const raw = localStorage.getItem(STORAGE_KEY);
+export function readSecrets(...args: [scope?: string]): Record<string, string> {
+  const scope = args.length === 0 ? getSecretStorageScope() : args[0];
+  const raw = localStorage.getItem(scopedLocalStorageKey(STORAGE_KEY, scope))
+    ?? localStorage.getItem(scopedLocalStorageKey(LEGACY_STORAGE_KEY, scope));
   if (raw === null) return {};
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some(value => typeof value !== 'string')) throw new Error('本地密钥库格式无效');
   return parsed as Record<string, string>;
 }
 export function getSecret(connectionId: string): string { return readSecrets()[connectionId] ?? ''; }
-export function setSecret(connectionId: string, value: string): void {
-  const secrets = readSecrets();
+export function setSecret(connectionId: string, value: string, ...args: [scope?: string]): void {
+  const scope = args.length === 0 ? getSecretStorageScope() : args[0];
+  const secrets = readSecrets(scope);
   if (value.trim()) Object.defineProperty(secrets, connectionId, { value: value.trim(), enumerable: true, configurable: true, writable: true });
   else delete secrets[connectionId];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(secrets));
+  localStorage.setItem(scopedLocalStorageKey(STORAGE_KEY, scope), JSON.stringify(secrets));
 }
-export function deleteSecret(connectionId: string): void { setSecret(connectionId, ''); }
+export function deleteSecret(connectionId: string, ...args: [scope?: string]): void {
+  if (args.length === 0) setSecret(connectionId, '');
+  else setSecret(connectionId, '', args[0]);
+}
 export function isSecretField(key: string): boolean { return sensitiveKey.test(key); }
 export function containsSecretText(text: string): boolean {
   const decoded = text.replace(/\\u([a-f0-9]{4})/gi, (_match, code: string) => String.fromCharCode(parseInt(code, 16))).replace(/\\(["'])/g, '$1');

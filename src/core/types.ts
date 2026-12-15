@@ -1,5 +1,5 @@
 /**
- * Inkframe authoritative domain models & cross-module contracts.
+ * SceneWeave authoritative domain models & cross-module contracts.
  * Pure TypeScript definitions with zero DOM / SillyTavern runtime dependencies.
  */
 
@@ -13,6 +13,17 @@ export type WorkflowMode = typeof WORKFLOW_MODES[number];
 export type StyleModeScope = 'all' | WorkflowMode;
 export type PromptMode = 'tags' | 'hybrid' | 'natural';
 export type SizePreset = 'portrait' | 'landscape' | 'square' | 'custom';
+
+export const TTS_BACKEND_TYPES = ['openai_tts', 'fish_audio', 'minimax', 'gptsovits'] as const;
+export type TtsBackendType = typeof TTS_BACKEND_TYPES[number];
+export const SPEECH_EMOTIONS = ['neutral', 'happy', 'sad', 'angry', 'fear', 'whisper', 'excited', 'tender', 'sarcastic'] as const;
+export type SpeechEmotion = typeof SPEECH_EMOTIONS[number];
+export type SpeechSegmentKind = 'dialogue' | 'narration' | 'thought';
+export type TtsReadingMode = 'gal' | 'audiobook';
+export type TtsScriptMode = 'rule' | 'director';
+export type AudioStoragePolicy = 'auto' | 'server' | 'cache_only';
+export const AUDIO_FORMATS = ['mp3', 'opus', 'ogg', 'wav'] as const;
+export type AudioFormat = typeof AUDIO_FORMATS[number];
 
 export interface ImageDimensions {
   width: number;
@@ -28,6 +39,46 @@ export const DEFAULT_SIZE_DIMENSIONS: Record<Exclude<SizePreset, 'custom'>, Imag
 // ============================================================================
 // 1. Connections (Secrets are stored ONLY in localStorage via state/secrets.ts)
 // ============================================================================
+
+interface TtsConnectionBase {
+  id: string;
+  name: string;
+  endpoint: string;
+  autoAppendPath: boolean;
+  timeoutMs: number;
+}
+export interface OpenAiTtsConnection extends TtsConnectionBase { type: 'openai_tts' }
+export interface FishAudioConnection extends TtsConnectionBase { type: 'fish_audio' }
+export interface MinimaxTtsConnection extends TtsConnectionBase { type: 'minimax'; groupId?: string }
+export interface GptSovitsConnection extends TtsConnectionBase { type: 'gptsovits' }
+export type TtsConnection = OpenAiTtsConnection | FishAudioConnection | MinimaxTtsConnection | GptSovitsConnection;
+
+export interface TtsProfile {
+  id: string;
+  name: string;
+  backendType: TtsBackendType;
+  connectionId: string;
+  defaultVoiceId: string;
+  narratorVoiceId?: string;
+  format: AudioFormat;
+  speed: number;
+  volume?: number;
+  pitch?: number;
+  openaiTtsParams?: { model: string; instructions?: string; extraBodyJson?: string };
+  fishAudioParams?: { model: string; latency?: 'normal' | 'balanced'; normalize?: boolean; emotionTags?: boolean };
+  minimaxParams?: { model: string; sampleRate?: number; bitrate?: number; languageBoost?: string };
+  gptsovitsParams?: {
+    textLang: string;
+    promptLang: string;
+    refAudioPath: string;
+    promptText: string;
+    topK?: number;
+    topP?: number;
+    temperature?: number;
+    textSplitMethod?: string;
+    streamingMode?: boolean;
+  };
+}
 
 export type LlmConnectionMode = 'custom' | 'st_main';
 
@@ -186,7 +237,23 @@ export interface StylePreset {
 // 4. Character Light Card (Static Anchor + Dynamic Override Invariant)
 // ============================================================================
 
+export interface CharacterEmotionVoiceOverride {
+  voiceId?: string;
+  refAudioPath?: string;
+  promptText?: string;
+  promptLang?: string;
+  styleHint?: string;
+}
+export interface CharacterVoiceConfig extends CharacterEmotionVoiceOverride {
+  enabled?: boolean;
+  profileId?: string;
+  speed?: number;
+  pitch?: number;
+  emotionRefs?: Partial<Record<SpeechEmotion, CharacterEmotionVoiceOverride>>;
+}
+
 export interface CharacterCard {
+  voice?: CharacterVoiceConfig;
   id: string;
   name: string;
   avatarImage?: string;
@@ -266,6 +333,19 @@ export interface InkframeSettings {
   autoSelectMaxSentences: number; // 1..5, default 2
   autoGenerateAfterPrompt: boolean;
   imageHistoryLimit: number;
+  ttsEnabled?: boolean;
+  activeTtsProfileId?: string;
+  ttsReadingMode?: TtsReadingMode;
+  ttsScriptMode?: TtsScriptMode;
+  ttsAutoPlayOnAssistantMessage?: boolean;
+  ttsAutoContinueNextFloor?: boolean;
+  ttsPlaybackRate?: number;
+  ttsStoragePolicy?: AudioStoragePolicy;
+  ttsCacheLimitMb?: number;
+  ttsPrefetchCount?: number;
+  ttsDirectorExtraRules?: string;
+  ttsConnections?: TtsConnection[];
+  ttsProfiles?: TtsProfile[];
   /** V2: Enable causal visual continuity ledger & cross-floor ripple tracking (default true). */
   continuityEnabled?: boolean;
   /** V2: Enable native spatial coordinates in Director Stage when supported (default true). */
@@ -285,12 +365,15 @@ export interface InkframeChatMetadata {
   autoSelectOverride?: boolean;
   autoGenerateOverride?: boolean;
   continuityOverride?: boolean;
+  autoTtsOverride?: boolean;
+  ttsReadingModeOverride?: TtsReadingMode;
+  ttsScriptModeOverride?: TtsScriptMode;
   chronicle?: ChronicleConfig;
   characters: CharacterCard[];
 }
 
 // ============================================================================
-// 6. Message-Level Annotation & Candidate Schema (message.extra.inkframe)
+// 6. Message-Level Annotation & Candidate Schema (message.extra.sceneweave, legacy message.extra.inkframe)
 // ============================================================================
 
 export type SemanticUnitRole = 'subject' | 'action' | 'object' | 'state' | 'setting';
@@ -443,7 +526,50 @@ export interface SentenceAnnotation {
   manuallyHidden?: boolean;
 }
 
+export interface AudioCandidate {
+  id: string;
+  createdAt: number;
+  path?: string;
+  cacheKey?: string;
+  storage: 'server' | 'cache';
+  mimeType: 'audio/mpeg' | 'audio/ogg' | 'audio/wav' | 'audio/opus';
+  extension: AudioFormat;
+  byteLength: number;
+  durationMs?: number;
+  profileId: string;
+  backendType: TtsBackendType;
+  voiceId: string;
+  emotion: SpeechEmotion;
+  spokenTextSnapshot: string;
+}
+export interface SpeechSegment {
+  id: string;
+  index: number;
+  kind: SpeechSegmentKind;
+  speaker: string;
+  characterId?: string;
+  rawText: string;
+  spokenText: string;
+  emotion: SpeechEmotion;
+  direction?: string;
+  pauseAfterMs?: number;
+  startOffset?: number;
+  endOffset?: number;
+  candidates: AudioCandidate[];
+  selectedCandidateId: string | null;
+}
+export interface VoiceScript {
+  version: 1;
+  mode: TtsScriptMode;
+  readingMode: TtsReadingMode;
+  sourceHash: string;
+  createdAt: number;
+  updatedAt: number;
+  segments: SpeechSegment[];
+}
+
 export interface SwipeInkframeBucket {
+  voice?: VoiceScript;
   autoPlannedHash?: string;
   swipeUid?: string;
   ledger?: LedgerNode[];
@@ -806,7 +932,7 @@ export interface AnnotationRuntimeEntry {
 // 8. Debug Log Schema (In-memory ring buffer, max 80 entries, secret-sanitized)
 // ============================================================================
 
-export type DebugLogKind = 'llm' | 'image';
+export type DebugLogKind = 'llm' | 'image' | 'tts';
 export type DebugLogStatus = 'running' | 'success' | 'cancelled' | 'error';
 
 export type LlmContentPart =
@@ -856,4 +982,6 @@ export interface DebugLogEntry {
   errorSummary?: string;
   llmDetail?: DebugLogLlmDetail;
   imageDetail?: DebugLogImageDetail;
+  ttsDetail?: { backendType: TtsBackendType; profileId: string; segmentId?: string; emotion: SpeechEmotion;
+    textLength: number; extension?: AudioFormat; byteLength?: number; storage?: AudioCandidate['storage']; warning?: string };
 }

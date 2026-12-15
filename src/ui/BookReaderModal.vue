@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
+import { audioPlayerState, pause, resume, stop } from '../audio/player';
 import { mergeCharacterCards } from '../core/charExpand';
 import {
   buildChronicleBook,
@@ -8,6 +9,7 @@ import {
   formatChronicleExportFilename,
   type ChronicleBook,
   type ChronicleEntry,
+  type ChronicleExportEstimate,
   type ChronicleExportOptions,
   type ChronicleIllustration,
   type ChronicleStoryboard,
@@ -17,17 +19,19 @@ import type { ChronicleConfig } from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
 import { onFloorRefresh } from '../state/pipeline';
 import { activeChatIdRef, chatSettings, settings } from '../state/settings';
+import { playMessageVoice } from '../state/voicePipeline';
 import {
   InkButton,
   InkEmptyState,
   InkInput,
+  InkSwitch,
   SvgIcon,
   useToast,
 } from './components';
 import { activeConfirmRef } from './components/confirmState';
 import { guardKeyboardEvent, isEditableTarget, isImeComposing } from './shadow';
 import { bookReaderState, closeBookReaderModal, jumpToChatMessage } from './studioState';
-import { downloadBlobFile, persistChatSettings } from './uiState';
+import { downloadBlobFile, formatSpeechEmotionLabel, persistChatSettings } from './uiState';
 
 const toast = useToast();
 
@@ -79,6 +83,7 @@ const selectedCharacter = ref<string>('__all__');
 const exportDrawerOpen = ref(false);
 const exportMode = ref<ExportMode>('archive');
 const exportMaxDimension = ref<number>(4096);
+const exportIncludeAudio = ref(false);
 const selectedChapterIds = ref<string[]>([]);
 const redactionRows = ref<RedactionRow[]>([]);
 const exportingHtml = ref(false);
@@ -163,6 +168,129 @@ const activeCutinPlate = computed<ChronicleIllustration | null>(() => {
   return list[idx] ?? null;
 });
 
+const activeCutinEntry = computed<ChronicleEntry | null>(() => {
+  const plate = activeCutinPlate.value;
+  if (!plate) return null;
+  return book.value.entries.find((entry) => entry.messageId === plate.messageId) ?? null;
+});
+
+const activeCutinHasAudio = computed<boolean>(() => {
+  const entry = activeCutinEntry.value;
+  return Boolean(entry && entry.audioSegments.length > 0);
+});
+
+// Audio playback integration
+const activeAudioChatMatches = computed<boolean>(() => {
+  void activeChatIdRef.value;
+  void bookRevision.value;
+  return audioPlayerState.chatId === currentChatScopeId();
+});
+
+const isReaderAudioActive = computed<boolean>(
+  () =>
+    activeAudioChatMatches.value &&
+    audioPlayerState.messageId !== null &&
+    audioPlayerState.messageId >= 0 &&
+    (audioPlayerState.status === 'playing' ||
+      audioPlayerState.status === 'paused' ||
+      audioPlayerState.status === 'loading'),
+);
+
+const activeAudioSpeakerLabel = computed<string>(() => {
+  const speaker = audioPlayerState.currentSpeaker?.trim();
+  if (!speaker) return '语音播报';
+  return speaker === 'narrator' ? '旁白' : speaker;
+});
+
+const activeAudioEmotionLabel = computed<string>(() =>
+  formatSpeechEmotionLabel(audioPlayerState.currentEmotion),
+);
+
+function canPlayEntryAudio(entry: ChronicleEntry): boolean {
+  return entry.audioSegments.length > 0 || (Boolean(settings.ttsEnabled) && entry.paragraphs.length > 0);
+}
+
+const defaultPlayMessageId = computed<number | null>(() => {
+  if (activeView.value === 'cutin' && activeCutinEntry.value && canPlayEntryAudio(activeCutinEntry.value)) {
+    return activeCutinEntry.value.messageId;
+  }
+  const withAudio = book.value.entries.find((entry) => entry.audioSegments.length > 0);
+  if (withAudio) return withAudio.messageId;
+  if (settings.ttsEnabled) {
+    const firstReadable = book.value.entries.find((entry) => entry.paragraphs.length > 0);
+    if (firstReadable) return firstReadable.messageId;
+  }
+  return null;
+});
+
+function isFloorAudioActive(messageId: number): boolean {
+  return activeAudioChatMatches.value && audioPlayerState.messageId === messageId;
+}
+
+function isFloorAudioPlaying(messageId: number): boolean {
+  return isFloorAudioActive(messageId) && audioPlayerState.status === 'playing';
+}
+
+function isFloorAudioLoading(messageId: number): boolean {
+  return isFloorAudioActive(messageId) && audioPlayerState.status === 'loading';
+}
+
+function isFloorAudioPaused(messageId: number): boolean {
+  return isFloorAudioActive(messageId) && audioPlayerState.status === 'paused';
+}
+
+function isFloorAudioShowing(messageId: number): boolean {
+  return (
+    isFloorAudioActive(messageId) &&
+    (audioPlayerState.status === 'playing' ||
+      audioPlayerState.status === 'paused' ||
+      audioPlayerState.status === 'loading')
+  );
+}
+
+function floorAudioButtonLabel(entry: ChronicleEntry): string {
+  if (isFloorAudioPlaying(entry.messageId)) return '暂停';
+  if (isFloorAudioLoading(entry.messageId)) return '加载中…';
+  if (isFloorAudioPaused(entry.messageId)) return '继续';
+  if (entry.audioSegments.length > 0) return `配音 (${entry.audioSegments.length})`;
+  return '朗读';
+}
+
+async function handleToggleFloorAudio(messageId: number): Promise<void> {
+  if (isFloorAudioPlaying(messageId) || isFloorAudioLoading(messageId)) {
+    pause();
+    return;
+  }
+  if (isFloorAudioPaused(messageId)) {
+    await resume();
+    return;
+  }
+  try {
+    await playMessageVoice(
+      messageId,
+      settings.ttsEnabled === false ? { allowSynthesize: false } : {},
+    );
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      toast.error(`播放配音失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+function handleToggleHeaderAudio(): void {
+  if (audioPlayerState.status === 'playing' || audioPlayerState.status === 'loading') {
+    pause();
+    return;
+  }
+  if (audioPlayerState.status === 'paused') {
+    void resume();
+  }
+}
+
+function handleStopAudio(): void {
+  stop();
+}
+
 const characterGalleryPlates = computed<ChronicleIllustration[]>(() => {
   if (selectedCharacter.value === '__all__') {
     return book.value.illustrations;
@@ -236,6 +364,7 @@ function resetStateForChatSwitch(): void {
   exportDrawerOpen.value = false;
   exportMode.value = 'archive';
   exportMaxDimension.value = 4096;
+  exportIncludeAudio.value = false;
   redactionRows.value = [];
   selectedChapterIds.value = [];
   initExportDefaults(true);
@@ -341,6 +470,7 @@ watch(
       if (switchedChat) {
         exportMode.value = 'archive';
         exportMaxDimension.value = 4096;
+        exportIncludeAudio.value = false;
         redactionRows.value = [];
         selectedChapterIds.value = [];
         lastBoundChatId = liveChatId;
@@ -572,6 +702,10 @@ function removeRedactionRow(id: string): void {
   if (idx >= 0) redactionRows.value.splice(idx, 1);
 }
 
+const effectiveExportIncludeAudio = computed<boolean>(
+  () => exportIncludeAudio.value && book.value.stats.serverAudioCount > 0,
+);
+
 const currentExportOptions = computed<ChronicleExportOptions>(() => {
   const redactNames: Record<string, string> = {};
   if (exportMode.value === 'share') {
@@ -586,21 +720,13 @@ const currentExportOptions = computed<ChronicleExportOptions>(() => {
   return {
     mode: exportMode.value,
     maxDimension: exportMaxDimension.value,
+    includeAudio: effectiveExportIncludeAudio.value,
     ...(exportMode.value === 'share' ? { chapterIds: [...selectedChapterIds.value] } : {}),
     ...(Object.keys(redactNames).length > 0 ? { redactNames } : {}),
   };
 });
 
-const estimatedBytes = computed<number>(() => {
-  try {
-    return estimateChronicleExportSize(book.value, currentExportOptions.value);
-  } catch {
-    return 0;
-  }
-});
-
-const formattedEstimate = computed<string>(() => {
-  const bytes = estimatedBytes.value;
+function formatByteSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     return `约 ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
@@ -608,7 +734,21 @@ const formattedEstimate = computed<string>(() => {
     return `约 ${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
   return `约 ${bytes} B`;
+}
+
+const exportEstimate = computed<ChronicleExportEstimate>(() => {
+  try {
+    return estimateChronicleExportSize(book.value, {
+      ...currentExportOptions.value,
+      details: true,
+    });
+  } catch {
+    return { bytes: 0, audioCount: 0, audioBytes: 0 };
+  }
 });
+
+const formattedEstimate = computed<string>(() => formatByteSize(exportEstimate.value.bytes));
+const formattedAudioEstimate = computed<string>(() => formatByteSize(exportEstimate.value.audioBytes));
 
 const canExport = computed(() => {
   if (book.value.entries.length === 0) return false;
@@ -626,6 +766,7 @@ async function handleExportHtml(): Promise<void> {
   // Freeze entire export snapshot at invocation time
   const modeSnapshot: ExportMode = exportMode.value;
   const maxDimensionSnapshot = exportMaxDimension.value;
+  const includeAudioSnapshot = effectiveExportIncludeAudio.value;
   const chapterIdsSnapshot =
     modeSnapshot === 'share' ? [...selectedChapterIds.value] : undefined;
   const redactNamesSnapshot: Record<string, string> = {};
@@ -641,6 +782,7 @@ async function handleExportHtml(): Promise<void> {
   const exportOptsSnapshot: ChronicleExportOptions = {
     mode: modeSnapshot,
     maxDimension: maxDimensionSnapshot,
+    includeAudio: includeAudioSnapshot,
     ...(chapterIdsSnapshot ? { chapterIds: chapterIdsSnapshot } : {}),
     ...(Object.keys(redactNamesSnapshot).length > 0 ? { redactNames: redactNamesSnapshot } : {}),
   };
@@ -725,7 +867,7 @@ async function handleExportHtml(): Promise<void> {
 
             <span class="ink-reader-stats" data-ink-reader-stats>
               {{ book.chapters.length }} 章 · {{ book.stats.illustrationCount }} 幅定稿插画 ·
-              {{ book.stats.storyboardCount }} 页分镜
+              {{ book.stats.storyboardCount }} 页分镜<template v-if="book.stats.audioSegmentCount > 0"> · {{ book.stats.audioSegmentCount }} 段配音</template>
             </span>
           </div>
         </div>
@@ -750,6 +892,50 @@ async function handleExportHtml(): Promise<void> {
         </nav>
 
         <div class="ink-reader-bar-right">
+          <!-- Topbar Audio Status / Quick Play -->
+          <div
+            v-if="isReaderAudioActive"
+            class="ink-reader-audio-pill"
+            :class="{ 'ink-reader-audio-pill--paused': audioPlayerState.status === 'paused' }"
+            data-ink-reader-audio-status
+          >
+            <button
+              type="button"
+              class="ink-reader-audio-pill-btn"
+              :title="audioPlayerState.status === 'paused' ? '继续配音' : '暂停配音'"
+              :aria-label="audioPlayerState.status === 'paused' ? '继续配音' : '暂停配音'"
+              data-ink-action="reader-audio-toggle"
+              @click="handleToggleHeaderAudio"
+            >
+              <SvgIcon
+                :name="audioPlayerState.status === 'paused' ? 'play' : 'pause'"
+                :size="13"
+              />
+              <span>第 {{ audioPlayerState.messageId }} 楼</span>
+            </button>
+            <button
+              type="button"
+              class="ink-reader-audio-pill-stop"
+              title="停止配音"
+              aria-label="停止配音"
+              data-ink-action="reader-audio-stop"
+              @click="handleStopAudio"
+            >
+              <SvgIcon name="square" :size="11" />
+            </button>
+          </div>
+          <InkButton
+            v-else-if="defaultPlayMessageId !== null"
+            variant="ghost"
+            size="sm"
+            title="播放本楼配音"
+            data-ink-action="reader-audio-play"
+            @click="handleToggleFloorAudio(defaultPlayMessageId)"
+          >
+            <SvgIcon name="headphones" :size="14" />
+            <span>听配音</span>
+          </InkButton>
+
           <div class="ink-segmented ink-reader-theme-seg" role="radiogroup" aria-label="阅读纸色">
             <button
               v-for="t in READER_THEMES"
@@ -857,7 +1043,7 @@ async function handleExportHtml(): Promise<void> {
                 <p class="ink-reader-book-meta">
                   共 {{ book.stats.messageCount }} 楼 · {{ book.stats.wordCount }} 字 ·
                   {{ book.stats.illustrationCount }} 幅定稿插画 ·
-                  {{ book.stats.storyboardCount }} 页分镜
+                  {{ book.stats.storyboardCount }} 页分镜<template v-if="book.stats.audioSegmentCount > 0"> · {{ book.stats.audioSegmentCount }} 段配音</template>
                 </p>
               </div>
 
@@ -881,20 +1067,81 @@ async function handleExportHtml(): Promise<void> {
                     v-for="entry in section.entries"
                     :key="`${entry.messageId}-${entry.swipeId}`"
                     class="ink-reader-entry"
+                    :class="{ 'ink-reader-entry--speaking': isFloorAudioShowing(entry.messageId) }"
                     :data-ink-reader-floor="entry.messageId"
                   >
                     <header class="ink-reader-entry-head">
                       <span class="ink-reader-speaker">{{ entry.speaker }}</span>
+                      <div class="ink-reader-entry-actions">
+                        <button
+                          v-if="canPlayEntryAudio(entry)"
+                          type="button"
+                          class="ink-reader-audio-btn"
+                          :class="{
+                            'ink-reader-audio-btn--active': isFloorAudioPlaying(entry.messageId) || isFloorAudioLoading(entry.messageId),
+                            'ink-reader-audio-btn--paused': isFloorAudioPaused(entry.messageId),
+                          }"
+                          :title="isFloorAudioPlaying(entry.messageId) ? '暂停本段配音' : '播放本段配音'"
+                          :aria-label="isFloorAudioPlaying(entry.messageId) ? '暂停本段配音' : '播放本段配音'"
+                          :data-ink-reader-floor-audio="entry.messageId"
+                          @click="handleToggleFloorAudio(entry.messageId)"
+                        >
+                          <SvgIcon
+                            :name="isFloorAudioPlaying(entry.messageId) ? 'pause' : isFloorAudioPaused(entry.messageId) ? 'play' : 'volume-2'"
+                            :size="12"
+                          />
+                          <span>{{ floorAudioButtonLabel(entry) }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="ink-reader-jump-btn"
+                          data-ink-action="reader-jump-floor"
+                          @click="handleJumpToFloor(entry.messageId)"
+                        >
+                          <span>回到第 {{ entry.messageId }} 楼</span>
+                          <SvgIcon name="external-link" :size="11" />
+                        </button>
+                      </div>
+                    </header>
+
+                    <div
+                      v-if="isFloorAudioShowing(entry.messageId)"
+                      class="ink-reader-subtitle-bar"
+                      :class="{ 'ink-reader-subtitle-bar--paused': audioPlayerState.status === 'paused' }"
+                      :data-ink-reader-subtitle="entry.messageId"
+                    >
+                      <span class="ink-reader-subtitle-icon" aria-hidden="true">
+                        <SvgIcon
+                          :name="audioPlayerState.status === 'paused' ? 'pause' : 'volume-2'"
+                          :size="13"
+                        />
+                      </span>
+                      <span class="ink-reader-subtitle-speaker" data-ink-reader-subtitle-speaker>
+                        {{ activeAudioSpeakerLabel }}
+                      </span>
+                      <span class="ink-reader-subtitle-emotion" data-ink-reader-subtitle-emotion>
+                        {{ activeAudioEmotionLabel }}
+                      </span>
+                      <span class="ink-reader-subtitle-text" data-ink-reader-subtitle-text>
+                        {{ audioPlayerState.currentText || (audioPlayerState.status === 'loading' ? '正在合成音频…' : '') }}
+                      </span>
+                      <span
+                        v-if="audioPlayerState.segmentIds.length > 0"
+                        class="ink-reader-subtitle-progress"
+                      >
+                        {{ audioPlayerState.currentIndex + 1 }}/{{ audioPlayerState.segmentIds.length }}
+                      </span>
                       <button
                         type="button"
-                        class="ink-reader-jump-btn"
-                        data-ink-action="reader-jump-floor"
-                        @click="handleJumpToFloor(entry.messageId)"
+                        class="ink-reader-subtitle-stop"
+                        title="停止配音"
+                        aria-label="停止配音"
+                        data-ink-action="reader-subtitle-stop"
+                        @click="handleStopAudio"
                       >
-                        <span>回到第 {{ entry.messageId }} 楼</span>
-                        <SvgIcon name="external-link" :size="11" />
+                        <SvgIcon name="square" :size="11" />
                       </button>
-                    </header>
+                    </div>
 
                     <div v-if="entry.milestones.length > 0" class="ink-reader-milestones">
                       <span
@@ -1051,6 +1298,33 @@ async function handleExportHtml(): Promise<void> {
 
               <div class="ink-cutin-caption-bar">
                 <p class="ink-cutin-quote">{{ activeCutinPlate.quote }}</p>
+                <div
+                  v-if="isFloorAudioShowing(activeCutinPlate.messageId)"
+                  class="ink-reader-subtitle-bar"
+                  :class="{ 'ink-reader-subtitle-bar--paused': audioPlayerState.status === 'paused' }"
+                  data-ink-cutin-subtitle
+                >
+                  <span class="ink-reader-subtitle-icon" aria-hidden="true">
+                    <SvgIcon
+                      :name="audioPlayerState.status === 'paused' ? 'pause' : 'volume-2'"
+                      :size="13"
+                    />
+                  </span>
+                  <span class="ink-reader-subtitle-speaker">{{ activeAudioSpeakerLabel }}</span>
+                  <span class="ink-reader-subtitle-emotion">{{ activeAudioEmotionLabel }}</span>
+                  <span class="ink-reader-subtitle-text">
+                    {{ audioPlayerState.currentText || (audioPlayerState.status === 'loading' ? '正在合成音频…' : '') }}
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-reader-subtitle-stop"
+                    title="停止配音"
+                    aria-label="停止配音"
+                    @click="handleStopAudio"
+                  >
+                    <SvgIcon name="square" :size="11" />
+                  </button>
+                </div>
                 <div class="ink-cutin-meta">
                   <div class="ink-cutin-tags">
                     <span class="ink-badge ink-badge--muted ink-badge--mono">
@@ -1099,6 +1373,29 @@ async function handleExportHtml(): Promise<void> {
               >
                 <span>下一镜</span>
                 <SvgIcon name="chevron-right" :size="15" />
+              </InkButton>
+              <InkButton
+                v-if="activeCutinHasAudio && activeCutinPlate"
+                :variant="isFloorAudioPlaying(activeCutinPlate.messageId) ? 'primary' : 'secondary'"
+                size="sm"
+                data-ink-action="cutin-audio-toggle"
+                @click="handleToggleFloorAudio(activeCutinPlate.messageId)"
+              >
+                <SvgIcon
+                  :name="isFloorAudioPlaying(activeCutinPlate.messageId) ? 'pause' : 'headphones'"
+                  :size="14"
+                />
+                <span>
+                  {{
+                    isFloorAudioPlaying(activeCutinPlate.messageId)
+                      ? '暂停配音'
+                      : isFloorAudioLoading(activeCutinPlate.messageId)
+                        ? '加载配音…'
+                        : isFloorAudioPaused(activeCutinPlate.messageId)
+                          ? '继续配音'
+                          : '听本幕配音'
+                  }}
+                </span>
               </InkButton>
             </div>
           </template>
@@ -1265,6 +1562,34 @@ async function handleExportHtml(): Promise<void> {
               </div>
             </div>
 
+            <!-- Include Server Audio Switch -->
+            <div class="ink-field" data-ink-export-include-audio>
+              <InkSwitch
+                v-model="exportIncludeAudio"
+                label="包含已落盘配音（有声离线版）"
+                :description="
+                  book.stats.serverAudioCount > 0
+                    ? `共 ${book.stats.serverAudioCount} 段已落盘服务端配音可内嵌至电子书`
+                    : '暂无已落盘服务端的配音'
+                "
+                :disabled="exportingHtml || book.stats.serverAudioCount === 0"
+              />
+            </div>
+
+            <div
+              v-if="exportMode === 'share' && effectiveExportIncludeAudio"
+              class="ink-callout ink-callout--warning"
+              data-ink-export-audio-privacy-warning
+            >
+              <SvgIcon name="alert" :size="15" class="ink-callout-icon" />
+              <div class="ink-callout-body">
+                <span class="ink-callout-title">有声分享隐私提醒</span>
+                <span>
+                  角色脱敏会替换显示字幕与说话人名称，但已录制音频中的原始语音发音仍会保留，请确认后再分享
+                </span>
+              </div>
+            </div>
+
             <!-- Privacy Share Extras -->
             <template v-if="exportMode === 'share'">
               <div class="ink-field">
@@ -1358,10 +1683,19 @@ async function handleExportHtml(): Promise<void> {
 
             <!-- Live File Size Estimate -->
             <div class="ink-export-estimate-box">
-              <span class="ink-field-label">预估文件体积</span>
-              <span class="ink-export-estimate-val" data-ink-export-estimate>
-                {{ formattedEstimate }}
-              </span>
+              <div class="ink-export-estimate-head">
+                <span class="ink-field-label">预估文件体积</span>
+                <span class="ink-export-estimate-val" data-ink-export-estimate>
+                  {{ formattedEstimate }}
+                </span>
+              </div>
+              <div
+                v-if="effectiveExportIncludeAudio"
+                class="ink-export-estimate-audio"
+                data-ink-export-audio-estimate
+              >
+                含 {{ exportEstimate.audioCount }} 段配音（{{ formattedAudioEstimate }}）
+              </div>
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import type { BackendType } from '../core/types';
+import type { TtsBackendType } from '../core/types';
 import { BackendError } from './types';
 
 export interface QueueHandle<T> { promise: Promise<T>; cancel: () => void; runToken: string; readonly queuePosition: number }
@@ -21,7 +21,7 @@ export class BackendQueue {
   readonly concurrency: number;
   private pending: QueuedJob[] = [];
   private active = 0;
-  constructor(backend: BackendType, concurrency = 1) {
+  constructor(backend: string, concurrency = 1) {
     this.concurrency = backend === 'nai' ? 1 : Math.max(1, Math.floor(concurrency) || 1);
   }
 
@@ -81,3 +81,10 @@ export class BackendQueue {
 }
 
 export const imageQueues = { nai: new BackendQueue('nai'), comfyui: new BackendQueue('comfyui'), openai: new BackendQueue('openai') };
+
+export const ttsQueues: Record<TtsBackendType, BackendQueue> = {
+  openai_tts: new BackendQueue('openai_tts', 2),
+  fish_audio: new BackendQueue('fish_audio', 2),
+  minimax: new BackendQueue('minimax', 2),
+  gptsovits: new BackendQueue('gptsovits'),
+};

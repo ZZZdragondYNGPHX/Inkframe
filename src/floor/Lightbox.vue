@@ -477,7 +477,7 @@ function downloadOriginal(): void {
   if (!item || typeof document === 'undefined') return;
   const link = document.createElement('a');
   link.href = item.path;
-  link.download = item.path.split('/').pop() || `inkframe-${item.id}.png`;
+  link.download = item.path.split('/').pop() || `sceneweave-${item.id}.png`;
   link.rel = 'noopener';
   document.body.appendChild(link);
   link.click();

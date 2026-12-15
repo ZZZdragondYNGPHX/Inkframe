@@ -213,7 +213,7 @@ async function serializeSave(scope: string, write: () => Promise<void>): Promise
   }
 }
 
-function writeMessage(location: Location, mutate: () => void, rollback?: (bucket?: SwipeInkframeBucket) => void, canSave?: () => boolean,
+export function writeMessage(location: Location, mutate: () => void, rollback?: (bucket?: SwipeInkframeBucket) => void, canSave?: () => boolean,
   onSaved?: () => void): Promise<void> {
   return serializeSave(saveScope(location), async () => {
     if (!current(location) || (canSave && !canSave())) throw new DOMException('目标楼层或分支已改变，任务已失效', 'AbortError');
@@ -231,7 +231,9 @@ function writeMessage(location: Location, mutate: () => void, rollback?: (bucket
       if (bucket === targetBucket) {
         rollback?.(targetBucket);
         if (!hadBucket && data && bucket && !bucket.annotations.length && Object.keys(bucket).length === 1) delete data.bySwipe[swipeId];
-        if (!hadData && message.extra && data && !data.messageUid && !Object.keys(data.bySwipe).length) delete message.extra.inkframe;
+        if (!hadData && data && message.extra?.sceneweave === data && !data.messageUid && !Object.keys(data.bySwipe).length) {
+          delete message.extra.sceneweave;
+        }
         if (!hadExtra && message.extra && !Object.keys(message.extra).length) delete message.extra;
       }
       refreshBranchImpacts();

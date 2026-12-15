@@ -17,6 +17,8 @@ import { cancelAllRuntime, cancelRuntime, runtimeEntries } from './state/runtime
 import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings, settingsResetOnLoad } from './state/settings';
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
 import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
+import { resetAudioCacheState } from './state/audioCache';
+import { cancelVoiceTasks, hasReadyTtsProfile, playMessageVoice } from './state/voicePipeline';
 import { observeChat } from './st/chatObserver';
 import { getChatId, getStContext, tryGetStContext } from './st/context';
 import { createGenerationGate, onStEvent, parseSwipeDeletedEvent, subscribeStEvents } from './st/events';
@@ -88,8 +90,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
 
       const menu = document.querySelector('#extensionsMenu');
       if (menu && !document.getElementById('inkframe-ext-menu-item')) {
-        const button = entryButton('inkframe-ext-menu-item', 'Inkframe', () => openSettings());
-        button.append(document.createTextNode('Inkframe'));
+        const button = entryButton('inkframe-ext-menu-item', 'SceneWeave', () => openSettings());
+        button.append(document.createTextNode('SceneWeave'));
         button.style.cssText += ';width:100%;justify-content:flex-start;gap:8px;padding:0 12px';
         menu.append(button);
         owned.push(() => { button.onclick = null; button.remove(); });
@@ -98,7 +100,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       owned.push(watch(() => settings.showFloatingBall, visible => {
         if (!visible) { ball?.remove(); ball = undefined; return; }
         if (ball) return;
-        ball = entryButton('inkframe-floating-ball', 'Inkframe 设置', () => toggleSettings());
+        ball = entryButton('inkframe-floating-ball', 'SceneWeave 设置', () => toggleSettings());
         ball.style.cssText += ';position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:1000;border-radius:50%;background:var(--SmartThemeBlurTintColor,#1e2028);color:var(--SmartThemeBodyColor,#ece8e1)';
         document.body.append(ball);
       }, { immediate: true }));
@@ -190,11 +192,14 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     owned.push(observeChat(() => hydrateFloor()));
 
     const gate = createGenerationGate();
-    let generating = false, ended = false;
+    let generating = false, ended = false, suppressedInFlight = 0;
     let before: { message: STMessage; version: string } | undefined;
     let received: { id: number; message: STMessage; chatId: string; swipeId: string; text: string } | undefined;
     const version = (message: STMessage) => `${getSwipeId(message)}:${hashMessageText(message.mes)}`;
-    const resetGeneration = () => { gate.reset(); generating = false; ended = false; received = undefined; before = undefined; };
+    const resetGeneration = () => {
+      gate.reset();
+      generating = false; ended = false; suppressedInFlight = 0; received = undefined; before = undefined;
+    };
     const isStreamingError = () => {
       const sp = (tryGetStContext() ?? context).streamingProcessor;
       return Boolean(sp && (sp.isStopped || sp.abortController?.signal?.aborted));
@@ -207,10 +212,17 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       generating = false;
       received = undefined;
       const key = JSON.stringify([landed.chatId, landed.id, landed.swipeId, hashMessageText(landed.text)]);
-      const allowed = gate.complete(key, { isUser: message.is_user, isSystem: message.is_system,
-        alreadyPlanned: getMessageBucket(message)?.autoPlannedHash === hashMessageText(message.mes) });
-      if (allowed && (chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage)) {
+      const allowed = gate.complete(key, { isUser: message.is_user, isSystem: message.is_system });
+      if (!allowed) return;
+      if ((chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage) &&
+        getMessageBucket(message)?.autoPlannedHash !== hashMessageText(message.mes)) {
         void runAutoSelectForMessage(landed.id, { source: 'auto' }).catch(error => toast.error(errorMessage(error)));
+      }
+      if (settings.ttsEnabled !== false && (chatSettings.autoTtsOverride ?? settings.ttsAutoPlayOnAssistantMessage) &&
+        hasReadyTtsProfile()) {
+        void playMessageVoice(landed.id).catch(error => {
+          if (!(error instanceof Error && error.name === 'AbortError')) toast.error(errorMessage(error));
+        });
       }
     };
     function refreshMessage(value: unknown): void {
@@ -224,6 +236,7 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     function mutateMessage(value: unknown): void {
       const id = messageId(value);
+      cancelVoiceTasks(getChatId(context), id);
       cancelMessageRuntime(id);
       refreshBranchImpacts(context);
       if (id === undefined || annotationSession.messageId === id) exitAnnotationMode();
@@ -231,7 +244,10 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     owned.push(subscribeStEvents({
       CHAT_CHANGED: () => {
+        resetConfirmState();
         pendingFailedBatches.length = 0;
+        cancelVoiceTasks();
+        resetAudioCacheState({ closeDb: false });
         exitAnnotationMode(); cancelAllRuntime();
         // ST getContext() returns a snapshot; chatMetadata is replaced on chat changes.
         context = tryGetStContext() ?? context;
@@ -245,6 +261,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       USER_MESSAGE_RENDERED: refreshMessage,
       MESSAGE_DELETED: () => {
         pendingFailedBatches.length = 0;
+        cancelVoiceTasks(getChatId(context));
+        resetAudioCacheState({ closeDb: false });
         // SillyTavern emits the new chat.length after deleting ANY message (including middle floors),
         // which shifts all subsequent indices; cancel all in-flight tasks for this chat & exit annotation mode.
         exitAnnotationMode();
@@ -255,25 +273,30 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       MESSAGE_SWIPE_DELETED: value => {
         const event = parseSwipeDeletedEvent(value);
         if (!event) return;
+        cancelVoiceTasks(getChatId(context), event.messageId);
         if (annotationSession.messageId === event.messageId) exitAnnotationMode();
         void handleSwipeDeleted(event).catch(error => toast.error(errorMessage(error)));
       },
       GENERATION_STARTED: (type, options, dryRun) => {
         const kind = typeof type === 'string' ? type : undefined;
-        const quiet = kind === 'quiet' || Boolean((options as { quiet?: unknown } | null)?.quiet);
-        const suppressed = Boolean(dryRun) || quiet || kind === 'dry-run' || kind === 'impersonate';
+        const flags = options as { quiet?: unknown; dryRun?: unknown; dry_run?: unknown } | null;
+        const quiet = kind === 'quiet' || Boolean(flags?.quiet);
+        const isDryRun = Boolean(dryRun || flags?.dryRun || flags?.dry_run);
+        const suppressed = isDryRun || quiet || kind === 'dry-run' || kind === 'impersonate';
         // Parallel quiet / dry-run generations must never clobber an active main reply gate.
         if (suppressed) {
-          if (!generating) gate.start({ type: kind, dryRun: Boolean(dryRun), quiet });
+          if (!generating) gate.start({ type: kind, dryRun: isDryRun, quiet });
+          else if (!ended) suppressedInFlight++;
           return;
         }
         gate.start({ type: kind, dryRun: false, quiet: false });
-        generating = true; ended = false; received = undefined;
+        generating = true; ended = false; suppressedInFlight = 0; received = undefined;
         const last = context.chat?.at(-1);
         before = last ? { message: last, version: version(last) } : undefined;
       },
-      GENERATION_STOPPED: () => { gate.stop(); generating = false; received = undefined; },
+      GENERATION_STOPPED: () => { gate.stop(); generating = false; suppressedInFlight = 0; received = undefined; },
       MESSAGE_RECEIVED: (value, type) => {
+        if (type === 'quiet' || type === 'dry-run' || type === 'impersonate') return;
         if (isStreamingError()) { resetGeneration(); return; }
         const id = messageId(value), message = id === undefined ? undefined : context.chat?.[id];
         if (!generating || id === undefined || id !== (context.chat?.length ?? 0) - 1 || !message || message.is_user || message.is_system || !message.mes.trim() || type === 'first_message' || (before?.message === message && before.version === version(message))) return;
@@ -286,6 +309,11 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       // Let that synchronous cancellation win before dispatching a paid request.
       GENERATION_ENDED: () => {
         if (!generating) return;
+        const stream = (tryGetStContext() ?? context).streamingProcessor;
+        if (suppressedInFlight > 0 && (!received || (stream && !stream.isFinished))) {
+          suppressedInFlight--;
+          return;
+        }
         ended = true;
         if (received) queueMicrotask(completeGeneration);
       },
@@ -308,6 +336,8 @@ export function disposeInkframe(): void {
   activeChatIdRef.value = '';
   exitAnnotationMode();
   cancelAllRuntime();
+  cancelVoiceTasks();
+  resetAudioCacheState({ closeDb: true });
   resetImageHistoryState({ closeDb: true });
   for (const cleanup of cleanups?.splice(0).reverse() ?? []) cleanup();
   cleanups = undefined;

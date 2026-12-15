@@ -3,6 +3,8 @@ import { ensureHostStyles } from '../ui/shadow';
 export interface MessageActionButtonHandlers {
   onAnnotateImage: (messageId: number, mesEl: HTMLElement) => void;
   onAnnotateComic: (messageId: number, mesEl: HTMLElement) => void;
+  onPlayVoice?: (messageId: number, mesEl: HTMLElement) => void;
+  onToggleVoiceTheater?: (messageId: number, mesEl: HTMLElement) => void;
 }
 
 interface ActionBinding {
@@ -18,7 +20,8 @@ type SvgNodeSpec =
   | { tag: 'path'; d: string }
   | { tag: 'rect'; x: number; y: number; width: number; height: number; rx?: number; ry?: number }
   | { tag: 'circle'; cx: number; cy: number; r: number }
-  | { tag: 'line'; x1: number; y1: number; x2: number; y2: number };
+  | { tag: 'line'; x1: number; y1: number; x2: number; y2: number }
+  | { tag: 'polygon'; points: string };
 
 const IMAGE_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
@@ -30,6 +33,18 @@ const COMIC_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2 },
   { tag: 'line', x1: 3, y1: 11, x2: 21, y2: 11 },
   { tag: 'line', x1: 12, y1: 3, x2: 12, y2: 11 },
+];
+
+const VOICE_ICON_NODES: readonly SvgNodeSpec[] = [
+  { tag: 'polygon', points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' },
+  { tag: 'path', d: 'M15.54 8.46a5 5 0 0 1 0 7.07' },
+  { tag: 'path', d: 'M19.07 4.93a10 10 0 0 1 0 14.14' },
+];
+
+const THEATER_ICON_NODES: readonly SvgNodeSpec[] = [
+  { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
+  { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
+  { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
 ];
 
 function createLinearSvg(doc: Document, nodes: readonly SvgNodeSpec[]): SVGSVGElement {
@@ -80,9 +95,15 @@ function resolveActionPlacement(mesEl: HTMLElement): {
   return { parent: mesEl, before: null };
 }
 
+type FloorActionName =
+  | 'annotate-image'
+  | 'annotate-comic'
+  | 'play-voice'
+  | 'toggle-voice-theater';
+
 function createActionButton(
   doc: Document,
-  action: 'annotate-image' | 'annotate-comic',
+  action: FloorActionName,
   title: string,
   iconNodes: readonly SvgNodeSpec[],
   wrapper: HTMLElement,
@@ -104,18 +125,42 @@ function createActionButton(
     if (!binding) return;
     if (action === 'annotate-image') {
       binding.handlers.onAnnotateImage(binding.messageId, binding.mesEl);
-    } else {
+    } else if (action === 'annotate-comic') {
       binding.handlers.onAnnotateComic(binding.messageId, binding.mesEl);
+    } else if (action === 'play-voice') {
+      binding.handlers.onPlayVoice?.(binding.messageId, binding.mesEl);
+    } else {
+      binding.handlers.onToggleVoiceTheater?.(binding.messageId, binding.mesEl);
     }
   });
 
   return button;
 }
 
+function syncOptionalActionButton(
+  doc: Document,
+  wrapper: HTMLElement,
+  action: 'play-voice' | 'toggle-voice-theater',
+  title: string,
+  iconNodes: readonly SvgNodeSpec[],
+  enabled: boolean,
+): void {
+  const existing = wrapper.querySelector<HTMLButtonElement>(
+    `.ink-floor-btn[data-inkframe-action="${action}"]`,
+  );
+  if (enabled) {
+    if (!existing) {
+      wrapper.appendChild(createActionButton(doc, action, title, iconNodes, wrapper));
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
 /**
- * Idempotently injects two compact icon-only floor buttons (image & comic)
- * on their own right-aligned row above `.mes_text` so native ST header buttons
- * in `.mes_buttons` are never squeezed.
+ * Idempotently injects compact icon-only floor buttons (image, comic, and
+ * optional voice playback / theater toggle) on their own right-aligned row
+ * above `.mes_text` so native ST header buttons in `.mes_buttons` are never squeezed.
  */
 export function ensureMessageActionButtons(
   mesEl: HTMLElement,
@@ -132,6 +177,22 @@ export function ensureMessageActionButtons(
 
   if (existing) {
     bindings.set(existing, { messageId, mesEl, handlers });
+    syncOptionalActionButton(
+      doc,
+      existing,
+      'play-voice',
+      '朗读配音',
+      VOICE_ICON_NODES,
+      Boolean(handlers.onPlayVoice),
+    );
+    syncOptionalActionButton(
+      doc,
+      existing,
+      'toggle-voice-theater',
+      '配音剧场',
+      THEATER_ICON_NODES,
+      Boolean(handlers.onToggleVoiceTheater),
+    );
     if (existing.parentElement !== parent || (before && existing.nextSibling !== before)) {
       parent.insertBefore(existing, before);
     }
@@ -159,9 +220,43 @@ export function ensureMessageActionButtons(
   );
 
   wrapper.append(imageBtn, comicBtn);
+  syncOptionalActionButton(
+    doc,
+    wrapper,
+    'play-voice',
+    '朗读配音',
+    VOICE_ICON_NODES,
+    Boolean(handlers.onPlayVoice),
+  );
+  syncOptionalActionButton(
+    doc,
+    wrapper,
+    'toggle-voice-theater',
+    '配音剧场',
+    THEATER_ICON_NODES,
+    Boolean(handlers.onToggleVoiceTheater),
+  );
   parent.insertBefore(wrapper, before);
 
   return wrapper;
+}
+
+export function setVoiceButtonActive(mesEl: HTMLElement, active: boolean): void {
+  const btn = mesEl.querySelector<HTMLElement>(
+    '.ink-floor-btn[data-inkframe-action="play-voice"]',
+  );
+  if (!btn) return;
+  btn.classList.toggle('ink-floor-btn--active', active);
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+}
+
+export function setVoiceTheaterButtonActive(mesEl: HTMLElement, active: boolean): void {
+  const btn = mesEl.querySelector<HTMLElement>(
+    '.ink-floor-btn[data-inkframe-action="toggle-voice-theater"]',
+  );
+  if (!btn) return;
+  btn.classList.toggle('ink-floor-btn--active', active);
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
 }
 
 export function setAnnotateButtonActive(

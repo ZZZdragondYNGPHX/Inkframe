@@ -290,7 +290,7 @@ function handleDownload(): void {
   if (!candidate || typeof document === 'undefined') return;
   const link = document.createElement('a');
   link.href = candidate.path;
-  link.download = candidate.path.split('/').pop() || `inkframe-${candidate.id}.png`;
+  link.download = candidate.path.split('/').pop() || `sceneweave-${candidate.id}.png`;
   link.rel = 'noopener';
   document.body.appendChild(link);
   link.click();

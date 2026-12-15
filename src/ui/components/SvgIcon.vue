@@ -44,7 +44,17 @@ export type IconName =
   | 'message-circle'
   | 'bookmark'
   | 'wand'
-  | 'pin';
+  | 'pin'
+  | 'volume-2'
+  | 'volume-x'
+  | 'play'
+  | 'pause'
+  | 'square'
+  | 'skip-back'
+  | 'skip-forward'
+  | 'mic'
+  | 'headphones'
+  | 'music';
 
 type SvgNode =
   | { tag: 'path'; d: string; fill?: string }
@@ -282,6 +292,50 @@ const ICON_PATHS: Record<IconName, readonly SvgNode[]> = {
   pin: [
     { tag: 'path', d: 'M12 17v5' },
     { tag: 'path', d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' },
+  ],
+  'volume-2': [
+    { tag: 'polygon', points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' },
+    { tag: 'path', d: 'M15.54 8.46a5 5 0 0 1 0 7.07' },
+    { tag: 'path', d: 'M19.07 4.93a10 10 0 0 1 0 14.14' },
+  ],
+  'volume-x': [
+    { tag: 'polygon', points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' },
+    { tag: 'line', x1: 22, y1: 9, x2: 16, y2: 15 },
+    { tag: 'line', x1: 16, y1: 9, x2: 22, y2: 15 },
+  ],
+  play: [
+    { tag: 'polygon', points: '6 3 20 12 6 21 6 3' },
+  ],
+  pause: [
+    { tag: 'rect', x: 6, y: 4, width: 4, height: 16, rx: 1 },
+    { tag: 'rect', x: 14, y: 4, width: 4, height: 16, rx: 1 },
+  ],
+  square: [
+    { tag: 'rect', x: 4, y: 4, width: 16, height: 16, rx: 2 },
+  ],
+  'skip-back': [
+    { tag: 'polygon', points: '19 20 9 12 19 4 19 20' },
+    { tag: 'line', x1: 5, y1: 19, x2: 5, y2: 5 },
+  ],
+  'skip-forward': [
+    { tag: 'polygon', points: '5 4 15 12 5 20 5 4' },
+    { tag: 'line', x1: 19, y1: 5, x2: 19, y2: 19 },
+  ],
+  mic: [
+    { tag: 'rect', x: 9, y: 2, width: 6, height: 11, rx: 3 },
+    { tag: 'path', d: 'M5 10v1a7 7 0 0 0 14 0v-1' },
+    { tag: 'line', x1: 12, y1: 18, x2: 12, y2: 22 },
+    { tag: 'line', x1: 8, y1: 22, x2: 16, y2: 22 },
+  ],
+  headphones: [
+    { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
+    { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
+    { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
+  ],
+  music: [
+    { tag: 'path', d: 'M9 18V5l12-2v13' },
+    { tag: 'circle', cx: 6, cy: 18, r: 3 },
+    { tag: 'circle', cx: 18, cy: 16, r: 3 },
   ],
 };
 </script>
