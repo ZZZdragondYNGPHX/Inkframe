@@ -1354,6 +1354,10 @@ function handleOpenVoiceSettings(): void {
   openSettings('voice');
 }
 
+function handleCycleMinimize(): void {
+  minimizeVoiceWorkbench(audioPlayerState.status !== 'idle' ? 'button' : 'mini');
+}
+
 // ============================================================================
 // Optional Top Transparent Floating Caption
 // ============================================================================
@@ -1475,26 +1479,18 @@ watch(showFloatingCaption, (visible) => {
             </button>
 
             <button
-              v-if="audioPlayerState.status !== 'idle'"
               type="button"
               class="ink-vw-hbtn"
-              title="最小化为纯按钮（保留编辑草稿）"
-              aria-label="最小化为纯按钮"
-              data-ink-action="vw-minimize-button"
-              @click="minimizeVoiceWorkbench('button')"
+              :title="
+                audioPlayerState.status !== 'idle'
+                  ? '切换为纯按钮（最小化，保留编辑草稿）'
+                  : '收起工作台（保留编辑草稿）'
+              "
+              :aria-label="audioPlayerState.status !== 'idle' ? '切换为纯按钮' : '收起工作台'"
+              data-ink-action="vw-minimize"
+              @click="handleCycleMinimize"
             >
               <SvgIcon name="headphones" :size="16" />
-            </button>
-
-            <button
-              type="button"
-              class="ink-vw-hbtn"
-              title="切换为迷你工作台（保留编辑草稿）"
-              aria-label="切换为迷你工作台"
-              data-ink-action="vw-minimize"
-              @click="minimizeVoiceWorkbench('mini')"
-            >
-              <SvgIcon name="minimize-2" :size="16" />
             </button>
           </div>
         </header>

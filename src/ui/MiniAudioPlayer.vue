@@ -302,10 +302,6 @@ function handleExpandMini(): void {
   setMiniPlayerView('mini');
 }
 
-function handleMinimizeToButton(): void {
-  setMiniPlayerView('button');
-}
-
 watch(playerRef, (el) => {
   observePlayerElement(el);
   if (el) {
@@ -419,12 +415,16 @@ function handleJumpToFloor(): void {
   }
 }
 
-function handleOpenWorkbench(): void {
-  if (!canJumpToFloor.value || audioPlayerState.messageId === null) return;
-  closeSettings();
-  if (!openVoiceWorkbench(audioPlayerState.messageId)) {
-    toast.info('当前页面未找到对应楼层');
+function handleCycleFromMini(): void {
+  if (canJumpToFloor.value && audioPlayerState.messageId !== null) {
+    closeSettings();
+    if (!openVoiceWorkbench(audioPlayerState.messageId)) {
+      toast.info('当前页面未找到对应楼层');
+      setMiniPlayerView('button');
+    }
+    return;
   }
+  setMiniPlayerView('button');
 }
 
 function handleStop(): void {
@@ -462,7 +462,7 @@ function handleStop(): void {
       data-ink-action="player-expand-mini"
       @click="handleExpandMini"
     >
-      <SvgIcon :name="isPlaying ? 'volume-2' : 'headphones'" :size="18" />
+      <SvgIcon name="headphones" :size="18" />
       <span class="ink-mp-fab-dot" :class="fabDotClass" aria-hidden="true" />
     </button>
 
@@ -517,24 +517,12 @@ function handleStop(): void {
         <button
           type="button"
           class="ink-mp-icon-btn"
-          title="最小化为纯按钮"
-          aria-label="最小化为纯按钮"
-          data-ink-action="player-minimize-button"
-          @click="handleMinimizeToButton"
-        >
-          <SvgIcon name="minimize-2" :size="14" />
-        </button>
-
-        <button
-          v-if="canJumpToFloor"
-          type="button"
-          class="ink-mp-icon-btn"
-          title="展开完整工作台"
-          aria-label="展开完整工作台"
+          :title="canJumpToFloor ? '切换为完整工作台' : '切换为纯按钮'"
+          :aria-label="canJumpToFloor ? '切换为完整工作台' : '切换为纯按钮'"
           data-ink-action="player-open-workbench"
-          @click="handleOpenWorkbench"
+          @click="handleCycleFromMini"
         >
-          <SvgIcon name="expand" :size="14" />
+          <SvgIcon name="headphones" :size="14" />
         </button>
 
         <button
