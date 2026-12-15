@@ -5,7 +5,8 @@ import { ttsEndpoint } from '../backends/tts/types';
 import { reactive, ref } from 'vue';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
-import { AUDIO_FORMATS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES, type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
+import { AUDIO_FORMATS, FISH_AUDIO_MODELS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES,
+  type ChronicleConfig, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { assertNoInlineAudio, isServerImagePath } from '../st/files';
@@ -145,7 +146,7 @@ function ttsProfile(entry: unknown): RecordValue {
   }
   if (row.fishAudioParams !== undefined) {
     const params = pick(row.fishAudioParams, ['model', 'latency', 'normalize', 'emotionTags'], 'Fish Audio 参数');
-    text(params.model, 'model');
+    oneOf(params.model, FISH_AUDIO_MODELS, 'Fish Audio 模型');
     if (params.latency !== undefined) oneOf(params.latency, ['normal', 'balanced'], 'latency');
     for (const key of ['normalize', 'emotionTags']) if (params[key] !== undefined) bool(params[key], key);
     row.fishAudioParams = params;

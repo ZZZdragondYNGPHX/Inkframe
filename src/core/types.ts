@@ -16,6 +16,9 @@ export type SizePreset = 'portrait' | 'landscape' | 'square' | 'custom';
 
 export const TTS_BACKEND_TYPES = ['openai_tts', 'fish_audio', 'minimax', 'gptsovits'] as const;
 export type TtsBackendType = typeof TTS_BACKEND_TYPES[number];
+export const FISH_AUDIO_MODELS = ['s3-pro-free', 's3-pro', 'drama-3'] as const;
+export type FishAudioModel = typeof FISH_AUDIO_MODELS[number];
+export const DEFAULT_FISH_AUDIO_MODEL: FishAudioModel = 's3-pro-free';
 export const SPEECH_EMOTIONS = ['neutral', 'happy', 'sad', 'angry', 'fear', 'whisper', 'excited', 'tender', 'sarcastic'] as const;
 export type SpeechEmotion = typeof SPEECH_EMOTIONS[number];
 export type SpeechSegmentKind = 'dialogue' | 'narration' | 'thought';
@@ -65,7 +68,7 @@ export interface TtsProfile {
   volume?: number;
   pitch?: number;
   openaiTtsParams?: { model: string; instructions?: string; extraBodyJson?: string };
-  fishAudioParams?: { model: string; latency?: 'normal' | 'balanced'; normalize?: boolean; emotionTags?: boolean };
+  fishAudioParams?: { model: FishAudioModel; latency?: 'normal' | 'balanced'; normalize?: boolean; emotionTags?: boolean };
   minimaxParams?: { model: string; sampleRate?: number; bitrate?: number; languageBoost?: string };
   gptsovitsParams?: {
     textLang: string;
@@ -551,6 +554,7 @@ export interface SpeechSegment {
   characterId?: string;
   rawText: string;
   spokenText: string;
+  expressiveText?: string;
   emotion: SpeechEmotion;
   direction?: string;
   pauseAfterMs?: number;

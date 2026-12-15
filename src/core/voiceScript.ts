@@ -2,7 +2,8 @@ import type { STMessage } from '../st/types';
 import { computeMessageSourceHash } from './continuity';
 import { findCharacter } from './charExpand';
 import { isRecord, parseProtocolJson } from './promptProtocol';
-import { SPEECH_EMOTIONS, type CharacterCard, type CharacterVoiceConfig, type LlmMessage, type SpeechEmotion,
+import { DEFAULT_FISH_AUDIO_MODEL, FISH_AUDIO_MODELS, SPEECH_EMOTIONS, type CharacterCard, type CharacterVoiceConfig,
+  type FishAudioModel, type LlmMessage, type SpeechEmotion,
   type SpeechSegment, type SpeechSegmentKind, type TextCleaningConfig, type TtsProfile, type TtsReadingMode, type VoiceScript } from './types';
 
 export function computeVoiceSourceHash(message: STMessage, textCleaning?: Partial<TextCleaningConfig>): string {
@@ -28,6 +29,46 @@ export const VOICE_DIRECTOR_SYSTEM_PROMPT = `你是专业有声剧与视觉小�
 5. spokenText 为实际交给 TTS 合成的朗读文本：保留原意与自然标点，可温和清理破坏朗读的纯装饰符号（如多余星号、分隔线、颜文字），禁止改写剧情语义或输出舞台说明标签。
 6. 严格输出合法 JSON 对象，禁止 Markdown 代码块或任何额外解释，格式如下：
 {"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"待朗读文本","emotion":"tender","direction":"轻声放缓，略带笑意","pauseAfterMs":350}]}`;
+
+export function resolveFishDirectorModels({ activeProfile, profiles = [], characters = [] }: {
+  activeProfile?: TtsProfile;
+  profiles?: readonly TtsProfile[];
+  characters?: readonly CharacterCard[];
+}): FishAudioModel[] {
+  const models = new Set<FishAudioModel>();
+  function collect(profile?: TtsProfile) {
+    if (profile?.backendType === 'fish_audio' && profile.fishAudioParams?.emotionTags !== false) {
+      models.add(profile.fishAudioParams?.model ?? DEFAULT_FISH_AUDIO_MODEL);
+    }
+  }
+  collect(activeProfile);
+  for (const { voice } of characters) {
+    if (voice?.profileId && voice.enabled !== false) collect(profiles.find(profile => profile.id === voice.profileId));
+  }
+  return FISH_AUDIO_MODELS.filter(model => models.has(model));
+}
+
+export function buildVoiceDirectorSystemPrompt(fishAudioModels?: readonly FishAudioModel[]): string {
+  if (!fishAudioModels?.length) return VOICE_DIRECTOR_SYSTEM_PROMPT;
+  const models = [...new Set(fishAudioModels)].join('、');
+  const guide = `Fish Audio 语音表现控制指南（当前启用模型：${models}）：
+除上述字段外，请为每条 segment 额外输出可选字段 "expressiveText"（带 Fish Audio 表现控制标记的朗读文本），同时保持 "spokenText" 为干净的纯台词（不含任何控制标签）。
+
+expressiveText 编写规范：
+1. 忠实保留 spokenText 的完整台词文本，不得增删剧情台词或改写原意，仅在合适位置插入控制标签。
+2. 方括号行内指令 [...]（使用简短英文）：
+   - 情绪/语气与自然语言演出指导：放在句首或情绪转折前，例如 [happy]、[sad]、[angry]、[scared]、[excited]、[whisper]、[soft tone]、[sarcastic]、[warm, reassuring]、[voice breaking]、[barely holding it together, forcing a smile]；
+   - 停顿与副语言点标签：放在实际发生处，例如 [pause]、[long pause]、[breath]、[sigh]、[chuckle]、[laughing]、[shaky breath]、[gasp]。
+3. 成对作用域标签 <tag>...</tag>（仅用于需要局部强调或变调的少数关键词句）：
+   - 仅允许使用以下 7 种官方标签：<whisper>...</whisper>、<soft>...</soft>、<emphasis>...</emphasis>、<stress>...</stress>、<forceful>...</forceful>、<slow>...</slow>、<fast>...</fast>；
+   - 标签必须严格成对闭合，不得嵌套同名标签，不得自造其他尖括号标签。
+4. 严禁使用已弃用的圆括号情绪标签（如 (happy)、(whispering)），严禁输出多说话人标记（如 <|speaker:0|>）。
+5. 克制自然原则：平静旁白或普通陈述句可省略 expressiveText（或仅加少量 [pause]）；每句控制标签建议不超过 2～3 处，避免堆砌导致发声失真。`;
+  const drama = 'Drama 3 戏剧化增强提示：当前包含 drama-3 模型，适合有声剧与强情绪角色演绎。在情绪爆发、压抑哭腔、轻笑试探或语速骤变的关键对白中，可更充分地使用自然语言方括号演出指令（如 [voice trembling, holding back tears]）、副语言点标签与局部作用域标签来拉开戏剧张力；常规过渡句仍保持克制。';
+  const example = `含 expressiveText 的输出示例：
+{"segments":[{"kind":"dialogue","speaker":"角色名","rawText":"原文片段","spokenText":"我没事，你先走吧。","expressiveText":"[soft tone] 我没事。[pause] <whisper>你先走吧。</whisper>","emotion":"tender","direction":"强装镇定，末尾轻声","pauseAfterMs":450}]}`;
+  return [VOICE_DIRECTOR_SYSTEM_PROMPT, guide, ...(fishAudioModels.includes('drama-3') ? [drama] : []), example].join('\n\n');
+}
 
 export function sanitizeSpokenText(raw: string): string {
   return raw.replace(/[（(][\s~～*☆★♪ノヽづっゝ▽ω艸∀﹏︶◕•́ʕʔ≧≦╯╰┬┻益Д゜ﾟ°＾^_><;；TQA0oOvV-]{2,}[）)]/gu, '')
@@ -144,9 +185,10 @@ export function filterPlayableSegments(script: VoiceScript, readingMode = script
 
 export function buildVoiceDirectorMessages(options: {
   cleanedText: string; previousContext?: string; defaultSpeaker: string; characters?: CharacterCard[]; extraRules?: string;
+  fishAudioModels?: readonly FishAudioModel[];
 }): LlmMessage[] {
   const roster = (options.characters ?? []).map(({ name, aliases }) => ({ name, aliases }));
-  return [{ role: 'system', content: VOICE_DIRECTOR_SYSTEM_PROMPT }, { role: 'user', content: [
+  return [{ role: 'system', content: buildVoiceDirectorSystemPrompt(options.fishAudioModels) }, { role: 'user', content: [
     '默认楼层说话人：' + options.defaultSpeaker, '角色名录：' + JSON.stringify(roster),
     options.extraRules?.trim() && '附加规则：' + options.extraRules,
     options.previousContext?.trim() && '上文（仅供参考，不要朗读）：\n' + options.previousContext,
@@ -166,13 +208,16 @@ export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions &
     if (typeof speaker !== 'string') throw invalid('speaker');
     if (typeof rawText !== 'string' || !rawText.trim()) throw invalid('rawText');
     if (typeof spokenText !== 'string' || !sanitizeSpokenText(spokenText)) throw invalid('spokenText');
+    if (row.expressiveText !== undefined && typeof row.expressiveText !== 'string') throw invalid('expressiveText');
+    const expressiveText = row.expressiveText?.replace(/\s+/g, ' ').trim();
     if (!SPEECH_EMOTIONS.includes(emotion as SpeechEmotion)) throw invalid('emotion');
     if (direction !== undefined && (typeof direction !== 'string' || [...direction].length > 20)) throw invalid('direction');
     if (typeof pauseAfterMs !== 'number' || !Number.isInteger(pauseAfterMs) || pauseAfterMs < 0 || pauseAfterMs > 1500) throw invalid('pauseAfterMs');
     const start = options.cleanedText.indexOf(rawText, cursor);
     if (start >= 0) cursor = start + rawText.length;
     return { id: crypto.randomUUID(), index, kind, ...speakerFor(kind, speaker, options), rawText,
-      spokenText: sanitizeSpokenText(spokenText), emotion: emotion as SpeechEmotion, direction, pauseAfterMs,
+      spokenText: sanitizeSpokenText(spokenText), ...(expressiveText ? { expressiveText } : {}),
+      emotion: emotion as SpeechEmotion, direction, pauseAfterMs,
       ...(start >= 0 ? { startOffset: start, endOffset: cursor } : {}), candidates: [], selectedCandidateId: null };
   });
   return makeScript('director', options, segments);

@@ -2,9 +2,12 @@
 import { computed, onMounted, ref, toRaw } from 'vue';
 import {
   AUDIO_FORMATS,
+  DEFAULT_FISH_AUDIO_MODEL,
+  FISH_AUDIO_MODELS,
   TTS_BACKEND_TYPES,
   type AudioFormat,
   type AudioStoragePolicy,
+  type FishAudioModel,
   type TtsBackendType,
   type TtsProfile,
   type TtsReadingMode,
@@ -43,6 +46,28 @@ const { confirm } = useConfirm();
 // ============================================================================
 // Constants & Option Lists
 // ============================================================================
+
+const FISH_AUDIO_MODEL_META: Record<FishAudioModel, { label: string; subtitle: string }> = {
+  's3-pro-free': {
+    label: 'S3 Pro Free (s3-pro-free)',
+    subtitle: '免费测试档，支持完整表现控制标签',
+  },
+  's3-pro': {
+    label: 'S3 Pro (s3-pro)',
+    subtitle: '旗舰稳定档，支持情绪与词级精细控制',
+  },
+  'drama-3': {
+    label: 'Drama 3 (drama-3)',
+    subtitle: '戏剧化演绎档，强情绪与副语言表现力',
+  },
+};
+
+const FISH_AUDIO_MODEL_OPTIONS: InkSelectOption<FishAudioModel>[] = FISH_AUDIO_MODELS.map(
+  (model) => ({
+    value: model,
+    ...FISH_AUDIO_MODEL_META[model],
+  }),
+);
 
 const AUDIO_FORMAT_OPTIONS: InkSelectOption<AudioFormat>[] = AUDIO_FORMATS.map((fmt) => ({
   value: fmt,
@@ -142,7 +167,7 @@ function connectionNameById(id: string): string {
 
 function profileModelSummary(profile: TtsProfile): string {
   if (profile.backendType === 'openai_tts') return profile.openaiTtsParams?.model || 'gpt-4o-mini-tts';
-  if (profile.backendType === 'fish_audio') return profile.fishAudioParams?.model || 's1';
+  if (profile.backendType === 'fish_audio') return profile.fishAudioParams?.model || DEFAULT_FISH_AUDIO_MODEL;
   if (profile.backendType === 'minimax') return profile.minimaxParams?.model || 'speech-02-hd';
   return `${profile.gptsovitsParams?.textLang || 'zh'} / ${profile.gptsovitsParams?.promptLang || 'zh'}`;
 }
@@ -168,7 +193,7 @@ interface TtsProfileDraft {
   openaiInstructions: string;
   openaiExtraBodyJson: string;
   // Fish Audio
-  fishModel: string;
+  fishModel: FishAudioModel;
   fishLatency: 'normal' | 'balanced';
   fishNormalize: boolean;
   fishEmotionTags: boolean;
@@ -226,7 +251,7 @@ function startCreateProfile(): void {
     openaiModel: 'gpt-4o-mini-tts',
     openaiInstructions: '',
     openaiExtraBodyJson: '',
-    fishModel: 's1',
+    fishModel: DEFAULT_FISH_AUDIO_MODEL,
     fishLatency: 'normal',
     fishNormalize: true,
     fishEmotionTags: true,
@@ -261,7 +286,7 @@ function startEditProfile(profile: TtsProfile): void {
     openaiModel: profile.openaiTtsParams?.model ?? 'gpt-4o-mini-tts',
     openaiInstructions: profile.openaiTtsParams?.instructions ?? '',
     openaiExtraBodyJson: profile.openaiTtsParams?.extraBodyJson ?? '',
-    fishModel: profile.fishAudioParams?.model ?? 's1',
+    fishModel: profile.fishAudioParams?.model ?? DEFAULT_FISH_AUDIO_MODEL,
     fishLatency: profile.fishAudioParams?.latency ?? 'normal',
     fishNormalize: profile.fishAudioParams?.normalize ?? true,
     fishEmotionTags: profile.fishAudioParams?.emotionTags ?? true,
@@ -339,7 +364,7 @@ function buildProfileFromDraft(draft: TtsProfileDraft): TtsProfile {
     };
   } else if (draft.backendType === 'fish_audio') {
     base.fishAudioParams = {
-      model: draft.fishModel.trim() || 's1',
+      model: draft.fishModel,
       latency: draft.fishLatency,
       normalize: draft.fishNormalize,
       emotionTags: draft.fishEmotionTags,
@@ -833,11 +858,12 @@ onMounted(() => {
         <!-- Fish Audio -->
         <template v-else-if="profileDraft.backendType === 'fish_audio'">
           <div class="ink-editor-grid ink-editor-grid--2">
-            <InkInput
-              v-model="profileDraft.fishModel"
+            <InkSelect
+              :model-value="profileDraft.fishModel"
+              :options="FISH_AUDIO_MODEL_OPTIONS"
               label="模型标识"
-              placeholder="s1 / s2-pro"
-              data-ink-input="tts-fish-model"
+              data-ink-select="tts-fish-model"
+              @update:model-value="(val) => { if (profileDraft) profileDraft.fishModel = val as FishAudioModel; }"
             />
             <div class="ink-field">
               <span class="ink-field-label">延迟策略 (latency)</span>
@@ -871,7 +897,7 @@ onMounted(() => {
             />
             <InkSwitch
               v-model="profileDraft.fishEmotionTags"
-              label="自动注入情绪标签 (emotionTags)"
+              label="自动注入表现控制标签 (emotionTags)"
               data-ink-switch="tts-fish-emotion-tags"
             />
           </div>

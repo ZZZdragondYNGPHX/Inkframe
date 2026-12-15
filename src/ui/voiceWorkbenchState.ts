@@ -13,6 +13,9 @@ export interface VoiceSegmentEditDraft {
   direction: string;
   pauseAfterMs: number;
   spokenText: string;
+  expressiveText: string;
+  expressiveTextEdited?: boolean;
+  expressiveTextEditVersion?: number;
 }
 export interface VoiceWorkbenchPosition { left: number; top: number }
 export type VoiceWorkbenchThemeMode = 'auto' | 'light' | 'dark';
@@ -69,6 +72,11 @@ let boundMessage: STMessage | undefined;
 const messageIdentities = new WeakMap<STMessage, string>();
 let nextMessageIdentity = 0;
 let nextPregenToken = 0;
+let nextExpressiveEditToken = 0;
+
+export function nextExpressiveEditVersion(): number {
+  return ++nextExpressiveEditToken;
+}
 
 // Floor indices can change. Keep the identity local to the workbench, outside the host's JSONL.
 function getMessageIdentity(message: STMessage): string {

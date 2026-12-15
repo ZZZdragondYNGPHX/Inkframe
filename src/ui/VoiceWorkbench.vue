@@ -66,6 +66,7 @@ import {
   failFloorPregen,
   finishFloorPregen,
   minimizeVoiceWorkbench,
+  nextExpressiveEditVersion,
   openVoiceWorkbench,
   setFloorScriptMode,
   setVoiceSegmentDraft,
@@ -1010,13 +1011,19 @@ function baseDraftFromSegment(seg: SpeechSegment): VoiceSegmentEditDraft {
     direction: seg.direction ?? '',
     pauseAfterMs: seg.pauseAfterMs ?? 0,
     spokenText: seg.spokenText,
+    expressiveText: seg.expressiveText ?? '',
+    expressiveTextEdited: false,
+    expressiveTextEditVersion: 0,
   };
 }
 
 function currentEditDraftFor(seg: SpeechSegment): VoiceSegmentEditDraft {
   const key = draftKeyFor(seg.id);
   const existing = key ? voiceWorkbenchState.drafts[key] : undefined;
-  return existing ?? baseDraftFromSegment(seg);
+  if (!existing) return baseDraftFromSegment(seg);
+  return existing.expressiveTextEdited
+    ? existing
+    : { ...existing, expressiveText: seg.expressiveText ?? '' };
 }
 
 function patchSegmentDraft(
@@ -1077,12 +1084,15 @@ async function handleSaveEditSegment(seg: SpeechSegment): Promise<void> {
     0,
     Math.min(1500, Math.round(Number.isFinite(draft.pauseAfterMs) ? draft.pauseAfterMs : 0)),
   );
+  const nextExpressive = draft.expressiveText.trim();
   const frozenChatId = floor.chatId;
   const frozenMessage = floor.message;
   const frozenMessageId = floor.messageId;
   const frozenSwipeId = floor.swipeId;
   const frozenKey = voiceDraftKey(frozenChatId, frozenMessage, frozenSwipeId, seg.id);
+  const frozenDraft = voiceWorkbenchState.drafts[frozenKey];
   const frozenVersion = draftVersions.get(frozenKey) ?? 0;
+  const frozenExpressiveVersion = draft.expressiveTextEditVersion ?? 0;
 
   savingDraftCounts[frozenKey] = (savingDraftCounts[frozenKey] ?? 0) + 1;
   try {
@@ -1093,8 +1103,12 @@ async function handleSaveEditSegment(seg: SpeechSegment): Promise<void> {
       direction: draft.direction.trim(),
       pauseAfterMs,
       spokenText,
+      ...(draft.expressiveTextEdited ? { expressiveText: nextExpressive } : {}),
     });
-    if ((draftVersions.get(frozenKey) ?? 0) === frozenVersion) {
+    if (
+      (draftVersions.get(frozenKey) ?? 0) === frozenVersion &&
+      voiceWorkbenchState.drafts[frozenKey] === frozenDraft
+    ) {
       bumpDraftVersion(frozenKey);
       setVoiceSegmentDraft(frozenKey, null);
       const stillOnSameFloor =
@@ -1104,6 +1118,14 @@ async function handleSaveEditSegment(seg: SpeechSegment): Promise<void> {
         boundFloor.value?.swipeId === frozenSwipeId;
       if (stillOnSameFloor && voiceWorkbenchState.activeEditSegmentId === seg.id) {
         voiceWorkbenchState.activeEditSegmentId = null;
+      }
+    } else if (frozenExpressiveVersion > 0) {
+      const liveDraft = voiceWorkbenchState.drafts[frozenKey];
+      if (
+        liveDraft?.expressiveTextEdited &&
+        liveDraft.expressiveTextEditVersion === frozenExpressiveVersion
+      ) {
+        liveDraft.expressiveTextEdited = false;
       }
     }
     toast.success('已更新语音片段');
@@ -1878,6 +1900,14 @@ watch(showFloatingCaption, (visible) => {
                         {{ seg.direction }}
                       </span>
                       <span
+                        v-if="seg.expressiveText"
+                        class="ink-vw-pill"
+                        :title="seg.expressiveText"
+                        data-ink-seg-expressive
+                      >
+                        表现标签
+                      </span>
+                      <span
                         v-if="seg.pauseAfterMs"
                         class="ink-vw-pill ink-vw-pill--pause"
                         data-ink-seg-pause
@@ -2033,6 +2063,23 @@ watch(showFloatingCaption, (visible) => {
                       label="朗读文本"
                       data-ink-input="seg-spoken-text"
                       @update:model-value="(val) => patchSegmentDraft(seg, { spokenText: val })"
+                    />
+
+                    <InkTextarea
+                      :model-value="currentEditDraftFor(seg).expressiveText"
+                      :disabled="isAnalyzing"
+                      :rows="2"
+                      label="表现控制文本（Fish Audio 可选）"
+                      placeholder="留空则按情绪自动添加标签；支持 [pause]、[sigh]、<whisper>...</whisper> 等 Fish 控制语法"
+                      data-ink-input="seg-expressive-text"
+                      @update:model-value="
+                        (val) =>
+                          patchSegmentDraft(seg, {
+                            expressiveText: val,
+                            expressiveTextEdited: true,
+                            expressiveTextEditVersion: nextExpressiveEditVersion(),
+                          })
+                      "
                     />
 
                     <div class="ink-vw-seg-editor-actions">
