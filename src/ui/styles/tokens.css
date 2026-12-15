@@ -172,6 +172,7 @@
 :host {
   all: initial;
   display: block;
+  box-sizing: border-box;
   color-scheme: var(--ink-color-scheme);
   font-family: var(--ink-font-sans);
   font-size: var(--ink-text-base);
