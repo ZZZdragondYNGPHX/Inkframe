@@ -192,9 +192,8 @@ function ttsProfile(entry: unknown): RecordValue {
 }
 
 function validateTtsSettings(value: RecordValue): void {
-  for (const key of ['ttsEnabled', 'ttsAutoPlayOnAssistantMessage', 'ttsAutoContinueNextFloor']) bool(value[key], key);
+  for (const key of ['ttsEnabled', 'ttsAutoContinueNextFloor']) bool(value[key], key);
   for (const key of ['voiceLlmConnectionId', 'activeTtsProfileId', 'ttsDirectorExtraRules']) text(value[key], key);
-  oneOf(value.ttsReadingMode, ['gal', 'audiobook'], 'ttsReadingMode');
   oneOf(value.ttsScriptMode, ['rule', 'director'], 'ttsScriptMode');
   oneOf(value.ttsStoragePolicy, ['auto', 'server', 'cache_only'], 'ttsStoragePolicy');
   number(value.ttsPlaybackRate, 0.5, 2, 'ttsPlaybackRate');
@@ -396,7 +395,7 @@ function notifySettingsApplied(next: InkframeSettings): void {
 export function loadSettings(...args: [context?: STContext | undefined]): InkframeSettings {
   const hasExplicit = args.length > 0;
   const context = hasExplicit ? args[0] : tryGetStContext();
-  const stored = context?.extensionSettings.sceneweave ?? context?.extensionSettings.inkframe;
+  const stored = context?.extensionSettings.sceneweave;
   let validated: InkframeSettings | undefined;
   try {
     validated = stored === undefined ? createDefaultSettings() : validateSettings(stored, { normalizeLegacySeed: true });
@@ -417,26 +416,17 @@ export function loadSettings(...args: [context?: STContext | undefined]): Inkfra
 export function saveSettings(context?: STContext): void {
   persistSettings(validateSettings(settings), context ?? getStContext(), 'save');
 }
-// Preserve absent vs explicitly undefined keys, even when both namespaces existed.
+// Preserve absent vs explicitly undefined keys.
 function stageHostSettings(target: RecordValue, value: InkframeSettings | InkframeChatMetadata): () => void {
   const hadCurrent = Object.hasOwn(target, 'sceneweave'), previous = target.sceneweave;
-  const hadLegacy = Object.hasOwn(target, 'inkframe'), legacy = target.inkframe;
   target.sceneweave = value;
   const written = target.sceneweave;
-  const rollback = () => {
+  return () => {
     // A later save may already have replaced this snapshot while saveMetadata was pending.
     if (target.sceneweave !== written) return;
     if (hadCurrent) target.sceneweave = previous;
     else delete target.sceneweave;
-    if (hadLegacy && !Object.hasOwn(target, 'inkframe')) target.inkframe = legacy;
   };
-  try {
-    if (hadLegacy) delete target.inkframe;
-  } catch (error) {
-    rollback();
-    throw error;
-  }
-  return rollback;
 }
 
 function persistSettings(validated: InkframeSettings, st: STContext, operation: 'save' | 'import'): string | undefined {
@@ -460,7 +450,7 @@ function persistSettings(validated: InkframeSettings, st: STContext, operation: 
     throw error;
   }
 }
-const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride', 'autoTtsOverride'] as const;
+const chatOverrides = ['autoSelectOverride', 'autoGenerateOverride', 'continuityOverride'] as const;
 export function validateChatSettings(input: unknown): InkframeChatMetadata {
   const source = object(input, '聊天配置');
   oneOf(source.version, [1], '聊天 version');
@@ -470,10 +460,6 @@ export function validateChatSettings(input: unknown): InkframeChatMetadata {
     value.enabledGlobalQualifiers = [...new Set(source.enabledGlobalQualifiers.map(checkedQualifier))];
   }
   for (const key of chatOverrides) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
-  if (source.ttsReadingModeOverride !== undefined) {
-    oneOf(source.ttsReadingModeOverride, ['gal', 'audiobook'], 'ttsReadingModeOverride');
-    value.ttsReadingModeOverride = source.ttsReadingModeOverride as InkframeChatMetadata['ttsReadingModeOverride'];
-  }
   if (source.ttsScriptModeOverride !== undefined) {
     oneOf(source.ttsScriptModeOverride, ['rule', 'director'], 'ttsScriptModeOverride');
     value.ttsScriptModeOverride = source.ttsScriptModeOverride as InkframeChatMetadata['ttsScriptModeOverride'];
@@ -481,12 +467,12 @@ export function validateChatSettings(input: unknown): InkframeChatMetadata {
   return value;
 }
 export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
-  for (const key of [...chatOverrides, 'enabledGlobalQualifiers', 'ttsReadingModeOverride', 'ttsScriptModeOverride'] as const) delete chatSettings[key];
+  for (const key of [...chatOverrides, 'enabledGlobalQualifiers', 'ttsScriptModeOverride'] as const) delete chatSettings[key];
   chatSettings.characters = [];
   chatSettings.version = 1;
   try { activeChatIdRef.value = context ? getChatId(context) : ''; }
   catch { activeChatIdRef.value = ''; }
-  const input = context?.chatMetadata?.sceneweave ?? context?.chatMetadata?.inkframe;
+  const input = context?.chatMetadata?.sceneweave;
   if (input !== undefined && input !== null) Object.assign(chatSettings, validateChatSettings(input));
   return chatSettings;
 }
@@ -541,7 +527,6 @@ function normalizeEndpointForSecretCheck(raw: string): string {
 }
 
 const ENDPOINT_BINDINGS_KEY = 'sceneweave_endpoints_v1';
-const LEGACY_ENDPOINT_BINDINGS_KEY = 'inkframe_endpoints_v1';
 
 function buildConnectionFingerprints(config: InkframeSettings): Record<string, string> {
   const map: Record<string, string> = {};
@@ -563,8 +548,7 @@ function buildConnectionFingerprints(config: InkframeSettings): Record<string, s
 
 function readStoredFingerprints(scope: string | undefined): Record<string, string> {
   try {
-    const raw = localStorage.getItem(scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope))
-      ?? localStorage.getItem(scopedLocalStorageKey(LEGACY_ENDPOINT_BINDINGS_KEY, scope));
+    const raw = localStorage.getItem(scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -576,10 +560,7 @@ function readStoredFingerprints(scope: string | undefined): Record<string, strin
 
 function clearDeviceFingerprints(scope: string | undefined): void {
   const key = scopedLocalStorageKey(ENDPOINT_BINDINGS_KEY, scope);
-  // An empty snapshot prevents fallback to stale bindings after the last secret is removed.
-  if (localStorage.getItem(scopedLocalStorageKey(LEGACY_ENDPOINT_BINDINGS_KEY, scope)) !== null) {
-    if (localStorage.getItem(key) !== '{}') localStorage.setItem(key, '{}');
-  } else if (localStorage.getItem(key) !== null) localStorage.removeItem(key);
+  if (localStorage.getItem(key) !== null) localStorage.removeItem(key);
 }
 
 function recordDeviceConnectionFingerprints(

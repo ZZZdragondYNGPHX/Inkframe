@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
-import type { FloorStageStyle, ThemeMode, TtsReadingMode, TtsScriptMode } from '../core/types';
+import type { FloorStageStyle, ThemeMode } from '../core/types';
 import { tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { pruneImageHistory } from '../state/imageHistory';
@@ -245,25 +245,11 @@ function handleFixPipelineIssue(issue: PipelineIssue): void {
 // ============================================================================
 
 type TriState = 'inherit' | 'on' | 'off';
-type ChatReadingChoice = 'inherit' | TtsReadingMode;
-type ChatScriptChoice = 'inherit' | TtsScriptMode;
 
 const TRI_STATE_OPTIONS: ReadonlyArray<{ value: TriState; label: string }> = [
   { value: 'inherit', label: '跟随全局' },
   { value: 'on', label: '强制开启' },
   { value: 'off', label: '强制关闭' },
-];
-
-const CHAT_READING_OPTIONS: ReadonlyArray<{ value: ChatReadingChoice; label: string }> = [
-  { value: 'inherit', label: '跟随全局' },
-  { value: 'audiobook', label: '有声剧' },
-  { value: 'gal', label: 'GAL 模式' },
-];
-
-const CHAT_SCRIPT_OPTIONS: ReadonlyArray<{ value: ChatScriptChoice; label: string }> = [
-  { value: 'inherit', label: '跟随全局' },
-  { value: 'rule', label: '极速规则' },
-  { value: 'director', label: 'LLM 导演' },
 ];
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string }> = [
@@ -284,9 +270,19 @@ const voiceStatusSummary = computed(() => {
   if (settings.ttsEnabled === false) {
     return '已关闭 · 楼层配音入口已隐藏';
   }
-  const modeLabel = (settings.ttsReadingMode ?? 'audiobook') === 'gal' ? 'GAL 模式' : '有声剧';
-  const autoPlayLabel = settings.ttsAutoPlayOnAssistantMessage ? ' · 回复后自动朗读' : '';
-  return `已启用 · ${modeLabel}${autoPlayLabel}`;
+  const scriptLabel = (settings.ttsScriptMode ?? 'rule') === 'director' ? 'LLM 导演' : '极速规则';
+  return `已启用 · ${scriptLabel}`;
+});
+
+const chatVoiceScriptSummary = computed(() => {
+  const globalLabel = (settings.ttsScriptMode ?? 'rule') === 'director' ? 'LLM 导演' : '极速规则';
+  if (chatSettings.ttsScriptModeOverride === 'director') {
+    return `已覆盖为 LLM 导演（全局：${globalLabel}）`;
+  }
+  if (chatSettings.ttsScriptModeOverride === 'rule') {
+    return `已覆盖为极速规则（全局：${globalLabel}）`;
+  }
+  return `跟随全局（${globalLabel}）`;
 });
 
 const activeChatOverrideCount = computed(() => {
@@ -294,9 +290,7 @@ const activeChatOverrideCount = computed(() => {
   if (chatSettings.autoSelectOverride !== undefined) count += 1;
   if (chatSettings.autoGenerateOverride !== undefined) count += 1;
   if (chatSettings.continuityOverride !== undefined) count += 1;
-  if (chatSettings.ttsReadingModeOverride !== undefined) count += 1;
   if (chatSettings.ttsScriptModeOverride !== undefined) count += 1;
-  if (chatSettings.autoTtsOverride !== undefined) count += 1;
   return count;
 });
 
@@ -458,36 +452,13 @@ async function handleContinuityOverride(state: TriState): Promise<void> {
   );
 }
 
-async function handleChatReadingModeOverride(choice: ChatReadingChoice): Promise<void> {
-  await commitChatOverrides(
-    { ttsReadingModeOverride: choice === 'inherit' ? undefined : choice },
-    toast,
-  );
-}
-
-async function handleChatScriptModeOverride(choice: ChatScriptChoice): Promise<void> {
-  await commitChatOverrides(
-    { ttsScriptModeOverride: choice === 'inherit' ? undefined : choice },
-    toast,
-  );
-}
-
-async function handleAutoTtsOverride(state: TriState): Promise<void> {
-  await commitChatOverrides(
-    { autoTtsOverride: state === 'inherit' ? undefined : state === 'on' },
-    toast,
-  );
-}
-
 async function handleResetAllChatOverrides(): Promise<void> {
   await commitChatOverrides(
     {
       autoSelectOverride: undefined,
       autoGenerateOverride: undefined,
       continuityOverride: undefined,
-      ttsReadingModeOverride: undefined,
       ttsScriptModeOverride: undefined,
-      autoTtsOverride: undefined,
     },
     toast,
     {
@@ -999,90 +970,22 @@ async function handleImportFile(event: Event): Promise<void> {
         <section class="ink-card-group-block">
           <div class="ink-card-group-head">
             <h3 class="ink-card-group-title">语音配音覆盖</h3>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="goto-voice-strategy"
-              @click="openVoiceStrategyTab"
-            >
-              <span>语音策略设置</span>
-              <SvgIcon name="chevron-right" :size="13" />
-            </InkButton>
           </div>
           <div class="ink-card-group">
-            <div class="ink-setting-row">
-              <div class="ink-setting-info">
-                <span class="ink-setting-label">本聊 · 朗读模式</span>
-                <span class="ink-setting-desc">
-                  当前全局：{{ (settings.ttsReadingMode ?? 'audiobook') === 'gal' ? 'GAL 模式' : '有声剧' }}
-                </span>
-              </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="本聊朗读模式">
-                <button
-                  v-for="item in CHAT_READING_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      (chatSettings.ttsReadingModeOverride ?? 'inherit') === item.value,
-                  }"
-                  :data-ink-chat-reading-mode="item.value"
-                  @click="handleChatReadingModeOverride(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="ink-setting-row">
+            <div class="ink-setting-row" data-ink-chat-voice-summary>
               <div class="ink-setting-info">
                 <span class="ink-setting-label">本聊 · 剧本切分</span>
-                <span class="ink-setting-desc">
-                  当前全局：{{ (settings.ttsScriptMode ?? 'rule') === 'director' ? 'LLM 导演' : '极速规则' }}
-                </span>
+                <span class="ink-setting-desc">{{ chatVoiceScriptSummary }}</span>
               </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="本聊剧本切分">
-                <button
-                  v-for="item in CHAT_SCRIPT_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      (chatSettings.ttsScriptModeOverride ?? 'inherit') === item.value,
-                  }"
-                  :data-ink-chat-script-mode="item.value"
-                  @click="handleChatScriptModeOverride(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="ink-setting-row">
-              <div class="ink-setting-info">
-                <span class="ink-setting-label">本聊 · 自动朗读</span>
-                <span class="ink-setting-desc">
-                  当前全局：{{ settings.ttsAutoPlayOnAssistantMessage ? '开启' : '关闭' }}
-                </span>
-              </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="本聊自动朗读">
-                <button
-                  v-for="item in TRI_STATE_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      overrideToTriState(chatSettings.autoTtsOverride) === item.value,
-                  }"
-                  :data-ink-auto-tts-override="item.value"
-                  @click="handleAutoTtsOverride(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                data-ink-action="goto-voice-strategy"
+                @click="openVoiceStrategyTab"
+              >
+                <span>前往语音策略设置</span>
+                <SvgIcon name="chevron-right" :size="13" />
+              </InkButton>
             </div>
           </div>
         </section>

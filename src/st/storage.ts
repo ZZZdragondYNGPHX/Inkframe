@@ -1,6 +1,7 @@
 import { isProxy } from 'vue';
+import { isGalScenePlan } from '../core/galTimeline';
 import { createLedgerNode } from '../core/continuity';
-import type { AudioCandidate, SpeechSegment, VoiceScript, ImageCandidate, LedgerNode, MessageInkframeData, SentenceAnnotation, StoryboardPage, SwipeInkframeBucket, VisualCritique } from '../core/types';
+import type { AudioCandidate, GalScenePlan, SpeechSegment, VoiceScript, ImageCandidate, LedgerNode, MessageInkframeData, SentenceAnnotation, StoryboardPage, SwipeInkframeBucket, VisualCritique } from '../core/types';
 import { getStContext } from './context';
 import { getMessageInkframe, isInkframeData } from './messageData';
 import { assertNoInlineAudio, isServerAudioPath, isServerImagePath } from './files';
@@ -9,8 +10,8 @@ import type { STContext, STMessage } from './types';
 export { getMessageInkframe, getMessageInkframe as getMessageSceneWeave };
 
 // These values cross the host's structuredClone and JSONL boundaries. Nested Vue proxies must also be detached.
-function plainCopy<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
+function plainCopy<T>(value: T, fields?: string[]): T {
+  return JSON.parse(JSON.stringify(value, fields)) as T;
 }
 
 export function getSwipeId(message: STMessage): string { return String(message.swipe_id ?? 0); }
@@ -121,11 +122,10 @@ export function reindexBucketsAfterSwipeDelete(message: STMessage, deletedSwipeI
   const seen = new Set<MessageInkframeData['bySwipe']>();
   let changed = false;
   function reindex(extra: STMessage['extra']) {
-    for (const stored of [extra?.sceneweave, extra?.inkframe]) {
-      if (!isInkframeData(stored) || seen.has(stored.bySwipe)) continue;
-      seen.add(stored.bySwipe);
-      changed = reindexInkframeData(stored, deletedSwipeId) || changed;
-    }
+    const stored = extra?.sceneweave;
+    if (!isInkframeData(stored) || seen.has(stored.bySwipe)) return;
+    seen.add(stored.bySwipe);
+    changed = reindexInkframeData(stored, deletedSwipeId) || changed;
   }
   reindex(message.extra);
   if (Array.isArray(message.swipe_info)) {
@@ -178,7 +178,7 @@ export async function saveMessageData(context: STContext = getStContext()): Prom
 // Whitelist metadata so transient synthesis results (bytes, payloadSent, etc.) cannot reach chat JSONL.
 const audioFields = ['id', 'createdAt', 'path', 'cacheKey', 'storage', 'mimeType', 'extension', 'byteLength',
   'durationMs', 'profileId', 'backendType', 'voiceId', 'emotion', 'spokenTextSnapshot'] satisfies (keyof AudioCandidate)[];
-const scriptFields = ['version', 'mode', 'readingMode', 'sourceHash', 'createdAt', 'updatedAt', 'segments',
+const scriptFields = ['version', 'mode', 'sourceHash', 'createdAt', 'updatedAt', 'segments',
   'id', 'index', 'kind', 'speaker', 'characterId', 'rawText', 'spokenText', 'expressiveText', 'expressiveDialect', 'emotion', 'direction',
   'pauseAfterMs', 'startOffset', 'endOffset', 'candidates', 'selectedCandidateId', ...audioFields];
 
@@ -193,6 +193,22 @@ function validateAudioCandidate(candidate: AudioCandidate): void {
     }
   }
   assertNoInlineAudio(candidate);
+}
+
+// Only stable text and image references belong in a persisted plan.
+const galFields = ['version', 'sourceHash', 'beats', 'id', 'title', 'summary', 'startAnchor', 'annotationId', 'candidateId',
+  'exact', 'prefix', 'suffix', 'occurrenceIndex', 'paragraphIndex', 'semanticUnits', 'semanticDismissedQuote',
+  'role', 'text', 'weight', 'aliases', 'negated'];
+
+export function setMessageGalPlan(message: STMessage, plan: GalScenePlan | undefined, swipeId = getSwipeId(message)): void {
+  if (plan === undefined) {
+    const bucket = getMessageBucket(message, swipeId);
+    if (bucket) delete bucket.gal;
+    return;
+  }
+  const copy = plainCopy(plan, galFields);
+  if (!isGalScenePlan(copy)) throw new Error('GAL 分幕计划格式无效');
+  getMessageBucket(message, swipeId, true)!.gal = copy;
 }
 
 export function setMessageVoiceScript(message: STMessage, script: VoiceScript, swipeId = getSwipeId(message)): void {

@@ -4,7 +4,7 @@ import { createAnchor, evaluateSemanticRetention, resolveAnchor, type DriftedUni
 import { createCharacterIndex, findCharacterInIndex } from './charExpand';
 import { cleanMessageText } from './textCleaner';
 import type { CharacterCard, SentenceAnnotation, SpeechEmotion, SpeechSegment, SpeechSegmentKind, StoryboardPage,
-  TextAnchor, TextCleaningConfig, TtsReadingMode, VoiceScript } from './types';
+  TextAnchor, TextCleaningConfig, VoiceScript } from './types';
 import { alignSegmentRange, buildRuleVoiceScript, computeVoiceSourceHash } from './voiceScript';
 
 interface Range { startOffset: number; endOffset: number }
@@ -68,7 +68,6 @@ export interface FloorLayoutInput {
     createdAt?: number;
   }[];
   voiceScript?: VoiceScript | null;
-  readingMode?: TtsReadingMode;
 }
 
 export function resolveAnchorInCleanedText(cleanedText: string, rawText: string, sourceOffsets: readonly number[],
@@ -230,6 +229,22 @@ function canGroup(previous: TheaterBlock, next: SpeechSegment, text: string): bo
   return normalize(previous.speaker) === normalize(next.speaker);
 }
 
+export function* alignVoiceSegments(script: VoiceScript, cleanedText: string): Generator<SpeechSegment> {
+  let cursor = 0;
+  for (const original of script.segments) {
+    let segment = original;
+    const { startOffset, endOffset } = original;
+    if (startOffset === undefined || endOffset === undefined || startOffset < cursor || endOffset <= startOffset ||
+        endOffset > cleanedText.length) {
+      const range = alignSegmentRange(cleanedText, original.rawText, cursor);
+      segment = { ...original, startOffset: range?.start, endOffset: range?.end,
+        rawText: range ? cleanedText.slice(range.start, range.end) : original.rawText };
+    }
+    cursor = segment.endOffset ?? cursor;
+    yield segment;
+  }
+}
+
 export function buildTheaterLayout(input: FloorLayoutInput): TheaterFloorLayout {
   const layout = collectAttachments(input);
   const { message, characters = [], voiceScript } = input;
@@ -237,19 +252,9 @@ export function buildTheaterLayout(input: FloorLayoutInput): TheaterFloorLayout 
   const sourceHash = computeVoiceSourceHash(message, input.textCleaning);
   const stored = voiceScript?.sourceHash === sourceHash && voiceScript.segments.length ? voiceScript : undefined;
   const script = stored ?? buildRuleVoiceScript({ text: layout.cleanedText, sourceHash, characters, preview: true,
-    readingMode: input.readingMode ?? 'audiobook', defaultSpeaker: message.name?.trim() || '角色' }, index);
+    defaultSpeaker: message.name?.trim() || '角色' }, index);
   const blocks: TheaterBlock[] = [];
-  let cursor = 0;
-  for (const original of script.segments) {
-    let segment = original;
-    const { startOffset, endOffset } = original;
-    if (startOffset === undefined || endOffset === undefined || startOffset < cursor || endOffset <= startOffset ||
-        endOffset > layout.cleanedText.length) {
-      const range = alignSegmentRange(layout.cleanedText, original.rawText, cursor);
-      segment = { ...original, startOffset: range?.start, endOffset: range?.end,
-        rawText: range ? layout.cleanedText.slice(range.start, range.end) : original.rawText };
-    }
-    cursor = segment.endOffset ?? cursor;
+  for (const segment of alignVoiceSegments(script, layout.cleanedText)) {
     let block = blocks.at(-1);
     if (!block || !canGroup(block, segment, layout.cleanedText)) {
       const { kind, speaker, characterId } = segment;

@@ -24,7 +24,6 @@ import {
   type SpeechSegment,
   type SpeechSegmentKind,
   type StoryboardPage,
-  type TtsReadingMode,
   type TtsScriptMode,
   type VoiceScript,
 } from '../core/types';
@@ -58,14 +57,17 @@ import {
   isComicPlanAnnotationId,
   storyboardBatchAnnotationId,
 } from '../state/pipeline';
-import type { FloorActionHandlers } from '../state/pipelineContract';
+import { galSessionState, openGalStage } from '../state/galSession';
+import type { GalFloorActionHandlers } from '../state/pipelineContract';
 import { runtimeEntries, runtimeKey, type PendingComicPlanMeta } from '../state/runtime';
 import { chatSettings, settings } from '../state/settings';
 import {
   assertVoiceSynthesisReady,
+  confirmAndEnsureVoiceScript,
   deleteMessageVoiceScript,
   ensureVoiceScript,
   getCommittedVoiceScript,
+  getVoicePlaybackIntentVersion,
   isVoiceScriptStale,
   MissingVoiceScriptError,
   playMessageVoice,
@@ -93,7 +95,6 @@ import type {
   IllustrationStudioTabId,
 } from '../ui/studioState';
 import {
-  commitChatOverrides,
   formatSpeechEmotionLabel,
   openSettings,
 } from '../ui/uiState';
@@ -110,11 +111,12 @@ const props = withDefaults(
     message: STMessage;
     revision: number;
     viewMode: 'story' | 'theater';
-    handlers: FloorActionHandlers;
+    handlers: GalFloorActionHandlers;
     isAnnotating?: boolean;
     annotationMode?: 'illustration' | 'comic';
     orphanExpandSeq?: number;
     onSwitchViewMode: (mode: FloorStageViewMode) => void;
+    onOpenGalStage?: () => void;
     onAnnotate: (mode: 'illustration' | 'comic') => void;
     onOpenAnnotationLightbox: (annotation: SentenceAnnotation, candidateId?: string | null) => void;
     onSyncAndRerun: (annotationId: string) => void;
@@ -282,10 +284,6 @@ const currentFloorKey = computed(() =>
   floorStageKey(props.chatId, props.message, props.swipeId),
 );
 
-const effectiveReadingMode = computed<TtsReadingMode>(
-  () => chatSettings.ttsReadingModeOverride ?? settings.ttsReadingMode ?? 'audiobook',
-);
-
 const mergedCharacters = computed(() => {
   void props.revision;
   return resolveEffectiveCharacters(
@@ -393,7 +391,6 @@ const layoutData = computed(() => {
       theater: buildTheaterLayout({
         ...baseInput,
         voiceScript: committedScript.value,
-        readingMode: effectiveReadingMode.value,
       }),
     };
   }
@@ -544,8 +541,9 @@ watch(
     props.viewMode,
   ] as const,
   ([inPlayer, following, segId, mode]) => {
-    if (!inPlayer || !following || !segId || mode !== 'theater') return;
+    if (!inPlayer || !following || !segId || mode !== 'theater' || galSessionState.open) return;
     void nextTick(() => {
+      if (galSessionState.open) return;
       const root = stageRootRef.value;
       if (!root) return;
       const target = Array.from(root.querySelectorAll<HTMLElement>('[data-ink-seg-id]')).find(
@@ -623,8 +621,21 @@ function handleSelectScriptMode(mode: TtsScriptMode): void {
   setFloorStageScriptMode(props.chatId, props.message, props.swipeId, mode);
 }
 
-async function handleSwitchReadingMode(mode: TtsReadingMode): Promise<void> {
-  await commitChatOverrides({ ttsReadingModeOverride: mode }, toast);
+function handleOpenGalStageClick(): void {
+  if (props.onOpenGalStage) {
+    props.onOpenGalStage();
+    return;
+  }
+  const payload = {
+    chatId: props.chatId,
+    messageId: props.messageId,
+    swipeId: props.swipeId,
+  };
+  if (props.handlers.onOpenGalStage) {
+    props.handlers.onOpenGalStage(payload);
+  } else {
+    void openGalStage(payload);
+  }
 }
 
 interface FrozenFloorIdentity {
@@ -686,43 +697,16 @@ async function ensureOrConfirmRebuildScript(options: {
 } = {}): Promise<{ script: VoiceScript; frozen: FrozenFloorIdentity } | null> {
   if (isAnalyzing.value) return null;
   const frozen = captureFloorIdentity();
-  if (options.requireSynthesisReady) {
-    assertVoiceSynthesisReady();
-  }
-  const hasExisting = Boolean(frozen.script);
-  const stale = Boolean(frozen.script && isVoiceScriptStale(frozen.messageRef, frozen.script));
-  const needsRebuild = !hasExisting || stale || Boolean(options.forceRebuild);
-  if (!needsRebuild && frozen.script) {
-    return { script: frozen.script, frozen };
-  }
-
-  if (hasExisting) {
-    const accepted = await confirm({
-      title: '重新生成配音剧本',
-      message: stale
-        ? '当前楼层正文已变化，重新生成剧本将覆盖原有精修与候选绑定，是否继续？'
-        : '重新生成将覆盖当前楼层的逐句剧本、手工编辑与音频候选绑定，是否继续？',
-      confirmText: '重新生成',
-      cancelText: '取消',
-      danger: true,
-    });
-    if (!accepted || !isFrozenIdentityIntact(frozen, true)) return null;
-    if (options.requireSynthesisReady) {
-      assertVoiceSynthesisReady();
-    }
-  }
-
-  const mode = options.mode ?? selectedScriptMode.value;
-  const built = await ensureVoiceScript(frozen.messageId, {
-    mode,
+  const built = await confirmAndEnsureVoiceScript(frozen.messageId, {
+    mode: options.mode ?? selectedScriptMode.value,
     chatId: frozen.chatId,
     messageRef: frozen.messageRef,
     expectedText: frozen.text,
     swipeId: frozen.swipeId,
-    forceRebuild: hasExisting,
-    onlyIfMissing: !hasExisting,
+    forceRebuild: options.forceRebuild,
+    requireSynthesisReady: options.requireSynthesisReady,
   });
-  if (!isFrozenIdentityIntact(frozen, false)) return null;
+  if (!built || !isFrozenIdentityIntact(frozen, false)) return null;
   delete floorStageState.pregenErrors[frozen.floorKey];
   return { script: built, frozen };
 }
@@ -756,24 +740,24 @@ async function handlePlayOrPauseFloor(): Promise<void> {
   if (!isFrozenIdentityIntact(frozen, false)) return;
   try {
     if (frozen.script && isVoiceScriptStale(frozen.messageRef, frozen.script)) {
+      const expectedIntentVersion = getVoicePlaybackIntentVersion();
       const rebuilt = await ensureOrConfirmRebuildScript({
         forceRebuild: true,
         requireSynthesisReady: true,
       });
-      if (!rebuilt) return;
+      if (!rebuilt || getVoicePlaybackIntentVersion() !== expectedIntentVersion) return;
       setKaraokeFollowing(true);
       await playMessageVoice(frozen.messageId, {
-        readingMode: effectiveReadingMode.value,
         chatId: frozen.chatId,
         messageRef: frozen.messageRef,
         expectedText: frozen.text,
         swipeId: frozen.swipeId,
+        expectedIntentVersion,
       });
       return;
     }
     setKaraokeFollowing(true);
     await playMessageVoice(frozen.messageId, {
-      readingMode: effectiveReadingMode.value,
       autoBuildMode: selectedScriptMode.value,
       chatId: frozen.chatId,
       messageRef: frozen.messageRef,
@@ -805,7 +789,7 @@ async function handlePregenAll(): Promise<void> {
     if (!ensured) return;
     const { script, frozen } = ensured;
     token = beginFloorStagePregen(frozen.chatId, frozen.messageRef, frozen.swipeId);
-    const playable = filterPlayableSegments(script, effectiveReadingMode.value);
+    const playable = filterPlayableSegments(script);
     if (playable.length === 0) {
       finishFloorStagePregen(token);
       toast.info('当前楼层没有可合成的朗读片段');
@@ -909,18 +893,19 @@ async function handlePlayBlock(block: TheaterBlock): Promise<void> {
   if (frozen.script && isVoiceScriptStale(frozen.messageRef, frozen.script)) {
     if (isAnalyzing.value) return;
     try {
+      const expectedIntentVersion = getVoicePlaybackIntentVersion();
       const matched = await confirmAndRebuildStaleScript(block, { requireSynthesisReady: true });
-      if (!matched) return;
+      if (!matched || getVoicePlaybackIntentVersion() !== expectedIntentVersion) return;
       const segIds = matched.segments.map((s) => s.id);
       if (segIds.length === 0) return;
       setKaraokeFollowing(true);
       await playMessageVoice(frozen.messageId, {
         segmentIds: segIds,
-        readingMode: effectiveReadingMode.value,
         chatId: frozen.chatId,
         messageRef: frozen.messageRef,
         expectedText: frozen.text,
         swipeId: frozen.swipeId,
+        expectedIntentVersion,
       });
     } catch (error) {
       handlePlaybackError('播放本段失败', error);
@@ -934,7 +919,6 @@ async function handlePlayBlock(block: TheaterBlock): Promise<void> {
     setKaraokeFollowing(true);
     await playMessageVoice(frozen.messageId, {
       segmentIds: segIds,
-      readingMode: effectiveReadingMode.value,
       autoBuildMode: selectedScriptMode.value,
       chatId: frozen.chatId,
       messageRef: frozen.messageRef,
@@ -952,18 +936,19 @@ async function handlePlayFromBlock(block: TheaterBlock): Promise<void> {
   if (frozen.script && isVoiceScriptStale(frozen.messageRef, frozen.script)) {
     if (isAnalyzing.value) return;
     try {
+      const expectedIntentVersion = getVoicePlaybackIntentVersion();
       const matched = await confirmAndRebuildStaleScript(block, { requireSynthesisReady: true });
-      if (!matched) return;
+      if (!matched || getVoicePlaybackIntentVersion() !== expectedIntentVersion) return;
       const first = matched.segments[0];
       if (!first) return;
       setKaraokeFollowing(true);
       await playMessageVoice(frozen.messageId, {
         startSegmentId: first.id,
-        readingMode: effectiveReadingMode.value,
         chatId: frozen.chatId,
         messageRef: frozen.messageRef,
         expectedText: frozen.text,
         swipeId: frozen.swipeId,
+        expectedIntentVersion,
       });
     } catch (error) {
       handlePlaybackError('从此播放失败', error);
@@ -977,7 +962,6 @@ async function handlePlayFromBlock(block: TheaterBlock): Promise<void> {
     setKaraokeFollowing(true);
     await playMessageVoice(frozen.messageId, {
       startSegmentId: first.id,
-      readingMode: effectiveReadingMode.value,
       autoBuildMode: selectedScriptMode.value,
       chatId: frozen.chatId,
       messageRef: frozen.messageRef,
@@ -1099,6 +1083,7 @@ function handlePauseDraftInput(seg: SpeechSegment, raw: string): void {
 }
 
 function handleCancelEditSegment(seg: SpeechSegment): void {
+  if (isAnalyzing.value) return;
   const key = draftKeyFor(seg.id);
   bumpDraftVersion(key);
   setFloorSegmentDraft(key, null);
@@ -1162,6 +1147,7 @@ async function handleSaveEditSegment(seg: SpeechSegment): Promise<void> {
 }
 
 async function handleAuditionSegment(seg: SpeechSegment): Promise<void> {
+  if (isAnalyzing.value) return;
   const frozen = captureFloorIdentity();
   if (!isFrozenIdentityIntact(frozen, false)) return;
   try {
@@ -1179,6 +1165,7 @@ async function handleAuditionSegment(seg: SpeechSegment): Promise<void> {
 }
 
 async function handleRegenSegment(seg: SpeechSegment): Promise<void> {
+  if (isAnalyzing.value) return;
   const frozen = captureFloorIdentity();
   if (!isFrozenIdentityIntact(frozen, false)) return;
   try {
@@ -1202,6 +1189,7 @@ function selectedCandidateIndex(seg: SpeechSegment): number {
 }
 
 async function handleStepAudioCandidate(seg: SpeechSegment, delta: -1 | 1): Promise<void> {
+  if (isAnalyzing.value) return;
   if (seg.candidates.length <= 1) return;
   const frozen = captureFloorIdentity();
   if (!isFrozenIdentityIntact(frozen, false)) return;
@@ -1221,6 +1209,7 @@ async function handlePromoteAudioCandidate(
   seg: SpeechSegment,
   candidate: AudioCandidate,
 ): Promise<void> {
+  if (isAnalyzing.value) return;
   const frozen = captureFloorIdentity();
   if (!isFrozenIdentityIntact(frozen, false)) return;
   try {
@@ -1577,6 +1566,16 @@ onBeforeUnmount(() => {
           >
             剧场
           </button>
+          <button
+            type="button"
+            class="ink-stage-view-btn ink-stage-view-btn--gal"
+            title="进入全屏 GAL 舞台"
+            aria-label="进入全屏 GAL 舞台"
+            data-ink-stage-view-btn="gal"
+            @click="handleOpenGalStageClick"
+          >
+            GAL
+          </button>
         </div>
 
         <div class="ink-stage-micro-actions">
@@ -1654,27 +1653,6 @@ onBeforeUnmount(() => {
           <SvgIcon v-else :name="committedScript ? 'refresh' : 'sparkles'" :size="13" />
           <span>{{ committedScript ? '重新生成' : '生成剧本' }}</span>
         </button>
-
-        <div class="ink-stage-seg-switch" role="radiogroup" aria-label="朗读范围">
-          <button
-            type="button"
-            class="ink-stage-seg-btn"
-            :class="{ 'ink-stage-seg-btn--active': effectiveReadingMode === 'audiobook' }"
-            data-ink-stage-reading-mode="audiobook"
-            @click="handleSwitchReadingMode('audiobook')"
-          >
-            有声剧
-          </button>
-          <button
-            type="button"
-            class="ink-stage-seg-btn"
-            :class="{ 'ink-stage-seg-btn--active': effectiveReadingMode === 'gal' }"
-            data-ink-stage-reading-mode="gal"
-            @click="handleSwitchReadingMode('gal')"
-          >
-            GAL
-          </button>
-        </div>
 
         <button
           type="button"
@@ -1860,8 +1838,6 @@ onBeforeUnmount(() => {
           `ink-theater-block--${block.kind}`,
           {
             'ink-theater-block--playing': isBlockActiveInPlayer(block),
-            'ink-theater-block--skipped-gal':
-              effectiveReadingMode === 'gal' && block.kind !== 'dialogue',
           },
         ]"
         :data-ink-theater-block-id="block.id"
@@ -2092,6 +2068,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="ink-block-ctrl-btn"
+                  :disabled="isAnalyzing"
                   data-ink-action="refine-audition"
                   @click="handleAuditionSegment(seg)"
                 >
@@ -2101,7 +2078,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="ink-block-ctrl-btn"
-                  :disabled="segmentRuntimeEntry(seg.id)?.phase === 'synthesizing'"
+                  :disabled="isAnalyzing || segmentRuntimeEntry(seg.id)?.phase === 'synthesizing'"
                   data-ink-action="refine-regen"
                   @click="handleRegenSegment(seg)"
                 >
@@ -2206,6 +2183,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="ink-stage-icon-btn"
+                  :disabled="isAnalyzing"
                   title="上一个候选音频"
                   aria-label="上一个候选音频"
                   data-ink-action="refine-prev-cand"
@@ -2219,6 +2197,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="ink-stage-icon-btn"
+                  :disabled="isAnalyzing"
                   title="下一个候选音频"
                   aria-label="下一个候选音频"
                   data-ink-action="refine-next-cand"
@@ -2249,6 +2228,7 @@ onBeforeUnmount(() => {
                   v-if="selectedCandidateOf(seg)!.storage === 'cache'"
                   variant="ghost"
                   size="sm"
+                  :disabled="isAnalyzing"
                   :loading="segmentRuntimeEntry(seg.id)?.phase === 'uploading'"
                   data-ink-action="refine-promote"
                   @click="handlePromoteAudioCandidate(seg, selectedCandidateOf(seg)!)"

@@ -14,7 +14,6 @@ import {
   type MimoTtsModel,
   type TtsBackendType,
   type TtsProfile,
-  type TtsReadingMode,
   type TtsScriptMode,
 } from '../core/types';
 import { setPlaybackRate } from '../audio/player';
@@ -104,15 +103,6 @@ const AUDIO_FORMAT_OPTIONS: InkSelectOption<AudioFormat>[] = AUDIO_FORMATS.map((
           : '无损波形（体积较大，默认走本机缓存）',
 }));
 
-const READING_MODE_OPTIONS: ReadonlyArray<{
-  value: TtsReadingMode;
-  label: string;
-  desc: string;
-}> = [
-  { value: 'audiobook', label: '有声剧', desc: '全文对话 + 旁白' },
-  { value: 'gal', label: 'GAL 模式', desc: '仅读角色对白' },
-];
-
 const SCRIPT_MODE_OPTIONS: ReadonlyArray<{
   value: TtsScriptMode;
   label: string;
@@ -138,20 +128,6 @@ const VOICE_SUB_TABS: ReadonlyArray<{ id: VoiceSubTab; label: string }> = [
 ];
 
 const PLAYBACK_RATE_OPTIONS: readonly number[] = [0.75, 1, 1.25, 1.5, 2];
-
-type TriState = 'inherit' | 'on' | 'off';
-const TRI_STATE_OPTIONS: ReadonlyArray<{ value: TriState; label: string }> = [
-  { value: 'inherit', label: '跟随全局' },
-  { value: 'on', label: '强制开启' },
-  { value: 'off', label: '强制关闭' },
-];
-
-type ReadingModeOverride = 'inherit' | TtsReadingMode;
-const CHAT_READING_OPTIONS: ReadonlyArray<{ value: ReadingModeOverride; label: string }> = [
-  { value: 'inherit', label: '跟随全局' },
-  { value: 'audiobook', label: '有声剧' },
-  { value: 'gal', label: 'GAL 模式' },
-];
 
 type ScriptModeOverride = 'inherit' | TtsScriptMode;
 const CHAT_SCRIPT_OPTIONS: ReadonlyArray<{ value: ScriptModeOverride; label: string }> = [
@@ -621,13 +597,9 @@ const directorExtraRulesText = ref(settings.ttsDirectorExtraRules ?? '');
 const playbackTuningOpen = ref(false);
 const chatOverridesOpen = ref(false);
 
-const activeChatVoiceOverrideCount = computed(() => {
-  let count = 0;
-  if (chatSettings.ttsReadingModeOverride !== undefined) count += 1;
-  if (chatSettings.ttsScriptModeOverride !== undefined) count += 1;
-  if (chatSettings.autoTtsOverride !== undefined) count += 1;
-  return count;
-});
+const activeChatVoiceOverrideCount = computed(() =>
+  chatSettings.ttsScriptModeOverride !== undefined ? 1 : 0,
+);
 
 const playbackTuningSummary = computed(() => {
   const rate = settings.ttsPlaybackRate ?? 1;
@@ -636,28 +608,11 @@ const playbackTuningSummary = computed(() => {
   return `${rate}x · 预取 ${prefetch} 句${hasExtra ? ' · 含附加规则' : ''}`;
 });
 
-function overrideToTriState(value: boolean | undefined): TriState {
-  if (value === true) return 'on';
-  if (value === false) return 'off';
-  return 'inherit';
-}
-
 function handleTtsEnabledChange(checked: boolean): void {
   if (!updateGlobalSetting('ttsEnabled', checked)) return;
   if (!checked) {
     cancelVoiceTasks();
   }
-}
-
-function handleReadingModeChange(mode: TtsReadingMode): void {
-  updateGlobalSetting('ttsReadingMode', mode);
-}
-
-async function handleChatReadingModeOverride(next: ReadingModeOverride): Promise<void> {
-  await commitChatOverrides(
-    { ttsReadingModeOverride: next === 'inherit' ? undefined : next },
-    toast,
-  );
 }
 
 function handleScriptModeChange(mode: TtsScriptMode): void {
@@ -683,17 +638,6 @@ function saveDirectorExtraRules(): void {
   } else {
     directorExtraRulesText.value = settings.ttsDirectorExtraRules ?? '';
   }
-}
-
-function handleAutoPlayGlobalChange(checked: boolean): void {
-  updateGlobalSetting('ttsAutoPlayOnAssistantMessage', checked);
-}
-
-async function handleAutoPlayOverride(state: TriState): Promise<void> {
-  await commitChatOverrides(
-    { autoTtsOverride: state === 'inherit' ? undefined : state === 'on' },
-    toast,
-  );
 }
 
 function handleAutoContinueChange(checked: boolean): void {
@@ -1371,33 +1315,10 @@ onMounted(() => {
               <InkSwitch
                 :model-value="settings.ttsEnabled ?? true"
                 label="全局启用语音配音"
-                description="关闭后隐藏楼层配音按钮并暂停自动朗读"
+                description="关闭后隐藏楼层剧场配音入口，GAL 舞台将以静音阅读模式呈现"
                 data-ink-switch="tts-enabled"
                 @update:model-value="handleTtsEnabledChange"
               />
-            </div>
-
-            <div class="ink-setting-row">
-              <div class="ink-setting-info">
-                <span class="ink-setting-label">朗读模式</span>
-                <span class="ink-setting-desc">有声剧读全文；GAL 模式仅朗读角色对白</span>
-              </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="朗读模式">
-                <button
-                  v-for="item in READING_MODE_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      (settings.ttsReadingMode ?? 'audiobook') === item.value,
-                  }"
-                  :data-ink-tts-reading-mode="item.value"
-                  @click="handleReadingModeChange(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
             </div>
 
             <div class="ink-setting-row">
@@ -1430,16 +1351,6 @@ onMounted(() => {
                 hint="默认跟随生图提示词 LLM；可单独指定更轻快低价的模型用于语音分句与情绪导演"
                 data-ink-select="voice-llm"
                 @update:model-value="handleVoiceLlmChange"
-              />
-            </div>
-
-            <div class="ink-setting-row">
-              <InkSwitch
-                :model-value="Boolean(settings.ttsAutoPlayOnAssistantMessage)"
-                label="AI 回复后自动朗读"
-                description="仅对已生成配音剧本的楼层生效，未生成剧本的楼层不会自动拆句"
-                data-ink-switch="tts-auto-play"
-                @update:model-value="handleAutoPlayGlobalChange"
               />
             </div>
 
@@ -1572,28 +1483,6 @@ onMounted(() => {
           <div v-if="chatOverridesOpen" class="ink-advanced-body">
             <div class="ink-setting-row">
               <div class="ink-setting-info">
-                <span class="ink-setting-label">本聊 · 朗读模式</span>
-              </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="本聊朗读模式覆盖">
-                <button
-                  v-for="item in CHAT_READING_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      (chatSettings.ttsReadingModeOverride ?? 'inherit') === item.value,
-                  }"
-                  :data-ink-chat-reading-mode="item.value"
-                  @click="handleChatReadingModeOverride(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="ink-setting-row">
-              <div class="ink-setting-info">
                 <span class="ink-setting-label">本聊 · 剧本切分</span>
               </div>
               <div class="ink-segmented" role="radiogroup" aria-label="本聊剧本切分覆盖">
@@ -1608,28 +1497,6 @@ onMounted(() => {
                   }"
                   :data-ink-chat-script-mode="item.value"
                   @click="handleChatScriptModeOverride(item.value)"
-                >
-                  {{ item.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="ink-setting-row">
-              <div class="ink-setting-info">
-                <span class="ink-setting-label">本聊 · 自动朗读</span>
-              </div>
-              <div class="ink-segmented" role="radiogroup" aria-label="本聊自动朗读">
-                <button
-                  v-for="item in TRI_STATE_OPTIONS"
-                  :key="item.value"
-                  type="button"
-                  class="ink-segmented-btn"
-                  :class="{
-                    'ink-segmented-btn--active':
-                      overrideToTriState(chatSettings.autoTtsOverride) === item.value,
-                  }"
-                  :data-ink-auto-tts-override="item.value"
-                  @click="handleAutoPlayOverride(item.value)"
                 >
                   {{ item.label }}
                 </button>

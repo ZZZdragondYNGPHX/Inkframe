@@ -6,7 +6,7 @@ import { createCharacterIndex, findCharacter, findCharacterInIndex, type Charact
 import { isRecord, stripThinkBlocks } from './promptProtocol';
 import { DEFAULT_FISH_AUDIO_MODEL, DEFAULT_MIMO_TTS_MODEL, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS,
   type CharacterCard, type CharacterVoiceConfig, type ExpressiveTextDialect, type FishAudioModel, type LlmMessage, type MimoTtsModel, type SpeechEmotion,
-  type SpeechSegment, type SpeechSegmentKind, type TextCleaningConfig, type TtsProfile, type TtsReadingMode, type VoiceScript, type VisualState } from './types';
+  type SpeechSegment, type SpeechSegmentKind, type TextCleaningConfig, type TtsProfile, type VoiceScript, type VisualState } from './types';
 
 export function computeVoiceSourceHash(message: STMessage, textCleaning?: Partial<TextCleaningConfig>): string {
   // Buckets already isolate branches. A constant preserves existing first-swipe hashes across reindexing.
@@ -118,14 +118,13 @@ export function sanitizeSpokenText(raw: string): string {
 
 interface ScriptOptions {
   sourceHash: string;
-  readingMode: TtsReadingMode;
   defaultSpeaker: string;
   characters?: CharacterCard[];
 }
 
-function makeScript(mode: VoiceScript['mode'], { sourceHash, readingMode }: ScriptOptions, segments: SpeechSegment[]): VoiceScript {
+function makeScript(mode: VoiceScript['mode'], { sourceHash }: ScriptOptions, segments: SpeechSegment[]): VoiceScript {
   const now = Date.now();
-  return { version: 1, mode, readingMode, sourceHash, createdAt: now, updatedAt: now, segments };
+  return { version: 1, mode, sourceHash, createdAt: now, updatedAt: now, segments };
 }
 
 function speakerFor(kind: SpeechSegmentKind, name: string, options: ScriptOptions, index: CharacterLookupIndex) {
@@ -282,8 +281,8 @@ export function buildRuleVoiceScript(options: ScriptOptions & { text: string; pr
   return makeScript('rule', options, segments);
 }
 
-export function filterPlayableSegments(script: VoiceScript, readingMode = script.readingMode): SpeechSegment[] {
-  return script.segments.filter(segment => segment.spokenText.trim() && (readingMode === 'audiobook' || segment.kind === 'dialogue'));
+export function filterPlayableSegments(script: VoiceScript): SpeechSegment[] {
+  return script.segments.filter(segment => segment.spokenText.trim());
 }
 
 export function buildVoiceDirectorMessages(options: {

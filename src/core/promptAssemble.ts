@@ -57,10 +57,10 @@ function mergeSceneNegative(styleNegative: string, sceneNegative?: string): stri
 
 type MangaPreset = Pick<LlmPromptPreset, 'id' | 'systemRules'>;
 
-export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'characters'>, preset?: MangaPreset): boolean {
+export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'nlPrompt' | 'characters'>, preset?: MangaPreset): boolean {
   if (isNativeMangaPreset(preset)) return true;
   const { body } = splitTrailingTextBlock(draft.basePrompt);
-  return /\b(?:manga page|irregular panels|[234]koma|panel layout)\b/i.test(body) ||
+  return /\b(?:manga page|irregular panels|[234]koma|panel layout)\b/i.test([body, draft.nlPrompt].join('\n')) ||
     draft.characters.some(slot => /^In the [^:\r\n]+panel/i.test(slot.dynamicOverride?.trim() ?? ''));
 }
 

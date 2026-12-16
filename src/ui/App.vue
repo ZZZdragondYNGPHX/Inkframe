@@ -22,6 +22,7 @@ import ConnectionsPage from './ConnectionsPage.vue';
 import ContinuityPage from './ContinuityPage.vue';
 import DebugLogPage from './DebugLogPage.vue';
 import GalleryPage from './GalleryPage.vue';
+import GalStageModal from './GalStageModal.vue';
 import IllustrationStudioModal from './IllustrationStudioModal.vue';
 import MiniAudioPlayer from './MiniAudioPlayer.vue';
 import PresetsPage from './PresetsPage.vue';
@@ -392,6 +393,7 @@ function handleAnnotationSelectProfile(profileId: string): void {
     <IllustrationStudioModal />
     <StoryboardModal />
     <ComicPageViewerModal />
+    <GalStageModal />
     <InkConfirm />
     <InkToast />
   </div>

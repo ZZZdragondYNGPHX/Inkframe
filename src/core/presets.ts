@@ -251,8 +251,8 @@ export function createDefaultSettings(): InkframeSettings {
     imageConnections: DEFAULT_IMAGE_CONNECTIONS, profiles: DEFAULT_PROFILES, llmPresets: [],
     stylePresets: [], globalCharacters: [],
     floorStageEnabled: true, floorStageTheaterByDefault: false, floorStageStyle: 'auto',
-    ttsEnabled: true, voiceLlmConnectionId: '', activeTtsProfileId: '', ttsReadingMode: 'audiobook', ttsScriptMode: 'rule',
-    ttsAutoPlayOnAssistantMessage: false, ttsAutoContinueNextFloor: false, ttsPlaybackRate: 1,
+    ttsEnabled: true, voiceLlmConnectionId: '', activeTtsProfileId: '', ttsScriptMode: 'rule',
+    ttsAutoContinueNextFloor: false, ttsPlaybackRate: 1,
     ttsStoragePolicy: 'auto', ttsCacheLimitMb: 200, ttsPrefetchCount: 1, ttsDirectorExtraRules: '',
     ttsConnections: [], ttsProfiles: [],
   };

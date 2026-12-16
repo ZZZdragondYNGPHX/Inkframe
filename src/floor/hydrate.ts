@@ -17,7 +17,8 @@ import {
   setFloorViewMode,
   setKaraokeFollowing,
 } from '../state/floorStageState';
-import type { FloorActionHandlers, FloorAnnotationOptions } from '../state/pipelineContract';
+import { openGalStage } from '../state/galSession';
+import type { FloorAnnotationOptions, GalFloorActionHandlers } from '../state/pipelineContract';
 import { runtimeEntries } from '../state/runtime';
 import { settings } from '../state/settings';
 import {
@@ -191,7 +192,7 @@ function resolveStagePlacement(mesEl: HTMLElement): {
   return { parent: mesEl, before: null, mesText: null };
 }
 
-export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrator {
+export function createFloorHydrator(handlers: GalFloorActionHandlers): FloorHydrator {
   const floorRecords = new Map<number, FloorRecord>();
   const stageSlots = shallowReactive<StageSlot[]>([]);
   const hostToMessageId = new WeakMap<Element, number>();
@@ -668,6 +669,21 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
     return enterAnnotation(messageId, { mode });
   }
 
+  function handleOpenGalStage(messageId: number): void {
+    const record = floorRecords.get(messageId);
+    if (!record) return;
+    const payload = {
+      chatId: record.chatId,
+      messageId: record.messageId,
+      swipeId: record.swipeId,
+    };
+    if (handlers.onOpenGalStage) {
+      handlers.onOpenGalStage(payload);
+    } else {
+      void openGalStage(payload);
+    }
+  }
+
   function handleSwitchViewMode(messageId: number, nextMode: FloorStageViewMode): void {
     const record = floorRecords.get(messageId);
     if (!record) return;
@@ -724,6 +740,9 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
                   orphanExpandSeq: slot.orphanExpandSeq,
                   onSwitchViewMode: (nextMode: FloorStageViewMode) => {
                     handleSwitchViewMode(slot.messageId, nextMode);
+                  },
+                  onOpenGalStage: () => {
+                    handleOpenGalStage(slot.messageId);
                   },
                   onAnnotate: (mode: 'illustration' | 'comic') => {
                     void enterAnnotationFromStage(slot.messageId, mode);
@@ -1034,12 +1053,12 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
         record.hostHandle.host.hidden = true;
       }
 
-      const canEnterStage =
-        settings.floorStageEnabled !== false && !isEditing && !isStreaming && !isEmptyCleaned;
+      const canEnterGal = !isEditing && !isStreaming && !isEmptyCleaned;
+      const canEnterStage = settings.floorStageEnabled !== false && canEnterGal;
       const voiceEnabled = settings.ttsEnabled !== false;
       const isAnnotatingThis =
         annotationSession.active && annotationSession.messageId === record.messageId;
-      const actionSig = `${record.messageId}|${canEnterStage ? 1 : 0}|${voiceEnabled ? 1 : 0}|${isAnnotatingThis ? 1 : 0}|${isAnnotatingThis ? annotationSession.mode : ''}`;
+      const actionSig = `${record.messageId}|${canEnterStage ? 1 : 0}|${canEnterGal ? 1 : 0}|${voiceEnabled ? 1 : 0}|${isAnnotatingThis ? 1 : 0}|${isAnnotatingThis ? annotationSession.mode : ''}`;
       const existingActions = record.hasActionButtons
         ? record.mesEl.querySelector<HTMLElement>('.ink-floor-actions[data-inkframe-ignore="true"]')
         : null;
@@ -1056,6 +1075,13 @@ export function createFloorHydrator(handlers: FloorActionHandlers): FloorHydrato
           onAnnotateComic: (id) => {
             void enterAnnotation(id, { mode: 'comic' });
           },
+          ...(canEnterGal
+            ? {
+                onOpenGal: (id) => {
+                  handleOpenGalStage(id);
+                },
+              }
+            : {}),
           ...(canEnterStage
             ? {
                 onSwitchToStory: (id) => {

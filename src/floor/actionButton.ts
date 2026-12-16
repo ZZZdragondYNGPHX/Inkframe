@@ -5,6 +5,7 @@ export interface MessageActionButtonHandlers {
   onAnnotateComic: (messageId: number, mesEl: HTMLElement) => void;
   onSwitchToStory?: (messageId: number, mesEl: HTMLElement) => void;
   onSwitchToTheater?: (messageId: number, mesEl: HTMLElement) => void;
+  onOpenGal?: (messageId: number, mesEl: HTMLElement) => void;
 }
 
 interface ActionBinding {
@@ -31,6 +32,12 @@ const THEATER_ICON_NODES: readonly SvgNodeSpec[] = [
   { tag: 'path', d: 'M3 18v-6a9 9 0 0 1 18 0v6' },
   { tag: 'path', d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z' },
   { tag: 'path', d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' },
+];
+
+const GAL_ICON_NODES: readonly SvgNodeSpec[] = [
+  { tag: 'rect', x: 2, y: 4, width: 20, height: 14, rx: 2, ry: 2 },
+  { tag: 'polygon', points: '10 8.5 15 11 10 13.5 10 8.5' },
+  { tag: 'line', x1: 6, y1: 21, x2: 18, y2: 21 },
 ];
 
 const IMAGE_ICON_NODES: readonly SvgNodeSpec[] = [
@@ -96,6 +103,7 @@ function resolveActionPlacement(mesEl: HTMLElement): {
 type FloorActionName =
   | 'enter-story'
   | 'enter-theater'
+  | 'enter-gal'
   | 'annotate-image'
   | 'annotate-comic';
 
@@ -131,6 +139,8 @@ function createActionButton(
       binding.handlers.onSwitchToStory?.(binding.messageId, binding.mesEl);
     } else if (action === 'enter-theater') {
       binding.handlers.onSwitchToTheater?.(binding.messageId, binding.mesEl);
+    } else if (action === 'enter-gal') {
+      binding.handlers.onOpenGal?.(binding.messageId, binding.mesEl);
     } else if (action === 'annotate-image') {
       binding.handlers.onAnnotateImage(binding.messageId, binding.mesEl);
     } else {
@@ -144,7 +154,7 @@ function createActionButton(
 function syncOptionalPillButton(
   doc: Document,
   wrapper: HTMLElement,
-  action: 'enter-story' | 'enter-theater',
+  action: 'enter-story' | 'enter-theater' | 'enter-gal',
   title: string,
   label: string,
   iconNodes: readonly SvgNodeSpec[],
@@ -221,12 +231,25 @@ export function ensureMessageActionButtons(
   syncOptionalPillButton(
     doc,
     wrapper,
+    'enter-gal',
+    '进入全屏 GAL 舞台',
+    'GAL',
+    GAL_ICON_NODES,
+    Boolean(handlers.onOpenGal),
+    imageBtn,
+  );
+  const galBtn = wrapper.querySelector<HTMLElement>(
+    '.ink-floor-btn[data-inkframe-action="enter-gal"]',
+  );
+  syncOptionalPillButton(
+    doc,
+    wrapper,
     'enter-theater',
     '切换到剧场视图',
     '剧场',
     THEATER_ICON_NODES,
     Boolean(handlers.onSwitchToTheater),
-    imageBtn,
+    galBtn ?? imageBtn,
   );
   const theaterBtn = wrapper.querySelector<HTMLElement>(
     '.ink-floor-btn[data-inkframe-action="enter-theater"]',
@@ -239,7 +262,7 @@ export function ensureMessageActionButtons(
     '绘本',
     STORY_ICON_NODES,
     Boolean(handlers.onSwitchToStory),
-    theaterBtn ?? imageBtn,
+    theaterBtn ?? galBtn ?? imageBtn,
   );
 
   if (wrapper.parentElement !== parent || (before && wrapper.nextSibling !== before)) {

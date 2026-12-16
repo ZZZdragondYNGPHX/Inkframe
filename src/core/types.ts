@@ -31,7 +31,6 @@ export type ExpressiveTextDialect = 'fish_audio' | 'mimo_tts' | 'manual';
 export const SPEECH_EMOTIONS = ['neutral', 'happy', 'sad', 'angry', 'fear', 'whisper', 'excited', 'tender', 'sarcastic'] as const;
 export type SpeechEmotion = typeof SPEECH_EMOTIONS[number];
 export type SpeechSegmentKind = 'dialogue' | 'narration' | 'thought';
-export type TtsReadingMode = 'gal' | 'audiobook';
 export type TtsScriptMode = 'rule' | 'director';
 export type AudioStoragePolicy = 'auto' | 'server' | 'cache_only';
 export const AUDIO_FORMATS = ['mp3', 'opus', 'ogg', 'wav'] as const;
@@ -386,9 +385,7 @@ export interface InkframeSettings {
   ttsEnabled?: boolean;
   voiceLlmConnectionId?: string;
   activeTtsProfileId?: string;
-  ttsReadingMode?: TtsReadingMode;
   ttsScriptMode?: TtsScriptMode;
-  ttsAutoPlayOnAssistantMessage?: boolean;
   ttsAutoContinueNextFloor?: boolean;
   ttsPlaybackRate?: number;
   ttsStoragePolicy?: AudioStoragePolicy;
@@ -417,14 +414,12 @@ export interface InkframeChatMetadata {
   autoSelectOverride?: boolean;
   autoGenerateOverride?: boolean;
   continuityOverride?: boolean;
-  autoTtsOverride?: boolean;
-  ttsReadingModeOverride?: TtsReadingMode;
   ttsScriptModeOverride?: TtsScriptMode;
   characters: CharacterCard[];
 }
 
 // ============================================================================
-// 6. Message-Level Annotation & Candidate Schema (message.extra.sceneweave, legacy message.extra.inkframe)
+// 6. Message-Level Annotation & Candidate Schema (message.extra.sceneweave)
 // ============================================================================
 
 export type SemanticUnitRole = 'subject' | 'action' | 'object' | 'state' | 'setting';
@@ -614,14 +609,30 @@ export interface SpeechSegment {
 export interface VoiceScript {
   version: 1;
   mode: TtsScriptMode;
-  readingMode: TtsReadingMode;
   sourceHash: string;
   createdAt: number;
   updatedAt: number;
   segments: SpeechSegment[];
 }
 
+export interface GalBeatPlan {
+  id: string;
+  title?: string;
+  summary?: string;
+  startAnchor: TextAnchor;
+  annotationId: string;
+  candidateId?: string;
+}
+
+export interface GalScenePlan {
+  version: 1;
+  sourceHash: string;
+  beats: GalBeatPlan[];
+}
+
 export interface SwipeInkframeBucket {
+  galRevision?: string;
+  gal?: GalScenePlan;
   voice?: VoiceScript;
   autoPlannedHash?: string;
   swipeUid?: string;
@@ -703,6 +714,7 @@ export interface VisualEvent {
   source: VisualFactSource;
   /** Optional stable annotation owner for shot-scoped events so deleting an annotation drops its shot fact. */
   annotationId?: string;
+  galBeatId?: string;
   /** UTF-16 offset within the message where this event takes effect (intra-floor ordering). */
   effectiveOffset: number;
   evidenceQuote?: string;

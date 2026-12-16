@@ -357,9 +357,7 @@ export type ChatOverrideField =
   | 'autoSelectOverride'
   | 'autoGenerateOverride'
   | 'continuityOverride'
-  | 'ttsReadingModeOverride'
-  | 'ttsScriptModeOverride'
-  | 'autoTtsOverride';
+  | 'ttsScriptModeOverride';
 
 export type ChatOverridePatch = {
   [K in ChatOverrideField]?: InkframeChatMetadata[K] | undefined;

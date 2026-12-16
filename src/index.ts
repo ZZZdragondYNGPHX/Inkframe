@@ -20,7 +20,10 @@ import { activeChatIdRef, chatSettings, loadChatSettings, loadSettings, settings
 import { registerInkframeTagCleanBridge } from './state/tagCleanSync';
 import { loadImageHistory, resetImageHistoryState } from './state/imageHistory';
 import { resetAudioCacheState } from './state/audioCache';
-import { cancelVoiceTasks, isVoiceScriptStale, playMessageVoice, rollbackVoiceBeforeSwipeDelete } from './state/voicePipeline';
+import { syncGalDirectorOnChatMutation } from './state/galDirector';
+import { closeGalStage, openGalStage, syncGalSessionOnChatMutation } from './state/galSession';
+import type { GalFloorActionHandlers } from './state/pipelineContract';
+import { cancelVoiceTasks, rollbackVoiceBeforeSwipeDelete } from './state/voicePipeline';
 import { observeChat } from './st/chatObserver';
 import { getChatId, getStContext, tryGetStContext } from './st/context';
 import { createGenerationGate, onStEvent, parseSwipeDeletedEvent, subscribeStEvents } from './st/events';
@@ -251,7 +254,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         }
       },
     });
-    const hydrator = createFloorHydrator(handlers);
+    const floorHandlers: GalFloorActionHandlers = { ...handlers, onOpenGalStage: payload => void openGalStage(payload) };
+    const hydrator = createFloorHydrator(floorHandlers);
     owned.push(watch(() => annotationSession.active || hydrator.isAnnotationTransitioning(), busy => {
       if (busy || !pendingFailedBatches.length) return;
       // Wait for confirm/exit/transition to settle. Chat changes and disposal can still invalidate queued batches.
@@ -429,12 +433,6 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
         bucket?.autoPlannedHash !== hashMessageText(message.mes)) {
         void runAutoSelectForMessage(landed.id, { source: 'auto' }).catch(error => toast.error(errorMessage(error)));
       }
-      if (settings.ttsEnabled !== false && (chatSettings.autoTtsOverride ?? settings.ttsAutoPlayOnAssistantMessage) &&
-        bucket?.voice && !isVoiceScriptStale(message, bucket.voice)) {
-        void playMessageVoice(landed.id).catch(error => {
-          if (!(error instanceof Error && error.name === 'AbortError')) toast.error(errorMessage(error));
-        });
-      }
     };
     function refreshMessage(value: unknown): void {
       hydrateFloor(messageId(value));
@@ -447,6 +445,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     function mutateMessage(value: unknown): void {
       const id = messageId(value);
+      syncGalDirectorOnChatMutation('message_mutated', id);
+      syncGalSessionOnChatMutation('message_mutated', id);
       hydrator.cancelAnnotationTransition({ messageId: id });
       cancelVoiceTasks(getChatId(context), id);
       syncFloorStageOnFloorChange(getChatId(context), id);
@@ -457,6 +457,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
     }
     owned.push(subscribeStEvents({
       CHAT_CHANGED: () => {
+        syncGalDirectorOnChatMutation('chat_changed');
+        syncGalSessionOnChatMutation('chat_changed');
         resetConfirmState();
         pendingFailedBatches.length = 0;
         hydrator.cancelAnnotationTransition({ restoreTheater: false });
@@ -475,6 +477,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       CHARACTER_MESSAGE_RENDERED: refreshMessage,
       USER_MESSAGE_RENDERED: refreshMessage,
       MESSAGE_DELETED: () => {
+        syncGalDirectorOnChatMutation('message_deleted');
+        syncGalSessionOnChatMutation('message_deleted');
         pendingFailedBatches.length = 0;
         hydrator.cancelAnnotationTransition({ restoreTheater: true });
         cancelVoiceTasks(getChatId(context));
@@ -489,6 +493,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
       },
       MESSAGE_SWIPE_DELETED: value => {
         const event = parseSwipeDeletedEvent(value);
+        syncGalDirectorOnChatMutation('swipe_deleted', event?.messageId);
+        syncGalSessionOnChatMutation('swipe_deleted', event?.messageId);
         if (!event) return;
         const active = tryGetStContext() ?? context;
         const chatId = getChatId(active), message = active.chat?.[event.messageId];
@@ -593,6 +599,8 @@ export function initInkframe(options: { context?: STContext; autoMount?: boolean
 
 export function disposeInkframe(): void {
   stopWaiting?.();
+  syncGalDirectorOnChatMutation('chat_changed');
+  closeGalStage();
   closeLightbox();
   activeChatIdRef.value = '';
   exitAnnotationMode();

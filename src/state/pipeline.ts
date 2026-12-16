@@ -1,6 +1,7 @@
 import { reactive, toRaw, watch } from 'vue';
+import { NAI_MODEL_IDS } from '../core/types';
 import type { AnnotationImpact, AnnotationTargetKey, BackendType, CandidateLineage, CharacterCard, CritiqueFinding, DebugLogImageDetail,
-  DebugLogLlmDetail, DraftCharacterSlot, GenerationParamsSnapshot, ImageCandidate, ImageHistoryEntry, LlmMessage, LlmPromptPreset, ModelProfile, PromptDraft,
+  DebugLogLlmDetail, DraftCharacterSlot, GalScenePlan, GenerationParamsSnapshot, MessageInkframeData, ImageCandidate, ImageHistoryEntry, LlmMessage, LlmPromptPreset, ModelProfile, PromptDraft,
   SentenceAnnotation, ShotSpec, ShotSubjectLayout, StoryboardPage, StylePreset, SwipeInkframeBucket, TextAnchor, VisualCritique, VisualEvent, VisualReference, VisualState, WorkflowMode } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { extractBlockAwareDomText } from '../core/domText';
@@ -12,25 +13,29 @@ import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, create
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
   parseVisionCritiqueResponse } from '../core/critique';
 import { clampStageCoord, createDefaultShotSpec, matchSubjects, resolveDefaultUseCoords, resolveEffectiveNaiModel } from '../core/director';
-import { findBoundLlmPreset, findBoundStylePreset, isNativeMangaPreset, isProfileCompatibleWithLock,
+import { DEFAULT_LLM_PRESETS, findBoundLlmPreset, findBoundStylePreset, isNativeMangaPreset, isProfileCompatibleWithLock,
   resolveAnnotationLock, resolveLlmPresetForProfile, resolveProfileForMode, resolveStoryboardLock, resolveStyleForProfile } from '../core/presets';
 import { buildPromptContext, preparePromptSourceText } from '../core/promptContext';
 import { parsePromptResponse, stripThinkBlocks, type ContinuityProtocolEvent, type PromptProtocolItem } from '../core/promptProtocol';
+import { buildGalPlanContext, parseGalPlanResponse, resolveGalProfile, type GalExistingIllustrationSummary, type GalPlanDraft } from '../core/galPlan';
+import { isGalIllustration, type GalFloorTimeline } from '../core/galTimeline';
+import { computeVoiceSourceHash } from '../core/voiceScript';
 import { buildComicPlanContext, parseComicPlanResponse, type ComicPlanTemplateId } from '../core/comicPlan';
 import { createStoryboardFromComicPlan, recommendedPanelSizePreset, storyboardImageSize } from '../core/storyboard';
 import { openStoryboardModal, storyboardModalState } from '../ui/studioState';
 import { assemblePrompt, isMultiPanelDraft, resolveDimensions } from '../core/promptAssemble';
-import { createRequestScope, generateNaiImage, normalizeRequestError, randomNaiSeed } from '../backends/nai';
-import { generateOpenAiImage } from '../backends/openai';
-import { generateComfyImage, randomSeed, validateComfyWorkflowStructure } from '../backends/comfyui';
+import { createRequestScope, generateNaiImage, normalizeRequestError, randomNaiSeed, resolveNaiEndpoint } from '../backends/nai';
+import { generateOpenAiImage, parseOpenAiExtraBody, resolveOpenAiImageEndpoint } from '../backends/openai';
+import { generateComfyImage, prepareComfyWorkflow, randomSeed, validateComfyWorkflowStructure } from '../backends/comfyui';
 import { loadVisualReference, loadVisualReferences, toDataUrl } from '../backends/imageMedia';
 import { imageQueues } from '../backends/queue';
 import { BackendError, type GenerateImageRequest, type GenerateImageResult } from '../backends/types';
 import { getChatId, getStContext, getStHeaders, tryGetStContext } from '../st/context';
 import type { STContext, STMessage } from '../st/types';
+import { isInkframeData } from '../st/messageData';
 import { addAnnotation, appendCandidate, appendLedgerNode, ensureMessageUid, ensureSwipeUid, getMessageBucket, getMessageInkframe,
   getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, removeLedgerEvent, removeStoryboardPage, saveMessageData,
-  selectCandidate, setCandidateCritique, setSceneAnchorImage, upsertStoryboardPage } from '../st/storage';
+  selectCandidate, setCandidateCritique, setMessageGalPlan, setSceneAnchorImage, upsertStoryboardPage } from '../st/storage';
 import { assertNoInlineAudio, isServerImagePath, uploadImage } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
@@ -39,7 +44,7 @@ import type { PendingSelection } from '../annotation/types';
 import { assertNoWorkflowImages, chatSettings, effectiveCharacters, enqueueChatMetadataTransaction, readVerifiedConnectionSecret,
   saveChatSettings, saveSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
-import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage, type PendingTargetPanel } from './runtime';
+import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingGalBinding, type PendingImage, type PendingTargetPanel } from './runtime';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
 import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type AvatarImageOptions, type FloorActionHandlers, type FloorAnnotationOptions, type QuickChatCharacterInput, type SaveAvatarOptions } from './pipelineContract';
 
@@ -72,8 +77,8 @@ export function refreshBranchImpacts(context?: STContext): Map<string, Annotatio
   for (const [key, impact] of impacts) branchImpacts.set(key, impact);
   return branchImpacts;
 }
-export function getVisualStateForMessage(messageId: number, upToOffset?: number, annotationId?: string): VisualState {
-  return replayVisualStateUpTo(activeChat() ?? [], { upToMessageId: messageId, upToOffset, annotationId, ...branchOptions() });
+export function getVisualStateForMessage(messageId: number, upToOffset?: number, annotationId?: string, galBeatId?: string): VisualState {
+  return replayVisualStateUpTo(activeChat() ?? [], { upToMessageId: messageId, upToOffset, annotationId, galBeatId, ...branchOptions() });
 }
 
 export interface MessageTargetGuard {
@@ -184,9 +189,17 @@ function annotationOccupancy(location: Location, domText?: string) {
   const raw: Array<{ start: number; end: number }> = occupied.filter(range => range.sourceText === location.text);
   return { ids, raw, reserve };
 }
+function cutOffsetForAnnotation(location: Location, annotation: SentenceAnnotation, galBeatId?: string): number | undefined {
+  const beat = galBeatId === undefined ? undefined : getMessageBucket(location.message, location.swipeId)?.gal?.beats
+    .find(item => item.id === galBeatId && item.annotationId === annotation.id);
+  return beat ? anchorOffset(location, beat.startAnchor) : annotationOffset(location, annotation);
+}
 function annotationOffset(location: Location, annotation: SentenceAnnotation): number | undefined {
+  return anchorOffset(location, annotation.anchor);
+}
+function anchorOffset(location: Location, anchor: TextAnchor): number | undefined {
   const clean = cleanMessageText(location.text, settings.textCleaning);
-  const range = resolveVisibleAnchor(clean, annotation.anchor, branchOptions().characters);
+  const range = resolveVisibleAnchor(clean, anchor, branchOptions().characters);
   if (!range) return;
   const last = clean.sourceOffsets[range.end - 1];
   if (last !== undefined && last >= 0) return last + 1;
@@ -216,24 +229,38 @@ async function serializeSave(scope: string, write: () => Promise<void>): Promise
   }
 }
 
-export function writeMessage(location: Location, mutate: () => void, rollback?: (bucket?: SwipeInkframeBucket) => void, canSave?: () => boolean,
-  onSaved?: () => void | Promise<void>): Promise<void> {
+export class CompensationSaveError extends Error {
+  constructor(cause: unknown) {
+    super('分幕变更已在内存撤销，但宿主回滚保存失败，请刷新确认', { cause });
+    this.name = 'CompensationSaveError';
+  }
+}
+
+export function writeMessage(location: Location, mutate: () => void,
+  rollback?: (bucket: SwipeInkframeBucket | undefined, swipeId: string) => void, canSave?: () => boolean,
+  onSaved?: () => void | Promise<void>, verifySaved?: () => boolean): Promise<void> {
   return serializeSave(saveScope(location), async () => {
     if (!current(location) || (canSave && !canSave())) throw new DOMException('目标楼层或分支已改变，任务已失效', 'AbortError');
     const { message, swipeId } = location;
     let targetBucket = getMessageBucket(message, swipeId);
     const hadExtra = !!message.extra, hadData = !!getMessageInkframe(message), hadBucket = !!targetBucket;
+    let saved = false;
     try {
       try { mutate(); }
       finally { targetBucket ??= getMessageBucket(message, swipeId); }
       notifyFloorRefresh(location.messageId);
       await saveMessageData(location.context);
+      saved = true;
+      if (verifySaved && !verifySaved()) throw new DOMException('保存期间目标楼层或分支已改变', 'AbortError');
     } catch (error) {
       // A deleted swipe can leave a different bucket at the same numeric index during the host save.
-      const bucket = getMessageBucket(message, swipeId), data = getMessageInkframe(message);
-      if (bucket === targetBucket) {
-        rollback?.(targetBucket);
-        if (!hadBucket && data && bucket && !bucket.annotations.length && Object.keys(bucket).length === 1) delete data.bySwipe[swipeId];
+      const data = getMessageInkframe(message);
+      const key = getMessageBucket(message, swipeId) === targetBucket ? swipeId
+        : verifySaved && targetBucket && data ? Object.keys(data.bySwipe).find(id => data.bySwipe[id] === targetBucket) : undefined;
+      // The host may have detached the entire original extra and kept only swipe snapshots.
+      if (key !== undefined || verifySaved) rollback?.(targetBucket, key ?? swipeId);
+      if (key !== undefined) {
+        if (!hadBucket && data && targetBucket && !targetBucket.annotations.length && Object.keys(targetBucket).length === 1) delete data.bySwipe[key];
         if (!hadData && data && message.extra?.sceneweave === data && !data.messageUid && !Object.keys(data.bySwipe).length) {
           delete message.extra.sceneweave;
         }
@@ -241,6 +268,15 @@ export function writeMessage(location: Location, mutate: () => void, rollback?: 
       }
       refreshBranchImpacts();
       notifyFloorRefresh(location.messageId);
+      // Compensate only in the original live chat, before releasing the shared save queue.
+      if (saved) {
+        const context = tryGetStContext();
+        if (!context || getChatId(context) !== location.chatId || !context.chat?.includes(message)) {
+          throw new CompensationSaveError(error);
+        }
+        try { await saveMessageData(context); }
+        catch (cause) { throw new CompensationSaveError(cause); }
+      }
       throw error;
     }
     await onSaved?.();
@@ -257,15 +293,17 @@ function appendEvents(location: Location, events: VisualEvent[], parentDigest: s
   const existing = bucket.ledger?.find(item => item.id === node.id);
   appendLedgerNode(message, node, swipeId);
   const written = bucket.ledger!.find(item => item.id === node.id)!;
-  return () => {
-    const index = bucket.ledger?.indexOf(written) ?? -1;
+  return (target = bucket, owner = data) => {
+    const index = target.ledger?.findIndex(item => item.id === written.id) ?? -1;
     if (index < 0) return;
-    if (existing) bucket.ledger![index] = existing;
-    else bucket.ledger!.splice(index, 1);
-    if (!bucket.ledger!.length) {
-      if (!hadLedger) delete bucket.ledger;
-      if (!hadSwipeUid) delete bucket.swipeUid;
-      if (!hadMessageUid && !Object.values(data.bySwipe).some(other => other.ledger?.length)) delete data.messageUid;
+    if (existing) target.ledger![index] = existing;
+    else target.ledger!.splice(index, 1);
+    if (!target.ledger!.length) {
+      if (!hadLedger) delete target.ledger;
+      if (!hadSwipeUid && target.swipeUid === swipeUid) delete target.swipeUid;
+      if (!hadMessageUid && owner.messageUid === messageUid && !Object.values(owner.bySwipe).some(other => other.ledger?.length)) {
+        delete owner.messageUid;
+      }
     }
   };
 }
@@ -287,13 +325,13 @@ function protocolEvent(event: ContinuityProtocolEvent, cards: CharacterCard[], e
 }
 
 type PromptItem = PromptProtocolItem & { parentDigest?: string };
-interface PromptEntry { annotation: SentenceAnnotation; item: PromptItem }
+interface PromptEntry { annotation: SentenceAnnotation; item: PromptItem; galBeatId?: string }
 function appendPromptEvents(location: Location, entries: PromptEntry[]) {
   const parentDigest = entries[0]?.item.parentDigest;
   if (!parentDigest || !isContinuityEnabled() || !entries.some(entry => entry.item.continuityEvents?.length)) return;
   const { characters, textCleaning } = branchOptions();
   const events: VisualEvent[] = [];
-  for (const { annotation, item } of entries) {
+  for (const { annotation, item, galBeatId } of entries) {
     if (!item.continuityEvents?.length) continue;
     const cut = annotationOffset(location, annotation);
     const quote = item.quote ?? annotation.anchor.exact;
@@ -305,7 +343,10 @@ function appendPromptEvents(location: Location, entries: PromptEntry[]) {
       const offset = evidence && !quote.includes(evidence) ? range?.end : cut ?? range?.end;
       if (offset === undefined) continue;
       const fact = protocolEvent(event, characters, offset, evidence ?? quote);
-      if (fact.scope === 'shot') fact.annotationId = annotation.id;
+      if (fact.scope === 'shot') {
+        fact.annotationId = annotation.id;
+        if (galBeatId !== undefined) fact.galBeatId = galBeatId;
+      }
       events.push(fact);
     }
   }
@@ -472,6 +513,189 @@ async function requestLoggedLlm<T>(location: Location, annotationIds: string[], 
 
 function sameParent(location: Location, parentDigest?: string): boolean {
   return parentDigest === undefined || getVisualStateForMessage(location.messageId - 1).historyDigest === parentDigest;
+}
+
+export interface GalFloor extends Location { sourceHash: string }
+
+export function locateGalFloor(messageId: number, target: { chatId?: string; swipeId?: string } = {}): GalFloor {
+  const location = requireLocation(messageId, target.swipeId, target);
+  if (!location.chatId) throw new Error('请先打开聊天');
+  return { ...location, sourceHash: computeVoiceSourceHash(location.message, settings.textCleaning) };
+}
+
+export function isCurrentGalFloor(floor: GalFloor): boolean {
+  return current(floor) && floor.sourceHash === computeVoiceSourceHash(floor.message, settings.textCleaning);
+}
+
+export async function planGalDraftForFloor(floor: GalFloor, timeline: GalFloorTimeline, options: {
+  profileId: string; maxBeats: number; existingIllustrations: GalExistingIllustrationSummary[]; signal: AbortSignal;
+}): Promise<GalPlanDraft> {
+  const { profileId, maxBeats, existingIllustrations, signal } = options;
+  const profile = resolveGalProfile(settings, profileId);
+  const preset = resolveLlmPresetForProfile({ llmPresets: [...settings.llmPresets, ...DEFAULT_LLM_PRESETS] }, profile);
+  if (!timeline.lines.length || timeline.sourceHash !== floor.sourceHash || !isCurrentGalFloor(floor)) {
+    throw new Error('当前楼层已变化或没有可分幕的正文');
+  }
+  const parent = getVisualStateForMessage(floor.messageId - 1);
+  const continuityEnabled = isContinuityEnabled();
+  const messages = buildGalPlanContext({ preset, text: floor.text, ...branchOptions(), maxBeats, existingIllustrations,
+    lines: timeline.lines.map(({ index, speakerLabel, segment }) => ({ index, speakerLabel, kind: segment.kind, text: segment.rawText })),
+    chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)), continuityEnabled,
+    continuityState: continuityEnabled ? parent : undefined, previousMessages: floor.context.chat?.slice(0, floor.messageId),
+    contextPreviousMessages: settings.contextPreviousMessages });
+  const validReuseIds = new Set(existingIllustrations.map(item => item.annotationId));
+  const draft = await requestLoggedLlm(floor, [], messages, signal, text => parseGalPlanResponse(text,
+    { profileId, sourceHash: floor.sourceHash, lineCount: timeline.lines.length, maxBeats, validReuseIds }).draft,
+    () => !signal.aborted && isCurrentGalFloor(floor) && sameParent(floor, parent.historyDigest));
+  if (!continuityEnabled) delete draft.continuityEvents;
+  return { ...draft, parentDigest: parent.historyDigest };
+}
+
+// The timeline is read inside the shared save turn. A queued script replacement may have changed sentence boundaries.
+export async function commitGalDraftForFloor(floor: GalFloor, draft: GalPlanDraft | null,
+  readTimeline: () => GalFloorTimeline, signal: AbortSignal): Promise<void> {
+  const { message, swipeId, messageId } = floor;
+  const expectedPlan = getMessageBucket(message, swipeId)?.gal;
+  const parentDigest = draft ? draft.parentDigest : getVisualStateForMessage(messageId - 1).historyDigest;
+  if (!parentDigest || (draft && draft.sourceHash !== floor.sourceHash)) throw new Error('分幕草案已失效，请重新规划');
+  const added = new Set<string>();
+  let previousGal: GalScenePlan | undefined, rollbackEvents: ReturnType<typeof appendPromptEvents>;
+  let previousSnapshot: string | undefined, previousGalRevision: string | undefined, txRev: string | undefined;
+  function writePlan(plan?: GalScenePlan) {
+    txRev = crypto.randomUUID();
+    setMessageGalPlan(message, plan, swipeId);
+    getMessageBucket(message, swipeId)!.galRevision = txRev;
+  }
+  await writeMessage(floor, () => {
+    const targetBucket = getMessageBucket(message, swipeId);
+    previousGal = targetBucket?.gal;
+    previousSnapshot = JSON.stringify(previousGal);
+    previousGalRevision = targetBucket?.galRevision;
+    if (!draft) {
+      if (previousGal) writePlan();
+      return;
+    }
+    const timeline = readTimeline();
+    if (!draft.beats.length || draft.beats.length > 6) throw new Error('请保留 1 至 6 幕');
+    const plan: GalScenePlan = { version: 1, sourceHash: floor.sourceHash, beats: [] };
+    const shots: SentenceAnnotation[] = [];
+    const starts: number[] = [];
+    let last = -1;
+    for (const beat of draft.beats) {
+      if (beat.unmapped) throw new Error('存在未定位的分幕，请先为其重新指定起始句');
+      const { startLineIndex, id, reuseAnnotationId, summary } = beat;
+      const segment = timeline.lines[startLineIndex]?.segment;
+      if (!segment || !Number.isInteger(startLineIndex) || startLineIndex <= last ||
+          segment.startOffset === undefined || segment.endOffset === undefined) throw new Error('分幕起始句无效或重复');
+      last = startLineIndex;
+      starts.push(segment.startOffset);
+      const title = beat.title.trim();
+      if (!title) throw new Error('分幕标题不能为空');
+      const startAnchor = createAnchor(timeline.cleanedText, segment.startOffset, segment.endOffset);
+      const saved = previousGal?.beats.find(item => item.id === id && item.annotationId === reuseAnnotationId);
+      if (reuseAnnotationId) {
+        const ann = annotationAt(floor, reuseAnnotationId);
+        const selected = ann?.candidates.find(item => item.id === ann.selectedCandidateId);
+        if (beat.profileId && ann && ann.draft.profileId !== beat.profileId) throw new Error('复用插画的模型方案已变化，请重新选择');
+        if (beat.basePrompt?.trim() || !ann || !isGalIllustration(ann, settings.profiles, settings.llmPresets) ||
+          (!saved && (!selected || !isServerImagePath(selected.path)))) throw new Error('复用插画已失效或与新画面提示词冲突');
+        shots.push({ ...ann, anchor: startAnchor });
+      } else {
+        const basePrompt = beat.basePrompt?.trim();
+        if (!basePrompt) throw new Error(`「${title}」缺少画面提示词 basePrompt`);
+        const profile = resolveGalProfile(settings, beat.profileId ?? draft.profileId);
+        const ann = emptyAnnotation(crypto.randomUUID(), startAnchor, 'manual', profile);
+        applyPrompt(ann, { basePrompt, characters: beat.characters ?? [], negative: beat.negative, nlPrompt: beat.nlPrompt });
+        if (isMultiPanelDraft(ann.draft)) throw new Error('GAL 分幕不允许多格漫画');
+        const shot = createDefaultShotSpec(ann.draft.characters, { previousShot: shots.at(-1)?.draft.shot,
+          relation: beat.relation, useCoords: ann.draft.shot?.useCoords ?? defaultShotUseCoords(profile) });
+        if (beat.framing) shot.framing = beat.framing;
+        if (beat.angle) shot.angle = beat.angle;
+        ann.draft.shot = shot;
+        shots.push(ann);
+        added.add(addAnnotation(message, ann, swipeId).id);
+      }
+      plan.beats.push({ id, title, summary, startAnchor, annotationId: shots.at(-1)!.id, candidateId: saved?.candidateId });
+    }
+    writePlan(plan);
+    if (draft.continuityEvents?.length) {
+      const { sourceOffsets } = cleanMessageText(floor.text, settings.textCleaning);
+      const entries: PromptEntry[] = [];
+      for (const event of draft.continuityEvents) {
+        const range = event.evidenceQuote && resolveCleanedQuoteRange(floor.text, settings.textCleaning, event.evidenceQuote);
+        // Evidence ranges use raw UTF-16 coordinates, while sentence boundaries use cleaned text.
+        const offset = range ? sourceOffsets.indexOf(range.start) : -1;
+        const index = starts.findIndex((start, i) => start <= offset && offset < (starts[i + 1] ?? timeline.cleanedText.length));
+        if (index < 0 && event.scope === 'shot') continue;
+        const annotation = shots[index] ?? shots.at(-1)!;
+        entries.push({ annotation, galBeatId: index >= 0 ? plan.beats[index]?.id : undefined,
+          item: { basePrompt: annotation.draft.basePrompt, characters: annotation.draft.characters, parentDigest, continuityEvents: [event] } });
+      }
+      rollbackEvents = appendPromptEvents(floor, entries);
+    }
+  }, target => {
+    rollbackEvents?.();
+    const seen = new Set<SwipeInkframeBucket>();
+    function restoreBucket(bucket: SwipeInkframeBucket, data?: MessageInkframeData) {
+      if (seen.has(bucket) || !Array.isArray(bucket?.annotations)) return;
+      seen.add(bucket);
+      if (txRev && bucket.galRevision === txRev) {
+        if (!previousSnapshot) delete bucket.gal;
+        else bucket.gal = bucket === target && JSON.stringify(previousGal) === previousSnapshot
+          ? previousGal : JSON.parse(previousSnapshot);
+        if (previousGalRevision === undefined) delete bucket.galRevision;
+        else bucket.galRevision = previousGalRevision;
+        if (data) rollbackEvents?.(bucket, data);
+      }
+      // A later plan can supersede the revision while retaining our uncommitted annotations.
+      if (!added.size) return;
+      for (let i = bucket.annotations.length - 1; i >= 0; i--) {
+        if (added.has(bucket.annotations[i]!.id)) bucket.annotations.splice(i, 1);
+      }
+    }
+    if (target) restoreBucket(target);
+    for (const extra of [message.extra, ...(message.swipe_info ?? []).map(info => info?.extra)]) {
+      const data = extra?.sceneweave;
+      if (isInkframeData(data)) for (const bucket of Object.values(data.bySwipe)) restoreBucket(bucket, data);
+    }
+  }, () => valid() && getMessageBucket(message, swipeId)?.gal === expectedPlan, undefined, valid);
+  refreshBranchImpacts();
+
+  function valid() {
+    return !signal.aborted && isCurrentGalFloor(floor) && sameParent(floor, parentDigest);
+  }
+}
+
+export function assertGalImageReady(floor: GalFloor, annotation: SentenceAnnotation, galBeatId?: string): void {
+  if (!isGalIllustration(annotation, settings.profiles, settings.llmPresets) || !annotation.draft.basePrompt.trim()) {
+    throw new Error('此幕缺少可用的单图草稿');
+  }
+  const profile = profileForAnnotation(annotation);
+  const connection = requireImageConnection(profile);
+  const style = resolveStyleForProfile(settings, profile);
+  if (connection.type === 'comfyui') {
+    const cut = isContinuityEnabled() ? cutOffsetForAnnotation(floor, annotation, galBeatId) ?? 0 : undefined;
+    const ledgerState = cut === undefined ? undefined : getVisualStateForMessage(floor.messageId, cut, annotation.id, galBeatId);
+    const { draft, prompt, dimensions, effectiveRefs } = prepareAnnotationImage(floor, annotation, profile, style, ledgerState, cut);
+    assertNoWorkflowImages(profile.comfyParams?.workflowJson ?? '');
+    prepareComfyWorkflow({ connection, profile, prompt, dimensions, seed: 0, shot: draft.shot, resolvedReferences: effectiveRefs });
+    return;
+  }
+  if (!readVerifiedConnectionSecret(imageSecretKey(profile.backendType, connection.id)).trim()) {
+    throw new Error(`请先配置有效的 ${profile.backendType === 'nai' ? 'NAI' : 'OpenAI'} 生图密钥`);
+  }
+  if (connection.type === 'nai') {
+    if (!profile.naiParams || !NAI_MODEL_IDS.includes(profile.naiParams.model)) throw new Error('NAI 生图模型无效');
+    try { resolveNaiEndpoint(connection); }
+    catch { throw new Error('NAI 生图地址必须为 HTTP(S) URL'); }
+  } else {
+    const params = profile.openaiParams;
+    if (!params?.model?.trim() || !['images', 'chat'].includes(params.apiMode) || !['size', 'aspect_ratio', 'none'].includes(params.sizeParam)) {
+      throw new Error('请配置有效的 OpenAI 生图模型和调用模式');
+    }
+    resolveOpenAiImageEndpoint(connection, params.apiMode);
+    parseOpenAiExtraBody(params.extraBodyJson);
+  }
 }
 
 async function requestPrompt(location: Location, profile: ModelProfile, controller: AbortController,
@@ -1300,15 +1524,53 @@ function resolveOperation(refs: VisualReference[], profile: ModelProfile): Candi
   return 'generate';
 }
 
+function prepareAnnotationImage(location: Location, annotation: SentenceAnnotation, profile: ModelProfile, style: StylePreset,
+  ledgerState?: VisualState, cut?: number) {
+  const draft: PromptDraft = JSON.parse(JSON.stringify(annotation.draft));
+  const llmPreset = findBoundLlmPreset(settings, profile);
+  const cards = effectiveCharacters.value;
+  if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&
+      /%ref_image_[1-9]\d*%/i.test(profile.comfyParams?.workflowJson ?? '')) {
+    syncShotSubjects(draft, profile);
+  }
+  const prompt = assemblePrompt(draft, profile, style, cards, [], { ledgerState, llmPreset });
+  if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
+    const { subjects } = draft.shot;
+    for (const slot of draft.characters) slot.cardId = findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.cardId;
+    for (const subject of subjects) {
+      subject.characterId = findCharacter(cards, subject.name, subject.characterId)?.id ?? subject.characterId;
+    }
+    const slotsBySubject = new Map<ShotSubjectLayout, DraftCharacterSlot>();
+    matchSubjects(draft.characters, subjects).forEach((subject, i) => {
+      if (subject) slotsBySubject.set(subject, draft.characters[i]!);
+    });
+    prompt.charCaptions = subjects.map(subject => {
+      const slot = slotsBySubject.get(subject) ?? { name: subject.name, cardId: subject.characterId };
+      subject.characterId = slot.cardId ?? subject.characterId;
+      return { positive: expandCharacterSlot(slot, cards, profile.promptMode, ledgerState), negative: slot.negative ?? '' };
+    });
+  }
+  const effectiveRefs = effectiveReferences(location, draft, cards, ledgerState, cut);
+  const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
+  return { draft, cards, prompt, effectiveRefs, dimensions };
+}
+
 export async function generateImageForAnnotation(messageId: number, swipeId: string, annotationId: string,
-  options: { trigger?: 'manual' | 'auto'; expectedRunToken?: string; retrySave?: boolean; selectCandidate?: boolean;
+  options: Partial<PendingGalBinding> & {
+    trigger?: 'manual' | 'auto'; signal?: AbortSignal; expectedRunToken?: string; retrySave?: boolean; selectCandidate?: boolean;
     targetPanel?: PendingTargetPanel; storyboardPageId?: string; batchRunToken?: string } = {}): Promise<void> {
+  options.signal?.throwIfAborted();
   const location = locate(messageId, { swipeId });
   const annotation = location && annotationAt(location, annotationId);
-  if (options.retrySave) {
+  if (options.retrySave || options.galBeatId !== undefined) {
     const pending = location && runtimeEntries.get(runtimeKey(targetFor(location, annotationId)));
+    const hasPending = !!(pending?.pendingCandidate || pending?.pendingImage);
+    if (hasPending && options.galBeatId !== undefined && pending?.pendingGalBinding?.galBeatId !== options.galBeatId) {
+      if (options.retrySave) throw new Error('该插画存在其他分幕或任务的待保存图片，无法由当前分幕重试保存');
+      throw new Error('该插画存在其他分幕或任务的待保存图片，请先完成原任务重试保存后再操作');
+    }
     if (pending && pending.phase !== 'error') return;
-    if (!annotation || (!pending?.pendingCandidate && !pending?.pendingImage)) throw new Error('待保存结果已失效，请确认后手动重新生成');
+    if (options.retrySave && (!annotation || !hasPending)) throw new Error('待保存结果已失效，请确认后手动重新生成');
   }
   if (!location || !annotation) return;
   const target = targetFor(location, annotationId);
@@ -1322,18 +1584,26 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     return;
   }
   const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const run = options.expectedRunToken
-    ? transitionRuntime(target, options.expectedRunToken, 'queued', () => controller.abort(), { storyboardPageId: ownerPageId })
+    ? transitionRuntime(target, options.expectedRunToken, 'queued', () => controller.abort(), { storyboardPageId: ownerPageId, galBeatId: options.galBeatId })
     : beginRuntime(target, options.retrySave ? 'saving' : 'queued', () => controller.abort(),
-      { reusePending: options.retrySave, storyboardPageId: ownerPageId });
+      { reusePending: options.retrySave, storyboardPageId: ownerPageId, galBeatId: options.galBeatId });
   if (!run) return;
+  const galBinding: PendingGalBinding | undefined = options.retrySave ? run.pendingGalBinding
+    : options.galBeatId === undefined ? undefined : {
+      galBeatId: options.galBeatId, pinGalBeatCandidateOnly: options.pinGalBeatCandidateOnly,
+      expectedSelectedCandidateId: options.expectedSelectedCandidateId, expectedManuallyHidden: options.expectedManuallyHidden,
+    };
   const selectOnSave = options.selectCandidate ?? run.pendingSelectCandidate;
   const targetPanel = options.targetPanel ?? run.pendingTargetPanel;
   const pendingDigest = run.pendingCandidate?.lineage?.historyDigest ?? run.pendingImage?.lineage.historyDigest;
   let cut: number | undefined, historyDigestBefore: string | undefined;
-  const active = () => !controller.signal.aborted && liveAnnotation(location, target, run.runToken) === annotation &&
+  const active = () => !signal.aborted && liveAnnotation(location, target, run.runToken) === annotation &&
     (options.trigger !== 'auto' || autoGenerate());
-  const valid = () => active() && (!historyDigestBefore || getVisualStateForMessage(messageId, cut, annotationId).historyDigest === historyDigestBefore);
+  const valid = () => active() && (!historyDigestBefore ||
+    ((cutOffsetForAnnotation(location, annotation, galBinding?.galBeatId) ?? 0) === cut &&
+      getVisualStateForMessage(messageId, cut, annotationId, galBinding?.galBeatId).historyDigest === historyDigestBefore));
   const stopWatching = options.trigger === 'auto' ? watch(autoGenerate, enabled => {
     if (!enabled && isCurrentRun(target, run.runToken)) cancelRuntime(target);
   }, { flush: 'sync' }) : undefined;
@@ -1342,7 +1612,8 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
   let failedPhase: 'generating' | 'saving' = options.retrySave ? 'saving' : 'generating';
   const saveCandidate = async (candidate: ImageCandidate) => {
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    updateRuntime(target, run.runToken, { pendingCandidate: candidate, pendingImage: undefined, pendingSelectCandidate: selectOnSave, pendingTargetPanel: targetPanel });
+    updateRuntime(target, run.runToken, { pendingCandidate: candidate, pendingImage: undefined, pendingSelectCandidate: selectOnSave,
+      pendingTargetPanel: targetPanel, pendingGalBinding: galBinding });
     let previousSelectedCandidateId: string | null;
     let previousManuallyHidden: boolean | undefined;
     let added: ImageCandidate | undefined;
@@ -1354,10 +1625,22 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
       appendCandidate(annotation, candidate);
       added = annotation.candidates[index];
       if (!added) return;
+      const changed = (galBinding?.expectedSelectedCandidateId !== undefined && galBinding.expectedSelectedCandidateId !== previousSelectedCandidateId) ||
+        (galBinding?.expectedManuallyHidden !== undefined && galBinding.expectedManuallyHidden !== Boolean(previousManuallyHidden));
+      const plan = galBinding ? getMessageBucket(location.message, swipeId)?.gal : undefined;
+      const beat = plan?.beats.find(item => item.id === galBinding?.galBeatId && item.annotationId === annotationId);
+      const pinOnly = galBinding?.pinGalBeatCandidateOnly || plan?.beats.some(item => item !== beat && item.annotationId === annotationId);
+      if (changed || pinOnly || (plan && !beat) || (galBinding && previousManuallyHidden)) {
+        // appendCandidate automatically selects the first image. Undo even that implicit selection.
+        annotation.selectedCandidateId = previousSelectedCandidateId;
+        if (!changed && pinOnly && beat && !previousManuallyHidden) pinCandidate(beat);
+        return;
+      }
       if (selectOnSave) selectCandidate(annotation, candidate.id);
       // Floor rerolls only fill empty panels with the current selection. The book omits unselected candidates.
       const selected = annotation.candidates.find(item => item.id === annotation.selectedCandidateId);
       if (!selected) return;
+      if (beat?.candidateId && selected.id === candidate.id) pinCandidate(beat);
       for (const page of getMessageBucket(location.message, swipeId)?.storyboards ?? []) {
         const linked = page.panels.filter(panel => {
           if (panel.annotationId !== annotationId) return false;
@@ -1397,7 +1680,17 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
         else annotation.manuallyHidden = previousManuallyHidden;
       }
     }, valid);
-    updateRuntime(target, run.runToken, { pendingCandidate: undefined, pendingSelectCandidate: undefined, pendingTargetPanel: undefined });
+    function pinCandidate(beat: GalScenePlan['beats'][number]) {
+      const previous = beat.candidateId;
+      beat.candidateId = candidate.id;
+      undo.push(() => {
+        if (beat.candidateId !== candidate.id) return;
+        if (previous === undefined) delete beat.candidateId;
+        else beat.candidateId = previous;
+      });
+    }
+    updateRuntime(target, run.runToken, { pendingCandidate: undefined, pendingSelectCandidate: undefined,
+      pendingTargetPanel: undefined, pendingGalBinding: undefined });
     refreshBranchImpacts();
     const params = candidate.paramsSnapshot;
     try {
@@ -1409,9 +1702,10 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
   const uploadAndSave = async (image: PendingImage) => {
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
     failedPhase = 'saving';
-    updateRuntime(target, run.runToken, { phase: 'saving', pendingImage: image, pendingSelectCandidate: selectOnSave, pendingTargetPanel: targetPanel });
+    updateRuntime(target, run.runToken, { phase: 'saving', pendingImage: image, pendingSelectCandidate: selectOnSave,
+      pendingTargetPanel: targetPanel, pendingGalBinding: galBinding });
     notifyFloorRefresh(messageId);
-    const path = await uploadImage(image, { signal: controller.signal });
+    const path = await uploadImage(image, { signal });
     if (!isServerImagePath(path)) throw new Error('图片上传返回了无效的服务端图片路径');
     const { bytes, mimeType, extension, ...snapshot } = image;
     await saveCandidate({ ...snapshot, id: crypto.randomUUID(), path, createdAt: Date.now() });
@@ -1431,8 +1725,8 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
       }
     }
     if (!active()) throw new DOMException('任务已失效', 'AbortError');
-    cut = isContinuityEnabled() || pendingDigest ? annotationOffset(location, annotation) ?? 0 : undefined;
-    const ledgerState = cut === undefined || pendingDigest ? undefined : getVisualStateForMessage(messageId, cut, annotationId);
+    cut = isContinuityEnabled() || pendingDigest ? cutOffsetForAnnotation(location, annotation, galBinding?.galBeatId) ?? 0 : undefined;
+    const ledgerState = cut === undefined || pendingDigest ? undefined : getVisualStateForMessage(messageId, cut, annotationId, galBinding?.galBeatId);
     historyDigestBefore = pendingDigest ?? ledgerState?.historyDigest;
     if (options.retrySave) {
       if (run.pendingCandidate) await saveCandidate(run.pendingCandidate);
@@ -1442,44 +1736,19 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     }
     // Snapshot the paid request; edits to the card during generation affect only the next request.
     const quoteSnapshot = annotation.anchor.exact;
-    const draft: PromptDraft = JSON.parse(JSON.stringify(annotation.draft));
     const profile: ModelProfile = JSON.parse(JSON.stringify(profileForAnnotation(annotation)));
     const selectedConnection = settings.imageConnections.find(item => item.id === profile.connectionId && item.type === profile.backendType);
     if (!selectedConnection) throw new Error('生图连接不存在或后端类型不匹配');
     const connection = JSON.parse(JSON.stringify(selectedConnection)) as typeof selectedConnection;
     const secret = readVerifiedConnectionSecret(imageSecretKey(profile.backendType, connection.id));
     const style: StylePreset = JSON.parse(JSON.stringify(resolveStyleForProfile(settings, profile)));
-    const llmPreset = findBoundLlmPreset(settings, profile);
-    const cards = effectiveCharacters.value;
-    if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&
-        /%ref_image_[1-9]\d*%/i.test(profile.comfyParams?.workflowJson ?? '')) {
-      syncShotSubjects(draft, profile);
-    }
-    const prompt = assemblePrompt(draft, profile, style, cards, [], { ledgerState, llmPreset });
-    if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
-      const { subjects } = draft.shot;
-      for (const slot of draft.characters) slot.cardId = findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.cardId;
-      for (const subject of subjects) {
-        subject.characterId = findCharacter(cards, subject.name, subject.characterId)?.id ?? subject.characterId;
-      }
-      const slotsBySubject = new Map<ShotSubjectLayout, DraftCharacterSlot>();
-      matchSubjects(draft.characters, subjects).forEach((subject, i) => {
-        if (subject) slotsBySubject.set(subject, draft.characters[i]!);
-      });
-      prompt.charCaptions = subjects.map(subject => {
-        const slot = slotsBySubject.get(subject) ?? { name: subject.name, cardId: subject.characterId };
-        subject.characterId = slot.cardId ?? subject.characterId;
-        return { positive: expandCharacterSlot(slot, cards, profile.promptMode, ledgerState), negative: slot.negative ?? '' };
-      });
-    }
-    const effectiveRefs = effectiveReferences(location, draft, cards, ledgerState, cut);
+    const { draft, cards, prompt, effectiveRefs, dimensions } = prepareAnnotationImage(location, annotation, profile, style, ledgerState, cut);
     const lineage: CandidateLineage = {
       parentCandidateId: draft.shot?.parentCandidateId, operation: resolveOperation(effectiveRefs, profile),
       historyDigest: ledgerState?.historyDigest,
       usedFacts: ledgerState ? snapshotUsedFacts(ledgerState, draft.characters.map(slot => slot.cardId ? `char:${slot.cardId}` : slot.name), cards, draft.characters) : undefined,
       referencePaths: effectiveRefs.length ? effectiveRefs.map(ref => ref.path) : undefined,
     };
-    const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
     const seed = profile.backendType === 'nai' ? (profile.naiParams?.seed ?? randomNaiSeed()) : randomSeed();
     const modelOrWorkflow = resolveEffectiveNaiModel(profile, draft.shot) ?? imageModelOrWorkflow(profile);
     detail = { backendType: profile.backendType, endpoint: connection.endpoint,
@@ -1503,7 +1772,7 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
           updateDebugLog(logId!, { imageDetail: detail });
         } };
       return generateBackendImage(request);
-    }, { signal: controller.signal, onPosition: position => {
+    }, { signal, onPosition: position => {
       if (position >= 0 && updateRuntime(target, run.runToken, { phase: position === 0 ? 'generating' : 'queued', queuePosition: position || undefined })) notifyFloorRefresh(messageId);
     } });
     const image = await handle.promise;
@@ -1520,7 +1789,9 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const { errorRaw, ...info } = errorInfo(error);
     if (logId) updateDebugLog(logId, { status: cancelled ? 'cancelled' : 'error', durationMs: Date.now() - started, ...info,
       imageDetail: { ...detail!, errorRaw } });
-    if (cancelled) finishRuntime(target, run.runToken);
+    if (cancelled && signal.aborted && failedPhase === 'saving' && current(location)) {
+      updateRuntime(target, run.runToken, { phase: 'error', failedPhase, errorMessage: '保存已取消，可重试保存' });
+    } else if (cancelled) finishRuntime(target, run.runToken);
     else updateRuntime(target, run.runToken, { phase: 'error', failedPhase, errorMessage: info.errorSummary });
   } finally {
     stopWatching?.();

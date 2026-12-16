@@ -9,6 +9,8 @@ interface PlayerState {
   segmentIds: string[];
   currentIndex: number;
   currentSegmentId: string | null;
+  activeIndex: number;
+  activeSegmentId: string | null;
   currentSpeaker: string;
   currentText: string;
   currentEmotion: SpeechEmotion;
@@ -22,7 +24,7 @@ interface PlayerState {
 
 function initialState(): PlayerState {
   return { status: 'idle', chatId: '', messageId: null, swipeId: '', segmentIds: [], currentIndex: -1,
-    currentSegmentId: null, currentSpeaker: '', currentText: '', currentEmotion: 'neutral',
+    currentSegmentId: null, activeIndex: -1, activeSegmentId: null, currentSpeaker: '', currentText: '', currentEmotion: 'neutral',
     currentTime: 0, duration: 0, playbackRate: 1, errorMessage: null, autoplayBlocked: false, prefetchingSegmentIds: [] };
 }
 export const audioPlayerState = reactive(initialState());
@@ -30,6 +32,7 @@ const state = audioPlayerState;
 
 type AudioSource = { url: string; revokeOnDone?: boolean };
 export interface PlaylistOptions {
+  sessionId?: string;
   chatId: string;
   messageId: number;
   swipeId: string;
@@ -39,6 +42,9 @@ export interface PlaylistOptions {
   prefetchCount?: number;
   validate?: () => void;
   resolveAudio: (segmentId: string, signal: AbortSignal) => Promise<AudioSource>;
+  beforeSegmentPlay?: (segmentId: string, index: number, signal: AbortSignal) => Promise<void> | void;
+  onSegmentPlaying?: (segmentId: string, index: number) => void;
+  shouldAdvance?: () => boolean;
   onFinished?: () => void;
   onAutoplayBlocked?: () => void;
 }
@@ -57,6 +63,14 @@ interface Slot {
 }
 
 let playlist: PlaylistOptions | undefined;
+let playlistSeq = 0, activePlaylistId = 0;
+let gate: AbortController | undefined;
+export function getPlaylistId(): number {
+  return activePlaylistId;
+}
+export function getPlaylistSessionId(): string | null {
+  return playlist?.sessionId ?? null;
+}
 const slots = new Map<string, Slot>();
 let audio: HTMLAudioElement | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -144,6 +158,8 @@ function detach(): void {
   cancelFrame();
   revision++;
   playAttempt++;
+  gate?.abort();
+  gate = undefined;
   clearTimeout(timer);
   timer = undefined;
   gapRemaining = undefined;
@@ -156,6 +172,7 @@ function detach(): void {
 
 function teardown(): void {
   playlist = undefined;
+  activePlaylistId = 0;
   detach();
   for (const [id, slot] of slots) discard(id, slot);
   state.prefetchingSegmentIds = [];
@@ -168,9 +185,11 @@ export function stop(): void {
 
 function fail(error: unknown): void {
   teardown();
-  state.status = 'error';
+  state.activeIndex = -1;
+  state.activeSegmentId = null;
   state.autoplayBlocked = false;
   state.errorMessage = error instanceof Error ? error.message : String(error);
+  state.status = 'error';
 }
 
 function validate(list: PlaylistOptions, propagate: boolean): boolean {
@@ -198,7 +217,10 @@ async function startAudio(propagate: boolean): Promise<void> {
     await audio.play();
     if (attempt === playAttempt) {
       state.status = 'playing';
-      followAudio(audio, attempt);
+      state.activeIndex = state.currentIndex;
+      state.activeSegmentId = state.currentSegmentId;
+      playlist.onSegmentPlaying?.(state.activeSegmentId!, state.activeIndex);
+      if (attempt === playAttempt) followAudio(audio, attempt);
     }
   } catch (error) {
     if (attempt !== playAttempt) return;
@@ -213,24 +235,29 @@ async function startAudio(propagate: boolean): Promise<void> {
   }
 }
 
-function waitForNext(delay: number): void {
+function canAdvance(list: PlaylistOptions): boolean {
+  if (playlist !== list) return false;
+  if (state.currentIndex + 1 < list.segments.length && list.shouldAdvance?.() !== false) return true;
+  const finished = list.onFinished;
+  stop();
+  finished?.();
+  return false;
+}
+
+function waitForNext(list: PlaylistOptions, delay: number): void {
   gapRemaining = delay;
   gapUntil = Date.now() + delay;
-  timer = setTimeout(() => { void next(); }, delay);
+  timer = setTimeout(() => {
+    if (canAdvance(list)) void next();
+  }, delay);
 }
 
 function ended(): void {
   const list = playlist;
-  if (!list) return;
-  const index = state.currentIndex;
-  if (index + 1 === list.segments.length) {
-    stop();
-    list.onFinished?.();
-    return;
-  }
-  const delay = list.segments[index]!.pauseAfterMs ?? 0;
+  if (!list || !canAdvance(list)) return;
+  const delay = list.segments[state.currentIndex]!.pauseAfterMs ?? 0;
   detach();
-  if (delay > 0) waitForNext(delay);
+  if (delay > 0) waitForNext(list, delay);
   else void next();
 }
 
@@ -257,6 +284,19 @@ async function switchTo(index: number, propagate = false): Promise<void> {
     source = await current.promise;
   } catch (error) { return handleError(error); }
   if (token !== revision || !validate(list, propagate)) return;
+  if (list.beforeSegmentPlay) {
+    const controller = gate = new AbortController();
+    try {
+      await list.beforeSegmentPlay(segment.id, index, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted || token !== revision) return;
+      if ((error as { name?: string })?.name === 'AbortError') return stop();
+      return handleError(error);
+    } finally {
+      if (gate === controller) gate = undefined;
+    }
+    if (controller.signal.aborted || token !== revision || !validate(list, propagate)) return;
+  }
   try {
     const element = audio = factory();
     element.ontimeupdate = element.onloadedmetadata = element.ondurationchange = () => {
@@ -275,6 +315,7 @@ export async function playPlaylist(options: PlaylistOptions): Promise<void> {
   stop();
   if (!options.segments.length) return;
   playlist = options;
+  activePlaylistId = ++playlistSeq;
   Object.assign(state, { chatId: options.chatId, messageId: options.messageId, swipeId: options.swipeId,
     segmentIds: options.segments.map(item => item.id) });
   setPlaybackRate(options.playbackRate ?? 1);
@@ -285,7 +326,7 @@ export function pause(): void {
   if (!playlist || state.status === 'paused') return;
   cancelFrame();
   playAttempt++;
-  if (audio && state.currentSegmentId && !slots.has(state.currentSegmentId)) detach();
+  if ((!audio && timer === undefined) || (audio && state.currentSegmentId && !slots.has(state.currentSegmentId))) detach();
   else audio?.pause();
   if (timer !== undefined) {
     clearTimeout(timer);
@@ -296,15 +337,17 @@ export function pause(): void {
 }
 
 export async function resume(): Promise<void> {
-  if (!playlist || state.status !== 'paused' || !validate(playlist, true)) return;
+  const list = playlist;
+  if (!list || state.status !== 'paused' || !validate(list, true)) return;
   if (gapRemaining !== undefined) {
+    if (!canAdvance(list)) return;
     state.status = 'playing';
-    waitForNext(gapRemaining);
+    waitForNext(list, gapRemaining);
   } else if (audio) {
     await startAudio(false);
-  } else if (state.currentSegmentId && !slots.has(state.currentSegmentId)) {
+  } else if (state.currentSegmentId) {
     await switchTo(state.currentIndex);
-  } else state.status = 'loading';
+  }
 }
 
 export function seek(seconds: number): void {
@@ -313,7 +356,9 @@ export function seek(seconds: number): void {
   state.currentTime = audio.currentTime;
 }
 
-export async function jumpToSegment(index: number): Promise<void> {
+export async function jumpToSegment(index: number,
+  callbacks?: Pick<PlaylistOptions, 'beforeSegmentPlay' | 'onSegmentPlaying' | 'shouldAdvance' | 'onFinished'>): Promise<void> {
+  if (playlist && callbacks) Object.assign(playlist, callbacks);
   await switchTo(index, true);
 }
 

@@ -17,6 +17,7 @@ import {
   setStageMiniPlayerPosition,
   setStageMiniPlayerView,
 } from '../state/floorStageState';
+import { galSessionState } from '../state/galSession';
 import { MissingVoiceScriptError } from '../state/voicePipeline';
 import { SvgIcon, useToast } from './components';
 import { jumpToChatMessage } from './studioState';
@@ -31,7 +32,7 @@ const viewportSize = ref({ w: 1280, h: 800 });
 const measuredBox = ref<{ mode: 'mini' | 'button'; w: number; h: number } | null>(null);
 const isDragging = ref(false);
 
-const isVisible = computed(() => audioPlayerState.status !== 'idle');
+const isVisible = computed(() => audioPlayerState.status !== 'idle' && !galSessionState.open);
 const isButtonMode = computed(() => floorStageState.miniPlayerView === 'button');
 const isPlaying = computed(() => audioPlayerState.status === 'playing');
 const isLoading = computed(() => audioPlayerState.status === 'loading');

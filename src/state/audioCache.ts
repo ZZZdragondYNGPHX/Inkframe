@@ -1,3 +1,4 @@
+import { ref } from 'vue';
 import type { AudioCandidate, AudioFormat } from '../core/types';
 import { tryGetStContext } from '../st/context';
 import { settings } from './settings';
@@ -27,6 +28,7 @@ interface CacheStore {
 }
 
 const scopeKey = 'inkframe_audio_cache_scope_v1';
+export const audioCacheRevision = ref(0);
 const memory = new Map<string, Map<string, AudioCacheRecord>>();
 let epoch = 0;
 let scope: string | undefined;
@@ -71,6 +73,7 @@ function invalidate(closeDb: boolean): void {
 export function resetAudioCacheState(options: { closeDb?: boolean } = {}): void {
   invalidate(options.closeDb !== false);
   memory.clear();
+  audioCacheRevision.value++;
 }
 
 function openDatabase(name: string, expected: number): Promise<IDBDatabase> {
@@ -174,6 +177,12 @@ function enqueue<T>(mode: IDBTransactionMode, work: (store: CacheStore) => Promi
   return pending;
 }
 
+// Publish only after the transaction commits. LRU touches do not change availability.
+function cacheChanged<T extends number | boolean>(result: T): T {
+  if (result) audioCacheRevision.value++;
+  return result;
+}
+
 function budget(limitMb: number): number {
   if (!Number.isFinite(limitMb) || limitMb < 0) throw new Error('音频缓存上限必须为非负数');
   return Math.floor(limitMb * 1024 * 1024);
@@ -212,7 +221,7 @@ export async function putAudioCache(record: AudioCacheRecord, limitMb = settings
     lastAccess = Math.max(lastAccess, meta.lastAccessedAt);
     store.put(meta, snapshot);
     return true;
-  }, signal);
+  }, signal).then(cacheChanged);
 }
 
 export function getAudioCache(key: string, signal?: AbortSignal): Promise<AudioCacheRecord | undefined> {
@@ -238,7 +247,7 @@ export function deleteAudioCache(keys: readonly string[], signal?: AbortSignal):
     const rows = (await store.all()).filter(row => requested.has(row.key));
     for (const row of rows) store.remove(row.key);
     return rows.length;
-  }, signal);
+  }, signal).then(cacheChanged);
 }
 
 export function clearAudioCache(options: { keepStarred?: boolean; signal?: AbortSignal } = {}): Promise<number> {
@@ -246,7 +255,7 @@ export function clearAudioCache(options: { keepStarred?: boolean; signal?: Abort
     const rows = (await store.all()).filter(row => !options.keepStarred || !row.starred);
     for (const row of rows) store.remove(row.key);
     return rows.length;
-  }, options.signal);
+  }, options.signal).then(cacheChanged);
 }
 
 export function getAudioCacheStats(signal?: AbortSignal): Promise<{ count: number; totalBytes: number }> {
@@ -257,5 +266,5 @@ export function getAudioCacheStats(signal?: AbortSignal): Promise<{ count: numbe
 }
 
 export function pruneAudioCache(limitMb: number, signal?: AbortSignal): Promise<number> {
-  return enqueue('readwrite', async store => evict(store, await store.all(), budget(limitMb)), signal);
+  return enqueue('readwrite', async store => evict(store, await store.all(), budget(limitMb)), signal).then(cacheChanged);
 }

@@ -2,16 +2,14 @@ import { tryGetStContext } from '../st/context';
 import type { STAccountStorage } from '../st/types';
 
 const STORAGE_KEY = 'sceneweave_secrets_v1';
-const LEGACY_STORAGE_KEY = 'inkframe_secrets_v1';
 const SCOPE_KEY = 'sceneweave_secret_scope_v1';
-const LEGACY_SCOPE_KEY = 'inkframe_secret_scope_v1';
 
 export function getSecretStorageScope(...args: [storage?: STAccountStorage | null]): string | undefined {
   const storage = args.length === 0 ? tryGetStContext()?.accountStorage : args[0];
   if (!storage) return undefined;
   let scope = storage.getItem(SCOPE_KEY)?.trim();
   if (!scope) {
-    scope = storage.getItem(LEGACY_SCOPE_KEY)?.trim() || crypto.randomUUID();
+    scope = crypto.randomUUID();
     storage.setItem(SCOPE_KEY, scope);
   }
   return scope;
@@ -41,8 +39,7 @@ const bearerOrTokenCredential = /\bBearer\s+[^\s"'<>;,}]+|\b(?:(?:sk|pst)-|lat_t
 
 export function readSecrets(...args: [scope?: string]): Record<string, string> {
   const scope = args.length === 0 ? getSecretStorageScope() : args[0];
-  const raw = localStorage.getItem(scopedLocalStorageKey(STORAGE_KEY, scope))
-    ?? localStorage.getItem(scopedLocalStorageKey(LEGACY_STORAGE_KEY, scope));
+  const raw = localStorage.getItem(scopedLocalStorageKey(STORAGE_KEY, scope));
   if (raw === null) return {};
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some(value => typeof value !== 'string')) throw new Error('本地密钥库格式无效');

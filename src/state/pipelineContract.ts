@@ -1,3 +1,4 @@
+import type { GalOpenOptions } from './galSession';
 import type { EnterAnnotationOptions } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
 import type { BackendType, CritiqueFinding, ModelProfile, PromptDraft, SentenceAnnotation, StoryboardPage, TtsBackendType, VisualCritique } from '../core/types';
@@ -119,4 +120,9 @@ export interface FloorActionHandlers {
     pageId?: string; initialPage?: StoryboardPage }) => void;
   onOpenContinuity?: (messageId?: number) => void;
   onJumpToMessage?: (messageId: number) => void;
+}
+
+// The application entry point adds the full-screen stage to the pipeline's floor actions.
+export interface GalFloorActionHandlers extends FloorActionHandlers {
+  onOpenGalStage?: (payload: GalOpenOptions) => void;
 }

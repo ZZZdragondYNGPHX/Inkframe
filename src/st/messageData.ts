@@ -7,9 +7,8 @@ export function isInkframeData(stored: unknown): stored is MessageInkframeData {
   return data.version === 1 && !!data.bySwipe && typeof data.bySwipe === 'object' && !Array.isArray(data.bySwipe);
 }
 
-// Keep legacy JSONL objects in place. Only new messages need the new namespace.
 export function getMessageInkframe(message: STMessage, create = false): MessageInkframeData | undefined {
-  const stored = message.extra?.sceneweave ?? message.extra?.inkframe;
+  const stored = message.extra?.sceneweave;
   if (stored !== undefined) {
     if (!isInkframeData(stored)) throw new Error('消息 SceneWeave 数据格式无效');
     return stored;

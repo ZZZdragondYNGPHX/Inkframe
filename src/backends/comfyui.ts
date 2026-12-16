@@ -86,7 +86,11 @@ function endpointFor(connection: ComfyConnection, path: string): string {
   return connection.endpoint.replace(/\/+$/, '') + path;
 }
 
-function workflowFiles(tokens: string[], request: GenerateImageRequest) {
+type WorkflowReference = Pick<ResolvedVisualReference, 'role' | 'characterId' | 'label'>;
+type WorkflowRequest<T extends WorkflowReference> = Pick<GenerateImageRequest,
+  'connection' | 'profile' | 'prompt' | 'dimensions' | 'seed' | 'shot'> & { resolvedReferences?: readonly T[] };
+
+function workflowFiles<T extends WorkflowReference>(tokens: string[], request: WorkflowRequest<T>) {
   const refs = request.resolvedReferences ?? [], subjects = request.shot?.subjects ?? [];
   const scene = tokens.includes('%scene_image%')
     ? refs.find(ref => ref.role === 'environment') ?? refs.find(ref => ref.role === 'composition') : undefined;
@@ -94,9 +98,9 @@ function workflowFiles(tokens: string[], request: GenerateImageRequest) {
   const identities = references.filter(ref => ref.role === 'identity');
   const characterSlots = subjects.length || request.prompt.charCaptions?.length ||
     identities.some(ref => ref.characterId || ref.label) || (identities.length && identities.length === references.length);
-  const files = new Map<ResolvedVisualReference, string[]>();
+  const files = new Map<T, string[]>();
   for (const token of tokens) {
-    let ref: ResolvedVisualReference | undefined;
+    let ref: T | undefined;
     if (token === '%scene_image%') ref = scene;
     else if (token === '%base_image%') ref = refs.find(item => item.role === 'base');
     else if (token === '%mask_image%') ref = refs.find(item => item.role === 'mask');
@@ -149,7 +153,7 @@ function abortableDelay(signal: AbortSignal, duration = 500): Promise<void> {
   });
 }
 
-export async function generateComfyImage(request: GenerateImageRequest): Promise<GenerateImageResult> {
+export function prepareComfyWorkflow<T extends WorkflowReference>(request: WorkflowRequest<T>) {
   if (request.connection.type !== 'comfyui' || !request.profile.comfyParams) throw new BackendError({ code: 'CONFIG_ERROR', userMessage: '缺少 ComfyUI 连接或工作流' });
   const connection = request.connection;
   const { workflowJson } = request.profile.comfyParams;
@@ -172,7 +176,11 @@ export async function generateComfyImage(request: GenerateImageRequest): Promise
   }
   // Validate the entire workflow before transmitting any reference image.
   const compile = () => substituteWorkflow(workflowJson, request.prompt, request.dimensions, request.seed, extras);
-  let workflow = compile();
+  return { connection, tokens, files, extras, compile, workflow: compile() };
+}
+
+export async function generateComfyImage(request: GenerateImageRequest): Promise<GenerateImageResult> {
+  const { connection, files, extras, compile, workflow: prepared } = prepareComfyWorkflow(request);
   const stHeaders = connection.channel === 'st_proxy' ? { ...(request.getStHeaders ?? getStHeaders)(), 'Content-Type': 'application/json' } : {};
   const authHeaders: Record<string, string> = {};
   if (connection.authHeaderName && connection.authHeaderName.toLowerCase() !== 'content-type' && request.secret) authHeaders[connection.authHeaderName] = request.secret;
@@ -218,7 +226,7 @@ export async function generateComfyImage(request: GenerateImageRequest): Promise
       for (const placeholder of placeholders) extras[placeholder] = filename;
     }
     scope.signal.throwIfAborted();
-    if (files.size) workflow = compile();
+    const workflow = files.size ? compile() : prepared;
     const payload = connection.channel === 'st_proxy' ? { url: connection.endpoint, prompt: JSON.stringify({ prompt: workflow }) } : { prompt: workflow, client_id: clientId };
     request.onPayloadReady?.(payload, endpoint);
     submitted = true;

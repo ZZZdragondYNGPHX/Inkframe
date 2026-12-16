@@ -2,6 +2,7 @@ import { getMessageInkframe } from '../st/messageData';
 import type { STMessage } from '../st/types';
 import { resolveAnchor } from './anchor';
 import { createCharacterIndex, findCharacterInIndex, formatCharacterRef, joinPromptParts, type CharacterLookupIndex } from './charExpand';
+import { isGalScenePlan } from './galTimeline';
 import { cleanMessageText } from './textCleaner';
 import type {
   AnnotationImpact, CharacterCard, DraftCharacterSlot, DynamicResolution, DynamicResolutionMode, ImpactDetail,
@@ -250,6 +251,7 @@ interface ReplayOptions extends BranchOptions {
   /** Public offsets, like persisted events, refer to the raw message. */
   upToOffset?: number;
   annotationId?: string;
+  galBeatId?: string;
 }
 interface ImpactOptions extends BranchOptions {
   availableImagePaths?: Set<string>;
@@ -335,18 +337,38 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
     const final = messageId === last;
     const limit = final ? cleanedOffset(clean, options.upToOffset ?? Infinity) : Infinity;
     const cuts = new Map<number, SentenceAnnotation[]>([[limit, []]]);
-    const owners = new Map<string, number>();
-    if (Array.isArray(bucket?.annotations) && (analysis || nodes.some(n => Array.isArray(n?.events) && n.events.some(e => e.scope === 'shot')))) {
+    const owners = new Map<string, { cut: number; shotMaxEnd: number; shotMinStart?: number }>();
+    const resolveCuts = analysis || nodes.some(n => Array.isArray(n?.events) && n.events.some(e => e.scope === 'shot'));
+    if (Array.isArray(bucket?.annotations) && resolveCuts) {
       for (const annotation of bucket.annotations) {
         const end = resolveVisibleAnchor(clean, annotation.anchor, options.characters)?.end;
         if (end === undefined) {
           if (analysis) checkImpact(analysis, messageId, swipeId, annotation, undefined, removals, characterIndex);
         } else if (end <= limit) {
-          owners.set(annotation.id, end);
+          owners.set(annotation.id, { cut: end, shotMaxEnd: end });
           if (!cuts.has(end)) cuts.set(end, []);
           cuts.get(end)!.push(annotation);
         }
       }
+    }
+    // A GAL cut starts on one sentence but can own evidence up to the next beat, even beyond this replay limit.
+    const galBeats = resolveCuts && isGalScenePlan(bucket?.gal) ? bucket.gal.beats : undefined;
+    const galBeatInfo = new Map<string, { annotationId: string; start: number; cut: number; shotMaxEnd: number }>();
+    if (galBeats) {
+      const starts = galBeats.flatMap(beat => {
+        const range = resolveVisibleAnchor(clean, beat.startAnchor, options.characters);
+        return range ? [{ id: beat.id, annotationId: beat.annotationId, start: range.start, cut: range.end }] : [];
+      }).sort((a, b) => a.start - b.start);
+      starts.forEach(({ id, annotationId, start, cut }, index) => {
+        const shotMaxEnd = Math.max(cut, starts[index + 1]?.start ?? clean.cleanedText.length);
+        galBeatInfo.set(id, { annotationId, start, cut, shotMaxEnd });
+        if (cut <= limit && !cuts.has(cut)) cuts.set(cut, []);
+        const owner = owners.get(annotationId);
+        if (owner && galBeats.filter(beat => beat.annotationId === annotationId).length === 1) {
+          owner.shotMaxEnd = Math.max(owner.shotMaxEnd, shotMaxEnd);
+          owner.shotMinStart = start;
+        }
+      });
     }
     const events: VisualEvent[] = [];
     for (const node of nodes) {
@@ -356,10 +378,15 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
         if (event.source === 'inferred' && node.parentDigest !== parent) continue;
         if (!Number.isSafeInteger(event.effectiveOffset) || event.effectiveOffset < 0) continue;
         let effectiveOffset = eventOffset(event, clean);
-        if (event.scope === 'shot' && event.annotationId !== undefined) {
-          const cut = owners.get(event.annotationId);
-          if (cut === undefined || effectiveOffset > cut) continue;
-          effectiveOffset = cut;
+        if (event.scope === 'shot' && event.galBeatId !== undefined) {
+          const info = galBeatInfo.get(event.galBeatId);
+          if (!info || info.annotationId !== event.annotationId || effectiveOffset <= info.start || effectiveOffset > info.shotMaxEnd) continue;
+          effectiveOffset = info.cut;
+        } else if (event.scope === 'shot' && event.annotationId !== undefined) {
+          const owner = owners.get(event.annotationId);
+          if (!owner || effectiveOffset > owner.shotMaxEnd ||
+              (effectiveOffset > owner.cut && owner.shotMinStart !== undefined && effectiveOffset <= owner.shotMinStart)) continue;
+          effectiveOffset = owner.cut;
         }
         if (effectiveOffset > limit) continue;
         events.push({ ...event, effectiveOffset, entityId: canonicalId(event.entityId, characterIndex, event.entityLabel),
@@ -386,27 +413,34 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
       }
 
       // The persistent prefix never absorbs a shot. Coincident annotations each get their own view.
-      function viewFor(annotationId?: string) {
+      function viewFor(annotationId?: string, galBeatId?: string) {
         let view = state;
         const visibleRemovals = analysis && shots.length ? new Map(removals) : removals;
         for (const event of shots) {
+          if (event.galBeatId !== undefined && event.galBeatId !== galBeatId) continue;
           if (event.annotationId !== undefined && event.annotationId !== annotationId) continue;
           const after = apply(view, event, analysis && visibleRemovals);
           if (after !== view && !valid.includes(event)) valid.push(event);
           view = after;
         }
-        if (view !== state) view = { ...view, historyDigest: computeDeterministicDigest([view.historyDigest, 'shot', end, annotationId]) };
+        if (view !== state) view = { ...view, historyDigest: computeDeterministicDigest(
+          [view.historyDigest, 'shot', end, annotationId, ...(galBeatId ? [galBeatId] : [])]) };
         return { view, visibleRemovals };
       }
       if (analysis || shots.length) {
         for (const annotation of annotations) {
-          const { view, visibleRemovals } = viewFor(annotation.id);
+          const matchingBeats = galBeats?.filter(beat => beat.annotationId === annotation.id) ?? [];
+          const impactBeatId = matchingBeats.find(beat => beat.candidateId && beat.candidateId === annotation.selectedCandidateId)?.id ??
+            (matchingBeats.length === 1 && galBeatInfo.get(matchingBeats[0]!.id)?.cut === end ? matchingBeats[0]!.id : undefined);
+          const { view, visibleRemovals } = viewFor(annotation.id, impactBeatId);
           if (analysis) checkImpact(analysis, messageId, swipeId, annotation, view, visibleRemovals, characterIndex);
         }
       }
       if (final && end === limit && shots.length) {
-        const owner = options.annotationId ?? (annotations.length === 1 ? annotations[0]!.id : undefined);
-        state = viewFor(owner).view;
+        // A prefix query at a GAL anchor must not implicitly request the whole beat's shot.
+        const sole = annotations.length === 1 ? annotations[0]!.id : undefined;
+        const implicit = galBeats?.some(beat => beat.annotationId === sole) ? undefined : sole;
+        state = viewFor(options.annotationId ?? implicit, options.galBeatId).view;
       }
     }
     if (valid.length) eventsByMessage.set(messageId, valid);
