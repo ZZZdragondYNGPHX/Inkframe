@@ -991,6 +991,7 @@ export interface DebugLogLlmDetail {
   rawResponse?: string;
   thinkContent?: string;
   parsedDraft?: unknown;
+  warning?: string;
   errorRaw?: string;
 }
 

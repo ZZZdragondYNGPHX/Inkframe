@@ -254,6 +254,17 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
               </div>
             </div>
 
+            <div
+              v-if="entry.llmDetail.warning"
+              class="ink-callout ink-callout--warning"
+              data-ink-llm-warning
+            >
+              <SvgIcon name="alert" :size="14" class="ink-callout-icon" />
+              <div class="ink-callout-body">
+                <span>{{ entry.llmDetail.warning }}</span>
+              </div>
+            </div>
+
             <!-- Highlighted <think> Content -->
             <div
               v-if="entry.llmDetail.thinkContent"

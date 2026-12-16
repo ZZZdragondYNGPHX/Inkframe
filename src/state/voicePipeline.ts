@@ -7,10 +7,12 @@ import { findCharacter } from '../core/charExpand';
 import { isVisibleMessage } from '../core/continuity';
 import { stripThinkBlocks } from '../core/promptProtocol';
 import { cleanMessageText } from '../core/textCleaner';
-import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, DebugLogLlmDetail, ExpressiveTextDialect, SpeechEmotion, SpeechSegment, TtsProfile,
+import type { AudioCandidate, CharacterVoiceConfig, DebugLogEntry, DebugLogLlmDetail, ExpressiveTextDialect, LlmConnection, SpeechEmotion, SpeechSegment, TtsProfile,
   TtsReadingMode, TtsScriptMode, VoiceScript } from '../core/types';
-import { buildRuleVoiceScript, buildVoiceDirectorMessages, computeVoiceSourceHash, filterPlayableSegments, parseVoiceDirectorResponse,
-  resolveDirectorVoiceGuidance, resolveVoiceForSegment } from '../core/voiceScript';
+import { buildRuleVoiceScript, buildVoiceDirectorMessages, buildVoiceDirectorRepairMessages, computeVoiceSourceHash,
+  filterPlayableSegments, hasUncoveredRuleTail, mergeVoiceDirectorChunks, parseVoiceDirectorOutput, resolveDirectorVoiceGuidance, resolveVoiceForSegment,
+  restoreVoiceDirectorGaps, splitVoiceDirectorChunks, VOICE_DIRECTOR_CHUNK_CONTEXT_CHARS, type VoiceDirectorChunk,
+  type VoiceDirectorParseResult } from '../core/voiceScript';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import { assertNoInlineAudio, containsInlineAudio, isServerAudioPath, uploadAudio } from '../st/files';
 import { generateLlmPrompt } from '../st/llmProxy';
@@ -380,6 +382,176 @@ async function logged<T>(entry: { kind: 'llm'; llmDetail: DebugLogLlmDetail }
   }
 }
 
+class DirectorProtocolError extends Error {}
+
+function sliceTailSafe(text: string, end: number, maxChars: number): string {
+  let start = Math.max(0, end - maxChars);
+  const code = text.charCodeAt(start);
+  if (code >= 0xDC00 && code <= 0xDFFF) start++;
+  return text.slice(start, end);
+}
+
+async function directVoiceScript(floor: Floor, params: Parameters<typeof parseVoiceDirectorOutput>[1],
+  connection: LlmConnection, parent: AbortSignal) {
+  const pinnedConnection = { ...connection };
+  function connectionMatches() {
+    const live = settings.llmConnections.find(item => item.id === pinnedConnection.id);
+    return live?.mode === pinnedConnection.mode && live.baseUrl.trim() === pinnedConnection.baseUrl.trim();
+  }
+  const { cleanedText, characters = [] } = params;
+  const chunks = splitVoiceDirectorChunks(cleanedText);
+  const previous = floor.context.chat?.[floor.messageId - 1];
+  const previousText = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText : '';
+  const previousContext = sliceTailSafe(previousText, previousText.length, 1200);
+  const profiles = settings.ttsProfiles ?? [];
+  const activeProfile = profiles.find(profile => profile.id === settings.activeTtsProfileId);
+  const guidance = resolveDirectorVoiceGuidance({ activeProfile, profiles, characters });
+  const common = { ...params, guidance, expressiveDialect: guidance?.dialect, rosterText: cleanedText,
+    chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)),
+    continuityState: characters.length > 24 && isContinuityEnabled() ? getVisualStateForMessage(floor.messageId - 1) : undefined,
+    extraRules: settings.ttsDirectorExtraRules };
+  // A fatal response must stop sibling requests without turning the original error into a cancelled job.
+  const controller = new AbortController(), signal = controller.signal;
+  const stopRequests = () => controller.abort();
+  const fatal = (error: unknown) => cancelled(error) || (error instanceof BackendError &&
+    (error.code === 'CANCELLED' || error.code === 'AUTH' || error.code === 'CONFIG_ERROR'));
+  const lastLogs = new Map<number, { id: string; llmDetail: DebugLogLlmDetail }>();
+  function warn(index: number, message: string) {
+    const log = lastLogs.get(index);
+    if (!log) return;
+    log.llmDetail.warning = [log.llmDetail.warning, message].filter(Boolean).join('；');
+    updateDebugLog(log.id, { llmDetail: log.llmDetail });
+  }
+
+  async function directChunk(chunk: VoiceDirectorChunk) {
+    const chunkParams = { ...common, cleanedText: chunk.text,
+      previousContext: chunk.index === 0 ? previousContext : sliceTailSafe(cleanedText, chunk.start, VOICE_DIRECTOR_CHUNK_CONTEXT_CHARS) };
+
+    function request(input: typeof chunkParams, attempt: 'initial' | 'repair' | 'continue', errorReason = '') {
+      check(floor, signal);
+      const messages = attempt === 'repair' ? buildVoiceDirectorRepairMessages(input, errorReason) : buildVoiceDirectorMessages(input);
+      const llmDetail: DebugLogLlmDetail = { url: pinnedConnection.baseUrl, model: pinnedConnection.model, stream: pinnedConnection.stream,
+        messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
+          ? { ...item, content: '[audio]' } : item) };
+      return logged({ kind: 'llm', llmDetail }, floor, signal, async id => {
+        lastLogs.set(chunk.index, { id, llmDetail });
+        if (!connectionMatches()) throw abort();
+        const result = await generateLlmPrompt({ connection: pinnedConnection, messages,
+          secret: readVerifiedConnectionSecret(llmSecretKey(pinnedConnection.id), { ...settings, llmConnections: [pinnedConnection] }), signal,
+          onPayloadReady(payload, endpoint) {
+            check(floor, signal);
+            const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
+            llmDetail.url = sent.custom_url || sent.reverse_proxy || endpoint;
+            llmDetail.model = sent.model ?? pinnedConnection.model;
+            updateDebugLog(id, { llmDetail });
+          } });
+        check(floor, signal);
+        const raw = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
+        llmDetail.rawResponse = containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw);
+        updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail });
+        let parsed: VoiceDirectorParseResult;
+        try {
+          const { thinkContent } = stripThinkBlocks(result.text);
+          llmDetail.thinkContent = containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent);
+          parsed = parseVoiceDirectorOutput(result.text, { ...input,
+            restoreUncoveredTail: attempt === 'repair', partialRecovery: attempt === 'continue' });
+        } catch (error) {
+          if (error instanceof BackendError || cancelled(error)) throw error;
+          throw new DirectorProtocolError(errorText(error), { cause: error });
+        }
+        const { warnings, truncated, coveredEndOffset, restoredCount, script } = parsed;
+        if (attempt === 'continue' && !coveredEndOffset) throw new DirectorProtocolError('语音导演续写未定位到剩余正文');
+        if (truncated && !coveredEndOffset) throw new DirectorProtocolError('语音导演截断前未定位到原文');
+        const remaining = truncated && attempt === 'initial' && hasUncoveredRuleTail(input.cleanedText, coveredEndOffset, input);
+        const degraded = restoredCount > 0 || (truncated && attempt === 'continue');
+        const notes = [
+          attempt === 'repair' && '已定向补修', attempt === 'continue' && '已续写截断部分',
+          warnings.length && `已自动修正 ${warnings.length} 处导演字段：${warnings.slice(0, 5).join('，')}`,
+          truncated && (attempt === 'continue' ? '续写再次截断' : remaining ? '输出截断，将续写剩余正文' : '已挽救截断输出'),
+          restoredCount > 0 && `已用规则补齐 ${restoredCount} 句`,
+        ].filter(Boolean);
+        if (notes.length) llmDetail.warning = notes.join('；');
+        llmDetail.parsedDraft = containsInlineAudio(JSON.stringify(script)) ? '[audio]' : script;
+        return { script, degraded, coveredEndOffset, remaining };
+      });
+    }
+
+    let initial;
+    try { initial = await request(chunkParams, 'initial'); }
+    catch (error) {
+      if (!(error instanceof DirectorProtocolError)) throw error;
+      warn(chunk.index, '解析失败，将定向补修一次');
+      return request(chunkParams, 'repair', error.message);
+    }
+    if (!initial.remaining) return initial;
+
+    const start = initial.coveredEndOffset, tail = chunk.text.slice(start);
+    let continuation;
+    try {
+      continuation = await request({ ...chunkParams, cleanedText: tail,
+        previousContext: sliceTailSafe(chunk.text, start, VOICE_DIRECTOR_CHUNK_CONTEXT_CHARS),
+        extraRules: [common.extraRules, '续写模式：上文已完成切分，请仅从「本楼正文」开头继续切分至结尾，切勿重复上文内容。'].filter(Boolean).join('\n'),
+      }, 'continue');
+    } catch (error) {
+      check(floor, signal);
+      if (fatal(error)) throw error;
+      warn(chunk.index, '续写失败，已用规则补齐尾部');
+    }
+    const { script, restoredCount } = restoreVoiceDirectorGaps([
+      { chunk: { index: 0, start: 0 }, segments: initial.script.segments },
+      { chunk: { index: 1, start }, segments: continuation?.script.segments ?? [] },
+    ], chunkParams, true);
+    if (continuation && restoredCount > 0) warn(chunk.index, `已用规则补齐 ${restoredCount} 句`);
+    return { script, degraded: initial.degraded || !continuation || continuation.degraded || restoredCount > 0 };
+  }
+
+  const results = new Map<number, VoiceScript>();
+  let next = 0, hadFallback = false, firstError: unknown;
+  async function worker() {
+    while (next < chunks.length) {
+      check(floor, signal);
+      const chunk = chunks[next++]!;
+      try {
+        const { script, degraded } = await directChunk(chunk);
+        results.set(chunk.index, script);
+        hadFallback ||= degraded;
+      } catch (error) {
+        check(floor, signal);
+        if (chunks.length === 1 || fatal(error)) {
+          stopRequests();
+          throw error;
+        }
+        firstError ??= error;
+      }
+    }
+  }
+  parent.throwIfAborted();
+  const stopWatchingConnection = watch(connectionMatches, matches => {
+    if (!matches) stopRequests();
+  }, { flush: 'sync' });
+  parent.addEventListener('abort', stopRequests, { once: true });
+  try {
+    await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+    check(floor, signal);
+    if (!results.size) throw firstError;
+    if (chunks.length === 1) return { script: results.get(0)!, hadFallback };
+    const parts = chunks.map(chunk => {
+      const result = results.get(chunk.index);
+      if (result) return { chunk, segments: result.segments };
+      hadFallback = true;
+      warn(chunk.index, '此段导演失败，已降级为规则切句');
+      return { chunk, segments: buildRuleVoiceScript({ ...params, text: chunk.text }).segments };
+    });
+    return { script: mergeVoiceDirectorChunks(parts, params), hadFallback };
+  } catch (error) {
+    stopRequests();
+    throw error;
+  } finally {
+    stopWatchingConnection();
+    parent.removeEventListener('abort', stopRequests);
+  }
+}
+
 interface ScriptOptions {
   mode?: TtsScriptMode; readingMode?: TtsReadingMode; forceRebuild?: boolean; onlyIfMissing?: boolean; swipeId?: string;
   chatId?: string; messageRef?: STMessage; expectedText?: string;
@@ -411,42 +583,9 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
   const params = { cleanedText, sourceHash: floor.sourceHash, readingMode: options.readingMode ?? reading(),
     defaultSpeaker: message.name?.trim() || '角色', characters: effectiveCharacters.value };
   return runJob(builds, floor, 'analyzing', mode, async signal => {
-    let script: VoiceScript;
-    if (!connection) script = buildRuleVoiceScript({ ...params, text: cleanedText });
-    else {
-      const previous = getStContext().chat?.[messageId - 1];
-      const previousContext = isVisibleMessage(previous) ? cleanMessageText(previous.mes, settings.textCleaning).cleanedText.slice(-1200) : undefined;
-      const profiles = settings.ttsProfiles ?? [];
-      const activeProfile = profiles.find(profile => profile.id === settings.activeTtsProfileId);
-      const guidance = resolveDirectorVoiceGuidance({ activeProfile, profiles, characters: params.characters });
-      const messages = buildVoiceDirectorMessages({ ...params, previousContext,
-        chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)),
-        continuityState: params.characters.length > 24 && isContinuityEnabled() ? getVisualStateForMessage(messageId - 1) : undefined,
-        extraRules: settings.ttsDirectorExtraRules, guidance });
-      const llmDetail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream,
-        messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
-          ? { ...item, content: '[audio]' } : item) };
-      script = await logged({ kind: 'llm', llmDetail }, floor, signal, async id => {
-        const result = await generateLlmPrompt({ connection: { ...connection }, messages,
-          secret: readVerifiedConnectionSecret(llmSecretKey(connection.id)), signal,
-          onPayloadReady(payload, endpoint) {
-            check(floor, signal);
-            const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
-            llmDetail.url = sent.custom_url || sent.reverse_proxy || endpoint;
-            llmDetail.model = sent.model ?? connection.model;
-            updateDebugLog(id, { llmDetail });
-          } });
-        check(floor, signal);
-        const raw = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
-        llmDetail.rawResponse = containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw);
-        updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail });
-        const { thinkContent } = stripThinkBlocks(result.text);
-        llmDetail.thinkContent = containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent);
-        const parsed = parseVoiceDirectorResponse(result.text, { ...params, expressiveDialect: guidance?.dialect });
-        llmDetail.parsedDraft = containsInlineAudio(JSON.stringify(parsed)) ? '[audio]' : parsed;
-        return parsed;
-      });
-    }
+    const { script, hadFallback } = connection
+      ? await directVoiceScript(floor, params, connection, signal)
+      : { script: buildRuleVoiceScript({ ...params, text: cleanedText }), hadFallback: false };
     let saved!: VoiceScript;
     await persist(floor, () => setMessageVoiceScript(message, script, swipeId), {
       signal,
@@ -462,6 +601,7 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
         clearFloorStageDrafts(chatId, message, swipeId, keep);
       },
     });
+    if (hadFallback) toast.info('部分段落语音导演处理异常，已自动降级为规则切句，其余段落保留导演结果');
     return saved;
   }, options.signal);
 }

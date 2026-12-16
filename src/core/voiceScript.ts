@@ -3,7 +3,7 @@ import type { STMessage } from '../st/types';
 import { createAnchor, resolveAnchor } from './anchor';
 import { computeMessageSourceHash } from './continuity';
 import { createCharacterIndex, findCharacter, findCharacterInIndex, type CharacterLookupIndex } from './charExpand';
-import { isRecord, parseProtocolJson } from './promptProtocol';
+import { isRecord, stripThinkBlocks } from './promptProtocol';
 import { DEFAULT_FISH_AUDIO_MODEL, DEFAULT_MIMO_TTS_MODEL, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS,
   type CharacterCard, type CharacterVoiceConfig, type ExpressiveTextDialect, type FishAudioModel, type LlmMessage, type MimoTtsModel, type SpeechEmotion,
   type SpeechSegment, type SpeechSegmentKind, type TextCleaningConfig, type TtsProfile, type TtsReadingMode, type VoiceScript, type VisualState } from './types';
@@ -150,6 +150,44 @@ const ruleToken = new RegExp(quotePattern.source + '|' + /(?<!\*)\*[^*]+\*(?!\*)
 const maxLength = 220;
 const sentenceEnd = /(?:[。！？!?…]|\.{3,}|\.(?=\s|$))+[\p{Pe}\p{Pf}"']*/gu;
 
+export const VOICE_DIRECTOR_CHUNK_THRESHOLD = 1000;
+export const VOICE_DIRECTOR_CHUNK_TARGET = 800;
+export const VOICE_DIRECTOR_CHUNK_CONTEXT_CHARS = 400;
+export const VOICE_DIRECTOR_MAX_DIRECTION_LENGTH = 40;
+
+export interface VoiceDirectorChunk { index: number; start: number; end: number; text: string }
+
+export function splitVoiceDirectorChunks(cleanedText: string): VoiceDirectorChunk[] {
+  const whole = { index: 0, start: 0, end: cleanedText.length, text: cleanedText };
+  if (cleanedText.length <= VOICE_DIRECTOR_CHUNK_THRESHOLD) return [whole];
+
+  const ranges: SegmentRange[] = [];
+  function append(start: number, end: number) {
+    const last = ranges.at(-1);
+    if (last && end - last.start <= VOICE_DIRECTOR_CHUNK_TARGET) last.end = end;
+    else ranges.push({ start, end });
+  }
+  for (const { 0: line, index } of cleanedText.matchAll(/[^\r\n]+/g)) {
+    if (!line.trim()) continue;
+    let start = index;
+    if (line.length > 1200) {
+      for (const stop of line.matchAll(sentenceEnd)) {
+        const end = index + stop.index + stop[0].length;
+        append(start, end);
+        start = end;
+      }
+    }
+    if (start < index + line.length) append(start, index + line.length);
+  }
+  if (!ranges.length) return [whole];
+  const tail = ranges.at(-1)!, previous = ranges.at(-2);
+  if (previous && tail.end - tail.start < 200 && tail.end - previous.start <= 1150) {
+    previous.end = tail.end;
+    ranges.pop();
+  }
+  return ranges.map(({ start, end }, index) => ({ index, start, end, text: cleanedText.slice(start, end) }));
+}
+
 function splitEnd(text: string, start: number, end: number, punctuationStart: number): number {
   if (end - start <= maxLength) return end;
   // Keep at least one character with the final punctuation when it straddles the length limit.
@@ -250,10 +288,10 @@ export function filterPlayableSegments(script: VoiceScript, readingMode = script
 
 export function buildVoiceDirectorMessages(options: {
   cleanedText: string; previousContext?: string; defaultSpeaker: string; characters?: CharacterCard[]; extraRules?: string;
-  guidance?: DirectorVoiceGuidance;
+  guidance?: DirectorVoiceGuidance; rosterText?: string;
   continuityState?: VisualState; chatCharacterIds?: ReadonlySet<string>;
 }): LlmMessage[] {
-  const roster = characterRoster(options.characters ?? [], [options.cleanedText, options.previousContext, options.defaultSpeaker].join('\n'),
+  const roster = characterRoster(options.characters ?? [], [options.rosterText ?? options.cleanedText, options.previousContext, options.defaultSpeaker].join('\n'),
     options.continuityState, options.chatCharacterIds).map(({ card, ref }) => ({
       name: card.name, aliases: card.aliases, ...(ref && { ref: ref.slice(1), briefNote: card.briefNote ?? '' }),
     }));
@@ -264,6 +302,12 @@ export function buildVoiceDirectorMessages(options: {
     options.previousContext?.trim() && '上文（仅供参考，不要朗读）：\n' + options.previousContext,
     '本楼正文：\n' + options.cleanedText,
   ].filter(Boolean).join('\n\n') }];
+}
+
+export function buildVoiceDirectorRepairMessages(options: Parameters<typeof buildVoiceDirectorMessages>[0], errorReason: string): LlmMessage[] {
+  const messages = buildVoiceDirectorMessages(options);
+  messages[1]!.content += `\n\n上一次输出解析失败（原因：${errorReason}）。请重新对「本楼正文」输出严格合法的单个 JSON 对象（不要输出任何解释文字、代码块外的多余说明或未闭合的括号），确保顶层包含非空 "segments" 数组，每条包含 kind、speaker、rawText、spokenText、emotion（仅限 neutral/happy/sad/angry/fear/whisper/excited/tender/sarcastic）、direction、pauseAfterMs。`;
+  return messages;
 }
 
 function normalizeQuotes(text: string): string {
@@ -575,7 +619,7 @@ function insertNarration(segments: SpeechSegment[], text: string, row: SpeechSeg
   fill(overlap.end);
 }
 
-function alignDirectorRows(rows: SpeechSegment[], text: string): SpeechSegment[] {
+function alignDirectorRows(rows: SpeechSegment[], text: string, strict = false): SpeechSegment[] {
   const segments: SpeechSegment[] = [];
   let cursor = 0;
   let pendingRemainder: Quote | undefined;
@@ -594,7 +638,7 @@ function alignDirectorRows(rows: SpeechSegment[], text: string): SpeechSegment[]
     const quotes = row.kind !== 'narration' && (!direct || atRemainder || containsWords(text.slice(cursor, direct.start)))
       ? speechQuotes(segments, text, cursor, row, pendingRemainder, !direct) : undefined;
     const last = quotes?.at(-1);
-    const forward = direct ?? (last?.from === 'forward' ? undefined : matchFuzzyRange(text, row.rawText, cursor));
+    let forward = direct ?? (strict || last?.from === 'forward' ? undefined : matchFuzzyRange(text, row.rawText, cursor));
     if (quotes && last && (last.from === 'forward' || atRemainder || !forward || containsWords(text.slice(cursor, forward.start)))) {
       extractSpeech(segments, text, row, quotes);
       cursor = Math.max(cursor, last.end);
@@ -605,6 +649,9 @@ function alignDirectorRows(rows: SpeechSegment[], text: string): SpeechSegment[]
       }
       continue;
     }
+    if (!forward && row.spokenText && row.spokenText !== row.rawText) {
+      forward = strict ? matchLiteralRange(text, row.spokenText, cursor) : alignSegmentRange(text, row.spokenText, cursor);
+    }
     segments.push(forward ? located(row, text, forward) : row);
     if (forward) {
       cursor = forward.end;
@@ -614,67 +661,296 @@ function alignDirectorRows(rows: SpeechSegment[], text: string): SpeechSegment[]
   return segments;
 }
 
-// Fill only uncovered source intervals. Director rows own their classification and performance.
-function restoreDirectorText(segments: SpeechSegment[], options: ScriptOptions & { cleanedText: string }, index: CharacterLookupIndex): SpeechSegment[] {
-  // An unlocated row could already cover any apparent gap.
-  if (segments.some(row => row.startOffset === undefined || row.endOffset === undefined)) return segments;
+function uncoveredRuleSlice(rule: SpeechSegment, text: string, from: number, to: number, partial: boolean) {
+  const start = Math.max(from, rule.startOffset!), end = Math.min(to, rule.endOffset!);
+  if (end <= start) return;
+  const part = text.slice(start, end), rawText = part.trim();
+  const spokenText = sanitizeSpokenText(rawText);
+  if (!spokenText) return;
+  const wholeSpeech = rule.kind !== 'narration' && start === rule.startOffset && end === rule.endOffset;
+  const hasSymbol = /[^\p{P}\p{Z}\s]/u.test(spokenText);
+  if (!containsWords(rawText) && !(partial && rule.kind !== 'narration' && (wholeSpeech || hasSymbol))) return;
+  const startOffset = start + part.length - part.trimStart().length;
+  return { rawText, spokenText, startOffset, endOffset: startOffset + rawText.length };
+}
+
+export function hasUncoveredRuleTail(fullText: string, coveredEndOffset: number, options: ScriptOptions): boolean {
+  if (coveredEndOffset >= fullText.length) return false;
+  return buildRuleVoiceScript({ ...options, text: fullText, preview: true }).segments
+    .some(rule => uncoveredRuleSlice(rule, fullText, coveredEndOffset, fullText.length, true));
+}
+
+function dialogueInSameQuote(text: string, start: number, end: number, segments: SpeechSegment[]) {
+  const base = lineStartAt(text, start);
+  for (const match of text.slice(base, lineEndAt(text, start)).matchAll(quotePattern)) {
+    const qStart = base + match.index, qEnd = qStart + match[0].length;
+    if (start < qStart || end > qEnd) continue;
+    let previous: SpeechSegment | undefined;
+    for (const row of segments) {
+      if (row.kind !== 'dialogue' || row.startOffset === undefined || row.endOffset === undefined) continue;
+      if (row.startOffset < qStart || row.endOffset > qEnd) continue;
+      if (row.endOffset <= start) previous = row;
+      else if (row.startOffset >= end) return previous ?? row;
+    }
+    return previous;
+  }
+}
+
+// Limit the intervals we fill, never the source used to identify quotes and their speakers.
+function restoreDirectorText(segments: SpeechSegment[], options: ScriptOptions & { cleanedText: string },
+  index: CharacterLookupIndex, partial = false, endOffset = options.cleanedText.length) {
+  // On intact responses an unlocated row could already account for an apparent gap.
+  if (!partial && segments.some(row => row.startOffset === undefined || row.endOffset === undefined)) {
+    return { segments, restoredCount: 0 };
+  }
   const text = options.cleanedText;
   const restored: SpeechSegment[] = [];
   let rules: SpeechSegment[] | undefined;
-  let cursor = 0, ruleIndex = 0;
+  let cursor = 0, ruleIndex = 0, restoredCount = 0;
   const fill = (to: number) => {
-    if (!containsWords(text.slice(cursor, to))) return;
-    rules ??= buildRuleVoiceScript({ ...options, text }, index).segments;
+    if (to <= cursor || (!partial && !containsWords(text.slice(cursor, to)))) return;
+    rules ??= buildRuleVoiceScript({ ...options, text, preview: true }, index).segments;
     while (ruleIndex < rules.length && rules[ruleIndex]!.endOffset! <= cursor) ruleIndex++;
     for (let i = ruleIndex; i < rules.length; i++) {
       const rule = rules[i]!;
       if (rule.startOffset! >= to) break;
-      const start = Math.max(cursor, rule.startOffset!), end = Math.min(to, rule.endOffset!);
-      if (end <= start) continue;
-      const part = text.slice(start, end), rawText = part.trim();
-      if (!containsWords(rawText)) continue;
-      const startOffset = start + part.length - part.trimStart().length;
-      restored.push({ ...rule, id: crypto.randomUUID(), rawText, spokenText: sanitizeSpokenText(rawText),
-        startOffset, endOffset: startOffset + rawText.length });
+      const slice = uncoveredRuleSlice(rule, text, cursor, to, partial);
+      if (!slice) continue;
+      const source = rule.kind === 'dialogue' && dialogueInSameQuote(text, slice.startOffset, slice.endOffset, segments);
+      restored.push({ ...rule, ...slice, id: crypto.randomUUID(),
+        ...(source && { speaker: source.speaker, characterId: source.characterId }) });
+      restoredCount++;
     }
   };
   for (const row of segments) {
-    fill(row.startOffset!);
+    if (row.startOffset === undefined || row.endOffset === undefined) continue;
+    fill(row.startOffset);
     restored.push(row);
-    cursor = row.endOffset!;
+    cursor = row.endOffset;
   }
-  fill(text.length);
-  return restored;
+  fill(endOffset);
+  return { segments: restored, restoredCount };
+}
+
+export interface VoiceDirectorParseResult {
+  script: VoiceScript;
+  warnings: string[];
+  truncated: boolean;
+  salvaged: boolean;
+  coveredEndOffset: number;
+  restoredCount: number;
+  droppedRowCount: number;
+  totalRowCount: number;
+}
+
+function unwrapDirectorFence(text: string): string {
+  if (!text.startsWith('```')) return text;
+  const body = text.replace(/^```(?:json)?\s*/i, '');
+  const close = body.indexOf('```');
+  if (close < 0) return body;
+  return close === body.length - 3 ? body.slice(0, close).trim() : text;
+}
+
+// Scan through the root even after segments closes. Only an incomplete final token or
+// unclosed container can be recovered. A second root or duplicate segments is ambiguous.
+function salvageDirectorRows(text: string): { rows: unknown[]; closed: boolean } {
+  const invalid = { rows: [], closed: false };
+  if (!text.startsWith('{')) return invalid;
+  const stack = ['}'];
+  const stringBody = /"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*/;
+  const literal = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?(?![\d.eE])/;
+  const token = new RegExp(stringBody.source + '"|' + literal.source + '|[{}[\\],:]', 'y');
+  const partialString = new RegExp('^' + stringBody.source + /(?:\\(?:u[\da-fA-F]{0,3})?)?$/.source);
+  const partialNumber = /^-?(?:0|[1-9]\d*)(?:\.|(?:\.\d+)?[Ee][+-]?)$/;
+  let expected: 'key' | 'colon' | 'value' | 'separator' = 'key';
+  let empty = true, segmentsKey = false, arrayStart = -1, lastRowEnd = -1, arrayEnd = -1;
+  for (let i = 1; i < text.length;) {
+    if (/[ \t\r\n]/.test(text[i]!)) { i++; continue; }
+    token.lastIndex = i;
+    const value = token.exec(text)?.[0];
+    if (!value) {
+      const rest = text.slice(i);
+      if ((expected === 'key' || expected === 'value') && partialString.test(rest)) break;
+      if (expected === 'value' && (partialNumber.test(rest) || ['true', 'false', 'null', '-'].some(word => word.startsWith(rest)))) break;
+      return invalid;
+    }
+    const start = i;
+    i = token.lastIndex;
+    if (value === '}' || value === ']') {
+      if ((!empty && expected !== 'separator') || stack.pop() !== value) return invalid;
+      if (!stack.length) {
+        if (text.slice(i).trim()) return invalid;
+        break;
+      }
+      if (arrayStart >= 0 && arrayEnd < 0) {
+        if (stack.length === 1) arrayEnd = i;
+        else if (stack.length === 2 && value === '}') lastRowEnd = i;
+      }
+      expected = 'separator';
+    } else if (expected === 'key') {
+      if (value[0] !== '"') return invalid;
+      segmentsKey = stack.length === 1 && JSON.parse(value) === 'segments';
+      if (segmentsKey && arrayStart >= 0) return invalid;
+      expected = 'colon';
+    } else if (expected === 'colon') {
+      if (value !== ':') return invalid;
+      expected = 'value';
+    } else if (expected === 'separator') {
+      if (value !== ',') return invalid;
+      expected = stack.at(-1) === '}' ? 'key' : 'value';
+    } else {
+      if (segmentsKey) {
+        if (value !== '[') return invalid;
+        arrayStart = start;
+        segmentsKey = false;
+      }
+      if (value === '{' || value === '[') {
+        stack.push(value === '{' ? '}' : ']');
+        expected = value === '{' ? 'key' : 'value';
+        empty = true;
+        continue;
+      }
+      if (value === ',' || value === ':') return invalid;
+      expected = 'separator';
+    }
+    empty = false;
+  }
+  // Closed arrays count all entries. For an open array keep only complete direct child objects.
+  if (arrayEnd >= 0) return { rows: JSON.parse(text.slice(arrayStart, arrayEnd)), closed: true };
+  if (lastRowEnd < 0) return invalid;
+  const rows: unknown[] = JSON.parse(text.slice(arrayStart, lastRowEnd) + ']');
+  return { rows: rows.filter(isRecord), closed: false };
+}
+
+const directorKinds = new Map<string, SpeechSegmentKind>([
+  ['narration', 'narration'], ['narrator', 'narration'],
+  ['dialogue', 'dialogue'], ['dialog', 'dialogue'], ['speech', 'dialogue'],
+  ['thought', 'thought'], ['monologue', 'thought'], ['inner', 'thought'],
+]);
+const emotionAliases: Record<SpeechEmotion, string> = {
+  neutral: 'calm normal flat plain serious solemn composed steady 平静 中性 正常 冷静 严肃',
+  happy: 'joy joyful cheerful glad delighted amused playful smiling lighthearted 开心 高兴 愉快 愉悦 欢快 喜悦 轻松 轻快',
+  sad: 'sorrow sorrowful melancholy depressed gloomy grief crying tearful hurt lonely regret bitter 悲伤 难过 低落 失落 忧郁 哀伤 痛苦 哭泣 哽咽 遗憾',
+  angry: 'anger furious mad rage irritated annoyed hostile stern harsh cold sharp indignant frustrated 愤怒 生气 恼怒 暴怒 烦躁 不耐烦 冷厉 严厉',
+  fear: 'fearful scared afraid terrified anxious nervous tense panicked panic worried uneasy hesitant shy timid 害怕 恐惧 惊恐 紧张 焦虑 慌张 不安 担心 畏惧 忐忑',
+  whisper: 'whispering quiet hushed murmur murmuring mutter muttering low softly breathless 耳语 低语 轻声 小声 喃喃 呢喃 气声',
+  excited: 'excitement enthusiastic energetic eager thrilled surprised surprise shocked amazed astonished passionate urgent 兴奋 激动 热情 惊讶 震惊 惊喜 急切 振奋',
+  tender: 'gentle warm soft affectionate loving love caring comforting reassuring soothing sweet intimate fond 温柔 柔和 温和 体贴 宠溺 深情 安抚 温暖 轻柔',
+  sarcastic: 'sarcasm mocking ironic teasing smug cynical scornful disdainful contempt wry dry 讽刺 嘲讽 调侃 戏谑 讥讽 轻蔑 挖苦',
+};
+const directorEmotions = new Map<string, SpeechEmotion>();
+for (const emotion of SPEECH_EMOTIONS) {
+  directorEmotions.set(emotion, emotion);
+  for (const alias of emotionAliases[emotion].split(' ')) directorEmotions.set(alias, emotion);
+}
+
+function directorModifiers(row: Record<string, unknown>, warn: (message: string) => void) {
+  const emotion = directorEmotions.get(typeof row.emotion === 'string' ? row.emotion.trim().toLowerCase() : '') ?? 'neutral';
+  if (row.emotion !== emotion) warn('emotion 已规范化为 ' + emotion);
+
+  const optionalText = (field: 'direction' | 'expressiveText') => {
+    const value = row[field];
+    if (value == null) return;
+    if (typeof value === 'string') return value.replace(/\s+/g, ' ').trim() || undefined;
+    warn(field + ' 非字符串，已忽略');
+  };
+  let direction = optionalText('direction');
+  const chars = [...(direction ?? '')];
+  if (chars.length > VOICE_DIRECTOR_MAX_DIRECTION_LENGTH) {
+    let end = VOICE_DIRECTOR_MAX_DIRECTION_LENGTH;
+    while (end >= 24 && !/\p{P}/u.test(chars[end - 1]!)) end--;
+    direction = chars.slice(0, end >= 24 ? end : VOICE_DIRECTOR_MAX_DIRECTION_LENGTH).join('').trimEnd();
+    warn('direction 过长，已截断');
+  }
+  const expressiveText = optionalText('expressiveText');
+  const pause = row.pauseAfterMs;
+  const value = typeof pause === 'string' && /^-?\d+(?:\.\d+)?$/.test(pause.trim()) ? Number(pause) : pause;
+  const pauseAfterMs = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1500, Math.round(value))) : 300;
+  if (pause != null && pause !== pauseAfterMs) warn('pauseAfterMs 已规范化为 ' + pauseAfterMs);
+  return { emotion, pauseAfterMs, ...(direction && { direction }), ...(expressiveText && { expressiveText }) };
+}
+
+export function parseVoiceDirectorOutput(raw: string, options: ScriptOptions & {
+  cleanedText: string; expressiveDialect?: ExpressiveTextDialect; restoreUncoveredTail?: boolean; partialRecovery?: boolean;
+}): VoiceDirectorParseResult {
+  const text = unwrapDirectorFence(stripThinkBlocks(raw).text);
+  let parsed: unknown, truncated = false;
+  try { parsed = JSON.parse(text); }
+  catch { /* Incomplete envelopes are handled below. */ }
+  // JSON.parse silently replaces duplicate keys. Scan ambiguous envelopes even if parsing succeeded.
+  if (parsed === undefined || (isRecord(parsed) && ('segments' in parsed) &&
+      (text.includes('\\u') || text.indexOf('"segments"') !== text.lastIndexOf('"segments"')))) {
+    const { rows, closed } = salvageDirectorRows(text);
+    if (!rows.length) throw new Error('语音导演返回的 JSON 无效');
+    parsed = { segments: rows };
+    truncated = !closed;
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.segments) || !parsed.segments.length) throw new Error('语音导演缺少非空 segments 数组');
+
+  const characters = createCharacterIndex(options.characters ?? []);
+  const rows: SpeechSegment[] = [], warnings: string[] = [];
+  let firstError: Error | undefined;
+  parsed.segments.forEach((row: unknown, index) => {
+    const warn = (message: string) => warnings.push(`第 ${index + 1} 句 ${message}`);
+    function drop(field: string) {
+      firstError ??= new Error(`语音导演第 ${index + 1} 句的 ${field} 无效`);
+      warn(field + ' 无效，已跳过');
+    }
+    if (!isRecord(row)) return drop('segment');
+    const { kind, speaker, rawText, spokenText } = row;
+    const normalizedKind = typeof kind === 'string' && directorKinds.get(kind.trim().toLowerCase());
+    if (!normalizedKind) return drop('kind');
+    if (typeof rawText !== 'string' || !rawText.trim()) return drop('rawText');
+    const spoken = typeof spokenText === 'string' && sanitizeSpokenText(spokenText);
+    if (!spoken) return drop('spokenText');
+    if (normalizedKind !== kind) warn('kind 已规范化为 ' + normalizedKind);
+    const name = typeof speaker === 'string' ? speaker.trim() : '';
+    if (normalizedKind !== 'narration' && !name) warn('speaker 已使用默认说话人');
+    const modifiers = directorModifiers(row, warn);
+    rows.push({ id: crypto.randomUUID(), index, kind: normalizedKind, ...speakerFor(normalizedKind, name, options, characters), rawText,
+      spokenText: normalizedKind === 'dialogue' ? dialogueText(spoken) : spoken, ...modifiers,
+      ...(modifiers.expressiveText && options.expressiveDialect ? { expressiveDialect: options.expressiveDialect } : {}),
+      candidates: [], selectedCandidateId: null });
+  });
+  if (!rows.length) throw firstError;
+  const totalRowCount = parsed.segments.length, droppedRowCount = totalRowCount - rows.length;
+  if (!truncated && droppedRowCount / totalRowCount > 0.3) {
+    throw new Error(`语音导演有效片段不足（${droppedRowCount}/${totalRowCount} 句结构异常）`);
+  }
+  const aligned = alignDirectorRows(rows, options.cleanedText, Boolean(options.partialRecovery));
+  const coveredEndOffset = aligned.reduce((end, row) => Math.max(end, row.endOffset ?? 0), 0);
+  const partial = truncated || droppedRowCount > 0 || options.partialRecovery;
+  // Continuations are aligned locally, then restored only after rebasing to the complete chunk.
+  const { segments, restoredCount } = options.partialRecovery && options.restoreUncoveredTail === false
+    ? { segments: aligned.filter(row => row.startOffset !== undefined && row.endOffset !== undefined), restoredCount: 0 }
+    : restoreDirectorText(aligned, options, characters, partial,
+      truncated && options.restoreUncoveredTail === false ? coveredEndOffset : undefined);
+  segments.forEach((row, index) => { row.index = index; });
+  return { script: makeScript('director', options, segments), warnings, truncated, salvaged: truncated,
+    coveredEndOffset, restoredCount, droppedRowCount, totalRowCount };
 }
 
 export function parseVoiceDirectorResponse(raw: string, options: ScriptOptions & {
   cleanedText: string; expressiveDialect?: ExpressiveTextDialect;
 }): VoiceScript {
-  const { parsed } = parseProtocolJson(raw, '语音导演返回的 JSON 无效');
-  if (!isRecord(parsed) || !Array.isArray(parsed.segments) || !parsed.segments.length) throw new Error('语音导演缺少非空 segments 数组');
-  const characters = createCharacterIndex(options.characters ?? []);
-  const rows = parsed.segments.map((row: unknown, index): SpeechSegment => {
-    const invalid = (field: string) => new Error(`语音导演第 ${index + 1} 句的 ${field} 无效`);
-    if (!isRecord(row)) throw invalid('segment');
-    const { kind, speaker, rawText, spokenText, emotion, direction, pauseAfterMs } = row;
-    if (kind !== 'dialogue' && kind !== 'thought' && kind !== 'narration') throw invalid('kind');
-    if (typeof speaker !== 'string') throw invalid('speaker');
-    if (typeof rawText !== 'string' || !rawText.trim()) throw invalid('rawText');
-    if (typeof spokenText !== 'string' || !sanitizeSpokenText(spokenText)) throw invalid('spokenText');
-    if (row.expressiveText !== undefined && typeof row.expressiveText !== 'string') throw invalid('expressiveText');
-    const expressiveText = row.expressiveText?.replace(/\s+/g, ' ').trim();
-    if (!SPEECH_EMOTIONS.includes(emotion as SpeechEmotion)) throw invalid('emotion');
-    if (direction !== undefined && (typeof direction !== 'string' || [...direction].length > 20)) throw invalid('direction');
-    if (typeof pauseAfterMs !== 'number' || !Number.isInteger(pauseAfterMs) || pauseAfterMs < 0 || pauseAfterMs > 1500) throw invalid('pauseAfterMs');
-    const spoken = sanitizeSpokenText(spokenText);
-    return { id: crypto.randomUUID(), index, kind, ...speakerFor(kind, speaker, options, characters), rawText,
-      spokenText: kind === 'dialogue' ? dialogueText(spoken) : spoken, ...(expressiveText ? { expressiveText } : {}),
-      ...(expressiveText && options.expressiveDialect ? { expressiveDialect: options.expressiveDialect } : {}),
-      emotion: emotion as SpeechEmotion, direction, pauseAfterMs, candidates: [], selectedCandidateId: null };
-  });
-  const segments = restoreDirectorText(alignDirectorRows(rows, options.cleanedText), options, characters);
+  return parseVoiceDirectorOutput(raw, options).script;
+}
+
+export function mergeVoiceDirectorChunks(parts: { chunk: VoiceDirectorChunk; segments: SpeechSegment[] }[],
+  options: ScriptOptions & { cleanedText: string }): VoiceScript {
+  return restoreVoiceDirectorGaps(parts, options).script;
+}
+
+export function restoreVoiceDirectorGaps(parts: { chunk: Pick<VoiceDirectorChunk, 'index' | 'start'>; segments: SpeechSegment[] }[],
+  options: ScriptOptions & { cleanedText: string }, partial = false) {
+  const merged = [...parts].sort((a, b) => a.chunk.index - b.chunk.index).flatMap(({ chunk, segments }) =>
+    segments.map(row => ({ ...row,
+      ...(row.startOffset !== undefined && { startOffset: chunk.start + row.startOffset }),
+      ...(row.endOffset !== undefined && { endOffset: chunk.start + row.endOffset }),
+    })));
+  const { segments, restoredCount } = restoreDirectorText(merged, options, createCharacterIndex(options.characters ?? []), partial);
   segments.forEach((row, index) => { row.index = index; });
-  return makeScript('director', options, segments);
+  return { script: makeScript('director', options, segments), restoredCount };
 }
 
 export function resolveVoiceForSegment({ segment, profile, profiles, characters }: {

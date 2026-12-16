@@ -859,31 +859,40 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="ink-editor-grid ink-editor-grid--2">
-        <InkInput
-          v-model="profileDraft.defaultVoiceId"
-          label="默认角色音色 ID"
-          :placeholder="
-            profileDraft.backendType === 'openai_tts'
-              ? 'alloy / coral / nova'
-              : profileDraft.backendType === 'fish_audio'
-                ? 'Fish reference_id'
-                : profileDraft.backendType === 'mimo_tts'
-                  ? profileDraft.mimoModel === 'mimo-v2.5-tts-voicedesign'
-                    ? '自然语言音色描述（如：低沉沉稳的青年男声）'
-                    : 'mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe / Milo / Dean'
-                  : profileDraft.backendType === 'minimax'
-                    ? 'MiniMax voice_id'
-                    : '可选标签（GPT-SoVITS 以参考音频为准）'
-          "
-          data-ink-input="tts-profile-default-voice"
-        />
-        <InkInput
-          v-model="profileDraft.narratorVoiceId"
-          label="旁白音色 ID（可选）"
-          placeholder="留空则回退默认音色"
-          data-ink-input="tts-profile-narrator-voice"
-        />
+      <div class="ink-field">
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkInput
+            v-model="profileDraft.defaultVoiceId"
+            label="默认角色音色 ID"
+            :placeholder="
+              profileDraft.backendType === 'openai_tts'
+                ? 'alloy / coral / nova'
+                : profileDraft.backendType === 'fish_audio'
+                  ? 'Fish reference_id'
+                  : profileDraft.backendType === 'mimo_tts'
+                    ? profileDraft.mimoModel === 'mimo-v2.5-tts-voicedesign'
+                      ? '自然语言音色描述（如：低沉沉稳的青年男声）'
+                      : 'mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe / Milo / Dean'
+                    : profileDraft.backendType === 'minimax'
+                      ? 'MiniMax voice_id'
+                      : '可选标签（GPT-SoVITS 以参考音频为准）'
+            "
+            data-ink-input="tts-profile-default-voice"
+          />
+          <InkInput
+            v-model="profileDraft.narratorVoiceId"
+            label="旁白音色 ID（可选）"
+            placeholder="留空则回退默认音色"
+            data-ink-input="tts-profile-narrator-voice"
+          />
+        </div>
+        <span class="ink-field-hint" data-ink-tts-voice-id-hint>
+          {{
+            profileDraft.backendType === 'gptsovits'
+              ? 'GPT-SoVITS 实际以参考音频路径为准，以上音色 ID 仅作标识；如需区分不同角色声线，请在「角色」页为角色单独配置参考音频。'
+              : '音色生效顺序：旁白使用「旁白音色 ID」（留空时回退默认音色）；角色对话与内心独白优先使用「角色」页绑定的专属音色，未单独配置的角色回退使用「默认角色音色 ID」。'
+          }}
+        </span>
       </div>
 
       <!-- Backend Core Parameters -->
