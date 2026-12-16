@@ -1,6 +1,7 @@
 import type { LlmConnection, LlmMessage } from '../core/types';
 import { BackendError } from '../backends/types';
 import { checkedFetch, createRequestScope, normalizeRequestError } from '../backends/nai';
+import { assembleLlmContent, readLlmBlocks } from './llmContent';
 import { getStHeaders, getStMainLlmConfig, type StMainLlmConfig } from './context';
 
 export interface LlmProxyOptions {
@@ -49,7 +50,7 @@ export function buildLlmConnectionPayload(options: LlmProxyOptions): Record<stri
   return { chat_completion_source: 'openai', model: connection.model, reverse_proxy: connection.baseUrl.replace(/\/+$/, ''), proxy_password: options.secret ?? '' };
 }
 
-interface LlmChunk { text: string; reasoning: string; finished: boolean; finishReason?: string }
+interface LlmChunk { blockCount?: number; text: string; reasoning: string; finished: boolean; finishReason?: string }
 function finishReasonOf(value: unknown): string | undefined {
   return typeof value === 'string' && value ? value : undefined;
 }
@@ -63,15 +64,8 @@ function responseChunk(value: unknown, raw: string, httpStatus?: number): LlmChu
   const result: LlmChunk = { text: '', reasoning: '', finished: false };
   const blocks = (entries: unknown, gemini = false) => {
     if (!Array.isArray(entries)) invalid(raw, httpStatus);
-    for (const part of entries) {
-      if (!record(part)) invalid(raw, httpStatus);
-      if (gemini) {
-        const content = stringContent(part.text, raw, httpStatus);
-        if (part.thought) result.reasoning += content;
-        else result.text += content;
-      } else if (part.type === 'thinking') result.reasoning += stringContent(part.thinking, raw, httpStatus);
-      else if (part.type === 'text') result.text += stringContent(part.text, raw, httpStatus);
-    }
+    result.blockCount = entries.length;
+    Object.assign(result, readLlmBlocks(entries, gemini, () => invalid(raw, httpStatus)));
   };
   // Prefer richer provider-native blocks over ST's lossy OpenAI-shaped choices wrapper
   // (e.g. Claude non-stream attaches full `content[]` alongside single-block `choices`,
@@ -127,9 +121,12 @@ function responseChunk(value: unknown, raw: string, httpStatus?: number): LlmChu
   return result;
 }
 export function contentFromResponse(value: unknown, raw: string, httpStatus?: number): string {
-  const { text, reasoning, finishReason } = responseChunk(value, raw, httpStatus);
-  if (!text.trim()) emptyContentError(raw, httpStatus, finishReason, !!reasoning.trim());
-  return reasoning ? `<think>${reasoning}</think>\n${text}` : text;
+  const chunk = responseChunk(value, raw, httpStatus);
+  const assembled = assembleLlmContent(chunk);
+  if (!chunk.text.trim()) {
+    emptyContentError((chunk.blockCount ?? 0) > 1 ? assembled : raw, httpStatus, chunk.finishReason, !!chunk.reasoning.trim());
+  }
+  return assembled;
 }
 
 export async function collectLlmSse(response: Response, signal?: AbortSignal): Promise<{ text: string; rawResponse: string }> {
@@ -143,7 +140,7 @@ export async function collectLlmSse(response: Response, signal?: AbortSignal): P
   let done = false;
   let finished = false;
   let finishReason: string | undefined;
-  const assembled = () => reasoning ? `<think>${reasoning}</think>\n${text}` : text;
+  const assembled = () => assembleLlmContent({ text, reasoning });
   const consume = (block: string) => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
     if (!data) return false;

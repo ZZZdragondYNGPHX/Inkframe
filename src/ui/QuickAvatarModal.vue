@@ -211,17 +211,26 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="ink-quick-avatar-ai-row">
-        <span class="ink-field-hint">
-          可从当前楼层与世界书自动抓取该角色外貌与身份
-        </span>
+        <div class="ink-quick-avatar-ai-info">
+          <span class="ink-char-ai-badge" aria-hidden="true">
+            <SvgIcon name="wand" :size="13" />
+          </span>
+          <div class="ink-quick-avatar-ai-copy">
+            <span class="ink-quick-avatar-ai-title">AI 上下文提取</span>
+            <span class="ink-quick-avatar-ai-hint">
+              从当前楼层与世界书自动抓取该角色外貌与身份
+            </span>
+          </div>
+        </div>
         <InkButton
           :variant="extracting ? 'danger' : 'secondary'"
           size="sm"
+          class="ink-quick-avatar-ai-btn"
           :disabled="submitting"
           data-ink-action="quick-avatar-ai-extract"
           @click="handleAiExtract"
         >
-          <SvgIcon :name="extracting ? 'close' : 'wand'" :size="13" />
+          <SvgIcon :name="extracting ? 'close' : 'sparkles'" :size="13" />
           <span>{{ extracting ? '取消提取' : 'AI 从本楼上下文提取' }}</span>
         </InkButton>
       </div>

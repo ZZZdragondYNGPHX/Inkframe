@@ -999,11 +999,19 @@ export interface DebugLogLlmDetail {
   url: string;
   model: string;
   stream: boolean;
+  taskLabel?: string;
+  connectionMode?: LlmConnectionMode;
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  stage?: 'request' | 'parse' | 'validate';
   messages: Array<{ role: string; content: LlmMessageContent }>;
   rawResponse?: string;
+  rawResponseLength?: number;
   thinkContent?: string;
   parsedDraft?: unknown;
   warning?: string;
+  errorCode?: string;
   errorRaw?: string;
 }
 

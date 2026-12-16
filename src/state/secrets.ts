@@ -23,13 +23,17 @@ export function scopedLocalStorageKey(base: string, ...args: [scope?: string]): 
 const sensitiveKeyPattern = '(?:(?:[a-z0-9]+[_-])*(?:(?:api|subscription|private|secret|access|auth)[_-]?key|(?:auth|access|refresh|id)[_-]?token|auth[_-]?value|proxy[_-]?password|password|passwd|client[_-]?secret|secrets?)|authorization|token|cookie|set[_-]?cookie)';
 const sensitiveKey = new RegExp(`^${sensitiveKeyPattern}$`, 'i');
 const sensitiveText = new RegExp(`(?:^|[^A-Za-z0-9_-])${sensitiveKeyPattern}["']?\\s*[:=]`, 'i');
-const textCredential = new RegExp(String.raw`(?<![A-Za-z0-9_-])(["']?${sensitiveKeyPattern}["']?\s*[:=]\s*)(?:(?:Bearer|Basic|Token)\s+)?("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&#"'<>;,，。；}\]]+)`, 'gi');
-const escapedJsonCredential = new RegExp(`(\\\\"${sensitiveKeyPattern}\\\\"\\s*[:=]\\s*\\\\")[\\s\\S]*?(?=\\\\")`, 'gi');
+// A transport error can cut a quoted credential anywhere, including after a backslash.
+const quotedCredential = String.raw`"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)`;
+const textCredential = new RegExp(String.raw`(?<![A-Za-z0-9_-])(["']?${sensitiveKeyPattern}["']?\s*[:=]\s*)(?:(?:Bearer|Basic|Token)\s+)?(${quotedCredential}|[^\s&#"'<>;,，。；}\]]+)`, 'gi');
+// In serialized JSON a literal backslash takes four slashes and an embedded quote takes three.
+const escapedSpace = String.raw`(?:\s|\\[nrt])*`;
+const escapedJsonCredential = new RegExp(String.raw`(\\"${sensitiveKeyPattern}\\"${escapedSpace}[:=]${escapedSpace}\\")(?:\\{4}|\\{3}"|[^\r\n])*?(?=\\"|[\r\n]|$)`, 'gi');
 const cookieCredential = /((?:^|[^A-Za-z0-9_-])(?:set[_-]?cookie|cookie)\s*:[ \t]*)[^\r\n<>]+/gi;
 // HTTP auth-scheme is a token. Parameter lists (Digest, AWS, etc.) can span the whole header.
 const httpToken = "[!#$%&'*+.^_`|~a-z0-9-]+";
 const authParams = String.raw`${httpToken}[ \t]*=[ \t]*(?=[^=\s])[^\r\n<>]+`;
-const authValue = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\x21-\x7e][^\s"'<>;,，。；}\]]*`;
+const authValue = String.raw`${quotedCredential}|[\x21-\x7e][^\s"'<>;,，。；}\]]*`;
 const authorizationCredential = new RegExp(String.raw`(?<![\w-])(["']?authorization["']?[ \t]*[:=][ \t]*)${httpToken}[ \t]+(?:${authParams}|${authValue})`, 'gi');
 const queryKey = `(?:${sensitiveKeyPattern}|key|sig(?:nature)?|x-(?:amz|goog)-(?:signature|credential|security-token))`;
 const queryPrefix = `(?:\\?|&(?:amp;)?)${queryKey}=`;
@@ -63,8 +67,12 @@ export function containsSecretText(text: string): boolean {
   return sensitiveText.test(decoded) || urlCredential.test(decoded) || bearerOrTokenCredential.test(decoded);
 }
 
-export function sanitizeSecrets<T>(value: T): T {
-  const stored = Object.values(readSecrets()).filter(Boolean).sort((a, b) => b.length - a.length);
+export function snapshotStoredSecrets(): string[] {
+  return Object.values(readSecrets()).filter(Boolean);
+}
+
+export function sanitizeSecrets<T>(value: T, extraSecrets: readonly string[] = []): T {
+  const stored = [...new Set([...snapshotStoredSecrets(), ...extraSecrets.filter(Boolean)])].sort((a, b) => b.length - a.length);
   const seen = new WeakSet<object>();
   const cleanString = (text: string): string => {
     if (stored.includes(text)) return '***';
@@ -100,11 +108,13 @@ export function sanitizeSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
-export function assertNoSecrets(value: unknown): void {
-  if (typeof value === 'string' && containsSecretText(value)) throw new Error('配置含密钥字段或敏感请求头；请在本机密钥栏单独填写');
+export function assertNoSecrets(value: unknown, stored: readonly string[] = []): void {
+  if (typeof value === 'string' && (containsSecretText(value) || stored.some(secret => secret.length >= 6 && value.includes(secret)))) {
+    throw new Error('配置含密钥字段或敏感请求头；请在本机密钥栏单独填写');
+  }
   if (!value || typeof value !== 'object') return;
   for (const [key, child] of Object.entries(value)) {
     if (isSecretField(key)) throw new Error('导入配置含密钥字段；请在本机密钥栏单独填写');
-    assertNoSecrets(child);
+    assertNoSecrets(child, stored);
   }
 }

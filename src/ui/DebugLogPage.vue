@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
-import type { DebugLogEntry, DebugLogStatus } from '../core/types';
+import type { DebugLogEntry, DebugLogLlmDetail, DebugLogStatus } from '../core/types';
 import { clearDebugLogs, debugLogs, exportDebugLogs } from '../state/debugLog';
 import { InkButton, InkEmptyState, SvgIcon, useToast } from './components';
 import { copyTextToClipboard, formatSpeechEmotionLabel, formatTtsBackendLabel } from './uiState';
@@ -68,6 +68,53 @@ async function handleCopyEntry(entry: DebugLogEntry): Promise<void> {
   }
 }
 
+type DebugLogBlockKey =
+  | 'llm.messages'
+  | 'llm.rawResponse'
+  | 'llm.parsedDraft'
+  | 'llm.errorRaw'
+  | 'image.payload'
+  | 'image.errorRaw'
+  | 'tts.errorRaw';
+
+function extractSanitizedBlockText(entry: DebugLogEntry, block: DebugLogBlockKey): string {
+  switch (block) {
+    case 'llm.messages':
+      return formatJson(entry.llmDetail?.messages);
+    case 'llm.rawResponse':
+      return formatJson(entry.llmDetail?.rawResponse);
+    case 'llm.parsedDraft':
+      return formatJson(entry.llmDetail?.parsedDraft);
+    case 'llm.errorRaw':
+      return formatJson(entry.llmDetail?.errorRaw);
+    case 'image.payload':
+      return formatJson(entry.imageDetail?.payload);
+    case 'image.errorRaw':
+      return formatJson(entry.imageDetail?.errorRaw);
+    case 'tts.errorRaw':
+      return formatJson(entry.ttsDetail?.errorRaw);
+  }
+}
+
+async function handleCopyBlock(
+  entryId: string,
+  block: DebugLogBlockKey,
+  label: string,
+): Promise<void> {
+  try {
+    const sanitizedEntry = JSON.parse(exportDebugLogs(entryId)) as DebugLogEntry;
+    const text = extractSanitizedBlockText(sanitizedEntry, block);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      toast.success(`已复制${label}`);
+    } else {
+      toast.error('剪贴板不可用，复制失败');
+    }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '导出诊断日志失败');
+  }
+}
+
 function formatTime(timestamp: number): string {
   const date = new Date(timestamp);
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
@@ -88,6 +135,35 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatLlmStage(stage?: DebugLogLlmDetail['stage']): string {
+  if (stage === 'request') return '请求发送';
+  if (stage === 'parse') return '响应解析';
+  if (stage === 'validate') return '安全校验';
+  return '';
+}
+
+function formatLlmConnectionMode(mode?: DebugLogLlmDetail['connectionMode']): string {
+  if (mode === 'st_main') return '酒馆主连接';
+  if (mode === 'custom') return '独立连接';
+  return '';
+}
+
+function formatTimeoutLabel(timeoutMs: number): string {
+  if (timeoutMs >= 1000) {
+    const sec = timeoutMs / 1000;
+    return Number.isInteger(sec) ? `${sec}s` : `${sec.toFixed(1)}s`;
+  }
+  return `${timeoutMs}ms`;
+}
+
+function formatLlmParams(detail: DebugLogLlmDetail): string {
+  const parts: string[] = [];
+  if (detail.maxTokens !== undefined) parts.push(`max_tokens ${detail.maxTokens}`);
+  if (detail.temperature !== undefined) parts.push(`temp ${detail.temperature}`);
+  if (detail.timeoutMs !== undefined) parts.push(`超时 ${formatTimeoutLabel(detail.timeoutMs)}`);
+  return parts.join(' · ');
 }
 
 const KIND_LABEL: Record<DebugLogEntry['kind'], string> = {
@@ -141,6 +217,7 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
       <InkButton
         variant="ghost"
         size="sm"
+        class="ink-log-compact-btn"
         :disabled="debugLogs.length === 0"
         data-ink-action="clear-logs"
         @click="handleClearLogs"
@@ -161,6 +238,10 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
         v-for="entry in filteredLogs"
         :key="entry.id"
         class="ink-log-item"
+        :class="{
+          'ink-log-item--error': entry.status === 'error',
+          'ink-log-item--expanded': expandedIds[entry.id],
+        }"
         :data-ink-log-id="entry.id"
         :data-ink-log-kind="entry.kind"
         :data-ink-log-status="entry.status"
@@ -172,8 +253,8 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
           :aria-expanded="expandedIds[entry.id] ? 'true' : 'false'"
           data-ink-action="toggle-log"
           @click="toggleExpand(entry.id)"
-          @keydown.enter.prevent="toggleExpand(entry.id)"
-          @keydown.space.prevent="toggleExpand(entry.id)"
+          @keydown.self.enter.prevent="toggleExpand(entry.id)"
+          @keydown.self.space.prevent="toggleExpand(entry.id)"
         >
           <div class="ink-log-summary-main">
             <div class="ink-log-summary-top">
@@ -181,8 +262,22 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
               <span class="ink-meta-tag">
                 {{ KIND_LABEL[entry.kind] }}
               </span>
+              <span
+                v-if="entry.kind === 'llm' && entry.llmDetail?.taskLabel"
+                class="ink-log-task-badge"
+                data-ink-log-task-label
+              >
+                {{ entry.llmDetail.taskLabel }}
+              </span>
               <span class="ink-badge" :class="STATUS_CLASS[entry.status]">
                 {{ STATUS_LABEL[entry.status] }}
+              </span>
+              <span
+                v-if="entry.kind === 'llm' && entry.llmDetail?.errorCode"
+                class="ink-badge ink-badge--danger ink-badge--mono"
+                data-ink-log-error-code
+              >
+                {{ entry.llmDetail.errorCode }}
               </span>
               <span
                 v-if="entry.messageId !== undefined"
@@ -214,18 +309,21 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             </div>
           </div>
 
-          <div class="ink-log-summary-right" @click.stop>
-            <InkButton
-              variant="secondary"
-              size="sm"
-              title="复制脱敏诊断 JSON"
-              aria-label="复制脱敏诊断 JSON"
-              data-ink-action="copy-log-json"
-              @click="handleCopyEntry(entry)"
-            >
-              <SvgIcon name="copy" :size="13" />
-              <span>复制 JSON</span>
-            </InkButton>
+          <div class="ink-log-summary-right">
+            <span class="ink-log-copy-wrap" @click.stop>
+              <InkButton
+                variant="secondary"
+                size="sm"
+                class="ink-log-copy-btn"
+                title="复制脱敏诊断 JSON"
+                aria-label="复制脱敏诊断 JSON"
+                data-ink-action="copy-log-json"
+                @click="handleCopyEntry(entry)"
+              >
+                <SvgIcon name="copy" :size="12" />
+                <span>复制 JSON</span>
+              </InkButton>
+            </span>
             <SvgIcon
               name="chevron-down"
               :size="15"
@@ -237,9 +335,49 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
 
         <!-- Expanded Sanitized Details -->
         <div v-if="expandedIds[entry.id]" class="ink-log-detail" data-ink-log-detail>
+          <!-- Top Error Diagnostic Summary Card -->
+          <div
+            v-if="entry.status === 'error' && entry.errorSummary"
+            class="ink-log-error-card"
+            role="alert"
+            data-ink-log-error-card
+          >
+            <div class="ink-log-error-card-head">
+              <span class="ink-log-error-card-title">
+                <SvgIcon name="alert" :size="14" />
+                <span>失败诊断摘要</span>
+              </span>
+              <div class="ink-log-error-card-tags">
+                <span
+                  v-if="entry.kind === 'llm' && entry.llmDetail?.stage"
+                  class="ink-badge ink-badge--danger"
+                >
+                  阶段：{{ formatLlmStage(entry.llmDetail.stage) }}
+                </span>
+                <span
+                  v-if="entry.kind === 'llm' && entry.llmDetail?.errorCode"
+                  class="ink-badge ink-badge--danger ink-badge--mono"
+                >
+                  {{ entry.llmDetail.errorCode }}
+                </span>
+                <span
+                  v-if="entry.httpStatus !== undefined"
+                  class="ink-badge ink-badge--danger ink-badge--mono"
+                >
+                  HTTP {{ entry.httpStatus }}
+                </span>
+              </div>
+            </div>
+            <div class="ink-log-error-card-summary">{{ entry.errorSummary }}</div>
+          </div>
+
           <!-- Stage 1: LLM Detail -->
           <template v-if="entry.kind === 'llm' && entry.llmDetail">
             <div class="ink-kv-grid">
+              <div v-if="entry.llmDetail.taskLabel" class="ink-kv-item">
+                <span class="ink-kv-label">任务</span>
+                <span class="ink-kv-value">{{ entry.llmDetail.taskLabel }}</span>
+              </div>
               <div class="ink-kv-item">
                 <span class="ink-kv-label">请求 URL</span>
                 <span class="ink-kv-value">{{ entry.llmDetail.url }}</span>
@@ -248,9 +386,33 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
                 <span class="ink-kv-label">模型</span>
                 <span class="ink-kv-value">{{ entry.llmDetail.model || '未记录' }}</span>
               </div>
+              <div v-if="entry.llmDetail.connectionMode" class="ink-kv-item">
+                <span class="ink-kv-label">连接方式</span>
+                <span class="ink-kv-value">
+                  {{ formatLlmConnectionMode(entry.llmDetail.connectionMode) }}
+                </span>
+              </div>
               <div class="ink-kv-item">
                 <span class="ink-kv-label">传输模式</span>
                 <span class="ink-kv-value">{{ entry.llmDetail.stream ? '流式 (SSE)' : '非流式' }}</span>
+              </div>
+              <div v-if="formatLlmParams(entry.llmDetail)" class="ink-kv-item">
+                <span class="ink-kv-label">参数预算</span>
+                <span class="ink-kv-value">{{ formatLlmParams(entry.llmDetail) }}</span>
+              </div>
+              <div v-if="entry.llmDetail.stage" class="ink-kv-item">
+                <span class="ink-kv-label">阶段</span>
+                <span class="ink-kv-value">{{ formatLlmStage(entry.llmDetail.stage) }}</span>
+              </div>
+              <div v-if="entry.llmDetail.errorCode" class="ink-kv-item">
+                <span class="ink-kv-label">错误码</span>
+                <span class="ink-kv-value ink-kv-value--danger">{{ entry.llmDetail.errorCode }}</span>
+              </div>
+              <div v-if="entry.llmDetail.rawResponseLength !== undefined" class="ink-kv-item">
+                <span class="ink-kv-label">原始回复长度</span>
+                <span class="ink-kv-value">
+                  {{ entry.llmDetail.rawResponseLength.toLocaleString() }} 字符
+                </span>
               </div>
             </div>
 
@@ -279,22 +441,91 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             </div>
 
             <div class="ink-detail-block">
-              <span class="ink-detail-label">发送消息 (messages)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">发送消息 (messages)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ entry.llmDetail.messages.length }} 条
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'llm.messages', '发送消息')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ formatJson(entry.llmDetail.messages) }}</pre>
             </div>
 
             <div v-if="entry.llmDetail.rawResponse !== undefined" class="ink-detail-block">
-              <span class="ink-detail-label">模型原始回复 (rawResponse)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">模型原始回复 (rawResponse)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{
+                      (
+                        entry.llmDetail.rawResponseLength ?? entry.llmDetail.rawResponse.length
+                      ).toLocaleString()
+                    }}
+                    字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'llm.rawResponse', '模型原始回复')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ entry.llmDetail.rawResponse }}</pre>
             </div>
 
             <div v-if="entry.llmDetail.parsedDraft !== undefined" class="ink-detail-block">
-              <span class="ink-detail-label">解析后的结构化草稿 (parsedDraft)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">解析后的结构化草稿 (parsedDraft)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ formatJson(entry.llmDetail.parsedDraft).length.toLocaleString() }} 字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'llm.parsedDraft', '结构化草稿')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ formatJson(entry.llmDetail.parsedDraft) }}</pre>
             </div>
 
             <div v-if="entry.llmDetail.errorRaw" class="ink-detail-block">
-              <span class="ink-detail-label">报错原文 (errorRaw)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">报错原文 (errorRaw)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ entry.llmDetail.errorRaw.length.toLocaleString() }} 字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'llm.errorRaw', '报错原文')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ entry.llmDetail.errorRaw }}</pre>
             </div>
           </template>
@@ -338,12 +569,44 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             </div>
 
             <div v-if="entry.imageDetail.payload !== undefined" class="ink-detail-block">
-              <span class="ink-detail-label">实际发送 Payload（已脱敏）</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">实际发送 Payload（已脱敏）</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ formatJson(entry.imageDetail.payload).length.toLocaleString() }} 字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'image.payload', '请求 Payload')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ formatJson(entry.imageDetail.payload) }}</pre>
             </div>
 
             <div v-if="entry.imageDetail.errorRaw" class="ink-detail-block">
-              <span class="ink-detail-label">报错原文 (errorRaw)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">报错原文 (errorRaw)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ entry.imageDetail.errorRaw.length.toLocaleString() }} 字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'image.errorRaw', '报错原文')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ entry.imageDetail.errorRaw }}</pre>
             </div>
           </template>
@@ -402,7 +665,23 @@ const STATUS_CLASS: Record<DebugLogStatus, string> = {
             </div>
 
             <div v-if="entry.ttsDetail.errorRaw" class="ink-detail-block">
-              <span class="ink-detail-label">报错原文 (errorRaw)</span>
+              <div class="ink-detail-block-head">
+                <span class="ink-detail-label">报错原文 (errorRaw)</span>
+                <div class="ink-detail-block-meta">
+                  <span class="ink-meta-tag ink-meta-tag--mono">
+                    {{ entry.ttsDetail.errorRaw.length.toLocaleString() }} 字符
+                  </span>
+                  <button
+                    type="button"
+                    class="ink-detail-copy-btn"
+                    data-ink-action="copy-log-block"
+                    @click="handleCopyBlock(entry.id, 'tts.errorRaw', '报错原文')"
+                  >
+                    <SvgIcon name="copy" :size="11" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
               <pre class="ink-code-block">{{ entry.ttsDetail.errorRaw }}</pre>
             </div>
           </template>

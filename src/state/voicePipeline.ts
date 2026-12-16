@@ -16,6 +16,7 @@ import { buildRuleVoiceScript, buildVoiceDirectorMessages, buildVoiceDirectorRep
   type VoiceDirectorParseResult } from '../core/voiceScript';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import { assertNoInlineAudio, containsInlineAudio, isServerAudioPath, uploadAudio } from '../st/files';
+import { llmResponseForLog } from '../st/llmContent';
 import { generateLlmPrompt } from '../st/llmProxy';
 import { appendAudioCandidate, clearMessageVoiceScript, getMessageBucket, getSwipeId, saveMessageData,
   selectAudioCandidate, setMessageVoiceScript } from '../st/storage';
@@ -25,7 +26,8 @@ import { useToast } from '../ui/components/toastState';
 import { clearFloorStageDrafts } from './floorStageState';
 import { getAudioCache, hasAudioCache, putAudioCache } from './audioCache';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
-import { getVisualStateForMessage, isContinuityEnabled, notifyFloorRefresh, writeMessage } from './pipeline';
+import { createLlmLogDetail, getVisualStateForMessage, isContinuityEnabled, llmErrorCode, logLlmPayload, logLlmResponse,
+  notifyFloorRefresh, updateLlmLog, writeMessage } from './pipeline';
 import { llmSecretKey, ttsSecretKey } from './pipelineContract';
 import { chatSettings, effectiveCharacters, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
 
@@ -49,9 +51,9 @@ onSettingsApplied(next => {
 // The cleaning editor and tag sync also change reactive rules without reloading settings.
 watch(() => settings.textCleaning, stopIfPlaylistInvalid, { deep: true });
 const abort = () => new DOMException('语音任务已取消或楼层已变化', 'AbortError');
-const errorText = (error: unknown) => {
+const errorText = (error: unknown, logId?: string) => {
   const text = error instanceof Error ? error.message : String(error);
-  return containsInlineAudio(text) ? '语音服务返回异常音频' : sanitizeDebugText(text);
+  return containsInlineAudio(text) ? '语音服务返回异常音频' : sanitizeDebugText(text, logId);
 };
 const cancelled = (error: unknown) => error instanceof Error && error.name === 'AbortError';
 
@@ -372,21 +374,24 @@ async function logged<T>(entry: { kind: 'llm'; llmDetail: DebugLogLlmDetail }
   signal: AbortSignal, work: (logId: string) => Promise<T>): Promise<T> {
   const { chatId, messageId, swipeId } = target;
   const started = Date.now(), id = addDebugLog({ ...entry, chatId, messageId, swipeId, status: 'running' });
+  const tts = entry.kind === 'tts' ? entry : undefined;
   try {
     const result = await work(id);
     signal.throwIfAborted();
-    updateDebugLog(id, { ...entry, status: 'success', durationMs: Date.now() - started });
+    updateDebugLog(id, { ...tts, status: 'success', durationMs: Date.now() - started });
     return result;
   } catch (error) {
-    const stopped = signal.aborted || cancelled(error);
+    const stopped = signal.aborted || cancelled(error) || (error instanceof BackendError && error.code === 'CANCELLED');
     const durationMs = Date.now() - started;
     if (stopped) {
-      updateDebugLog(id, { ...entry, status: 'cancelled', durationMs });
+      updateDebugLog(id, { ...tts, status: 'cancelled', durationMs });
       throw abort();
     }
-    const detail = entry.kind === 'llm' ? entry.llmDetail : entry.ttsDetail;
-    detail.errorRaw = errorText(error instanceof BackendError ? error.rawDetail ?? error : error);
-    updateDebugLog(id, { ...entry, status: 'error', durationMs, errorSummary: errorText(error),
+    const raw = error instanceof BackendError ? error.rawDetail ?? error.message : error;
+    const errorRaw = errorText(entry.kind === 'llm' && typeof raw === 'string' ? llmResponseForLog(raw) : raw, id);
+    if (entry.kind === 'llm') updateLlmLog(id, { errorCode: llmErrorCode(error, entry.llmDetail.stage), errorRaw });
+    else entry.ttsDetail.errorRaw = errorRaw;
+    updateDebugLog(id, { ...tts, status: 'error', durationMs, errorSummary: errorText(error, id),
       ...(error instanceof BackendError && error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}) });
     throw error;
   }
@@ -430,19 +435,19 @@ async function directVoiceScript(floor: Floor, params: Parameters<typeof parseVo
     const log = lastLogs.get(index);
     if (!log) return;
     log.llmDetail.warning = [log.llmDetail.warning, message].filter(Boolean).join('；');
-    updateDebugLog(log.id, { llmDetail: log.llmDetail });
+    updateLlmLog(log.id, { warning: log.llmDetail.warning });
   }
 
   async function directChunk(chunk: VoiceDirectorChunk) {
+    const label = chunks.length > 1 ? `语音导演 · 第 ${chunk.index + 1}/${chunks.length} 块` : '语音导演';
     const chunkParams = { ...common, cleanedText: chunk.text,
       previousContext: chunk.index === 0 ? previousContext : sliceTailSafe(cleanedText, chunk.start, VOICE_DIRECTOR_CHUNK_CONTEXT_CHARS) };
 
     function request(input: typeof chunkParams, attempt: 'initial' | 'repair' | 'continue', errorReason = '') {
       check(floor, signal);
       const messages = attempt === 'repair' ? buildVoiceDirectorRepairMessages(input, errorReason) : buildVoiceDirectorMessages(input);
-      const llmDetail: DebugLogLlmDetail = { url: pinnedConnection.baseUrl, model: pinnedConnection.model, stream: pinnedConnection.stream,
-        messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
-          ? { ...item, content: '[audio]' } : item) };
+      const taskLabel = label + (attempt === 'repair' ? '（补修）' : attempt === 'continue' ? '（续写）' : '');
+      const llmDetail = createLlmLogDetail(pinnedConnection, messages, taskLabel);
       return logged({ kind: 'llm', llmDetail }, floor, signal, async id => {
         lastLogs.set(chunk.index, { id, llmDetail });
         if (!connectionMatches()) throw abort();
@@ -450,24 +455,19 @@ async function directVoiceScript(floor: Floor, params: Parameters<typeof parseVo
           secret: readVerifiedConnectionSecret(llmSecretKey(pinnedConnection.id), { ...settings, llmConnections: [pinnedConnection] }), signal,
           onPayloadReady(payload, endpoint) {
             check(floor, signal);
-            const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
-            llmDetail.url = sent.custom_url || sent.reverse_proxy || endpoint;
-            llmDetail.model = sent.model ?? pinnedConnection.model;
-            updateDebugLog(id, { llmDetail });
+            logLlmPayload(id, llmDetail, payload, endpoint);
           } });
         check(floor, signal);
-        const raw = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
-        llmDetail.rawResponse = containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw);
-        updateDebugLog(id, { httpStatus: result.httpStatus, llmDetail });
+        logLlmResponse(id, llmDetail, result);
         let parsed: VoiceDirectorParseResult;
         try {
           const { thinkContent } = stripThinkBlocks(result.text);
-          llmDetail.thinkContent = containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent);
+          updateLlmLog(id, { thinkContent: containsInlineAudio(thinkContent) ? '[audio]' : sanitizeDebugText(thinkContent, id) });
           parsed = parseVoiceDirectorOutput(result.text, { ...input,
             restoreUncoveredTail: attempt === 'repair', partialRecovery: attempt === 'continue' });
         } catch (error) {
           if (error instanceof BackendError || cancelled(error)) throw error;
-          throw new DirectorProtocolError(errorText(error), { cause: error });
+          throw new DirectorProtocolError(errorText(error, id), { cause: error });
         }
         const { warnings, truncated, coveredEndOffset, restoredCount, script } = parsed;
         if (attempt === 'continue' && !coveredEndOffset) throw new DirectorProtocolError('语音导演续写未定位到剩余正文');
@@ -481,7 +481,7 @@ async function directVoiceScript(floor: Floor, params: Parameters<typeof parseVo
           restoredCount > 0 && `已用规则补齐 ${restoredCount} 句`,
         ].filter(Boolean);
         if (notes.length) llmDetail.warning = notes.join('；');
-        llmDetail.parsedDraft = containsInlineAudio(JSON.stringify(script)) ? '[audio]' : script;
+        updateLlmLog(id, { warning: llmDetail.warning, parsedDraft: containsInlineAudio(JSON.stringify(script)) ? '[audio]' : script });
         return { script, degraded, coveredEndOffset, remaining };
       });
     }
@@ -720,18 +720,18 @@ interface SpeechRequest {
 }
 type TtsDetail = NonNullable<DebugLogEntry['ttsDetail']>;
 async function synthesize<T>(target: Target, request: SpeechRequest, signal: AbortSignal,
-  consume: (result: SynthesizeSpeechResult, detail: TtsDetail) => Promise<T>): Promise<T> {
+  consume: (result: SynthesizeSpeechResult, detail: TtsDetail, logId: string) => Promise<T>): Promise<T> {
   const { profile, segmentId, text, emotion } = request;
   const connection = getProfileConnection(profile);
   const secret = readVerifiedConnectionSecret(ttsSecretKey(connection.type, connection.id));
   const ttsDetail: TtsDetail = { profileId: profile.id, backendType: profile.backendType, segmentId, emotion, textLength: text.length };
-  return logged({ kind: 'tts', ttsDetail }, target, signal, async () => {
+  return logged({ kind: 'tts', ttsDetail }, target, signal, async logId => {
     const result = await synthesizeSpeech({ ...request, profile: JSON.parse(JSON.stringify(profile)),
       connection, secret, signal });
     signal.throwIfAborted();
     ttsDetail.extension = result.extension;
     ttsDetail.byteLength = result.bytes.length;
-    return consume(result, ttsDetail);
+    return consume(result, ttsDetail, logId);
   });
 }
 
@@ -769,7 +769,7 @@ function matchesSegmentInput(segment: SpeechSegment, input: SegmentSynthesisInpu
 }
 
 async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegment, input: SegmentSynthesisInput,
-  result: SynthesizeSpeechResult, detail: TtsDetail, signal: AbortSignal): Promise<AudioCandidate> {
+  result: SynthesizeSpeechResult, detail: TtsDetail, signal: AbortSignal, logId: string): Promise<AudioCandidate> {
   if (pendingScriptSaves.get(floor.message)?.replacement) await waitForScriptSave(floor.message, signal);
   if (pendingSegmentSaves.has(segment)) await waitForSegmentSave(segment, signal);
   check(floor, signal, script);
@@ -783,7 +783,7 @@ async function storeAudio(floor: Floor, script: VoiceScript, segment: SpeechSegm
     catch (error) {
       check(floor, signal, script);
       if (policy === 'server' || cancelled(error)) throw error;
-      detail.warning = '服务端上传失败，降级为本地音频缓存：' + errorText(error);
+      detail.warning = '服务端上传失败，降级为本地音频缓存：' + errorText(error, logId);
     }
   }
   if (!path) {
@@ -826,7 +826,7 @@ export async function synthesizeSegmentAudio(messageId: number, swipeId: string,
     return synthesize(floor, {
       ...voice, segmentId, emotion: input.emotion, direction: input.direction, text: input.spokenText,
       expressiveText: input.expressiveText, expressiveDialect: input.expressiveDialect,
-    }, signal, (result, detail) => storeAudio(floor, script, segment, input, result, detail, signal));
+    }, signal, (result, detail, logId) => storeAudio(floor, script, segment, input, result, detail, signal, logId));
   }, options.signal, segmentId);
   if (options.forceRegenerate) {
     const active = currentJob(syntheses, floor, jobKey(floor, 'synthesizing', segmentId));

@@ -1,3 +1,22 @@
+<script lang="ts">
+const openModalStack: symbol[] = [];
+
+function pushOpenModal(id: symbol): void {
+  const idx = openModalStack.indexOf(id);
+  if (idx !== -1) openModalStack.splice(idx, 1);
+  openModalStack.push(id);
+}
+
+function removeOpenModal(id: symbol): void {
+  const idx = openModalStack.indexOf(id);
+  if (idx !== -1) openModalStack.splice(idx, 1);
+}
+
+function isTopmostOpenModal(id: symbol): boolean {
+  return openModalStack[openModalStack.length - 1] === id;
+}
+</script>
+
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, provide, ref, watch } from 'vue';
 import type { InjectionKey } from 'vue';
@@ -6,6 +25,7 @@ import { activeConfirmRef } from './confirmState';
 import SvgIcon from './SvgIcon.vue';
 
 const MODAL_ESCAPE_KEY = Symbol.for('inkframe:modal-escape') as InjectionKey<() => void>;
+const modalId = Symbol('ink-modal');
 
 const props = withDefaults(
   defineProps<{
@@ -41,6 +61,7 @@ function handleEscRequest(): void {
   if (!props.open || !props.closeOnEsc) return;
   // Let an active confirm dialog above this modal handle Escape first.
   if (activeConfirmRef.value) return;
+  if (!isTopmostOpenModal(modalId)) return;
   requestClose();
 }
 
@@ -54,13 +75,16 @@ function handleBackdropClick(event: MouseEvent): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!props.open || !props.closeOnEsc) return;
-  if (event.key !== 'Escape') return;
-  if (isImeComposing(event)) return;
-  if (activeConfirmRef.value) return;
+  if (!props.open || event.key !== 'Escape' || isImeComposing(event) || activeConfirmRef.value) {
+    return;
+  }
+  if (!isTopmostOpenModal(modalId)) return;
   event.preventDefault();
   event.stopPropagation();
-  requestClose();
+  event.stopImmediatePropagation();
+  if (props.closeOnEsc) {
+    requestClose();
+  }
 }
 
 let detachKeyListener: (() => void) | null = null;
@@ -81,15 +105,20 @@ function attachKeyListener(): void {
   };
 }
 
+let unmounted = false;
+
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      pushOpenModal(modalId);
       nextTick(() => {
+        if (!props.open || unmounted) return;
         attachKeyListener();
         panelRef.value?.focus({ preventScroll: true });
       });
     } else {
+      removeOpenModal(modalId);
       detachKeyListener?.();
     }
   },
@@ -97,6 +126,8 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  removeOpenModal(modalId);
   detachKeyListener?.();
 });
 </script>

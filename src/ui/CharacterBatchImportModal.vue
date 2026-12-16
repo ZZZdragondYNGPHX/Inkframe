@@ -36,7 +36,7 @@ import {
   SvgIcon,
   useToast,
 } from './components';
-import { createUid } from './uiState';
+import { createUid, openSettings } from './uiState';
 
 type CharacterScope = 'global' | 'chat';
 type SourceTab = 'st_current' | 'text' | 'fandom';
@@ -91,8 +91,10 @@ let capturedChatGuard: { chatId?: string; metadataRef?: Record<string, unknown> 
 
 // Abort & stale-write control
 let opSeq = 0;
-let fileLoadToken = 0;
+let fileSessionToken = 0;
+let fileReadQueue: Promise<void> = Promise.resolve();
 let activeAbort: AbortController | null = null;
+const pendingFileReads = ref(0);
 
 // Step 1A: ST Current Sources
 const loadingStSources = ref(false);
@@ -110,6 +112,7 @@ const uploadedEntries = ref<StSourceEntry[]>([]);
 const textDefaultQualifier = ref('');
 const textHint = ref('');
 const fileUploadInput = ref<HTMLInputElement | null>(null);
+const isDragOver = ref(false);
 
 // Step 1C: Fandom Quick Build
 const fandomWorkName = ref('');
@@ -119,10 +122,11 @@ const fandomNamesText = ref('');
 const fandomStyleNote = ref('');
 const fandomIncludeDanbooru = ref(true);
 
-// Extraction progress
+// Extraction progress & inline diagnostic error
 const extracting = ref(false);
 const progressDone = ref(0);
 const progressTotal = ref(0);
+const extractError = ref('');
 
 // Step 2: Review & Commit
 const targetScope = ref<CharacterScope>('global');
@@ -158,9 +162,15 @@ function captureLiveChatGuard(): void {
   }
 }
 
+function invalidateFileSession(): void {
+  fileSessionToken += 1;
+  fileReadQueue = Promise.resolve();
+  pendingFileReads.value = 0;
+}
+
 function abortActiveWork(): void {
   opSeq += 1;
-  fileLoadToken += 1;
+  invalidateFileSession();
   if (activeAbort) {
     activeAbort.abort();
     activeAbort = null;
@@ -241,6 +251,7 @@ function resetAllState(): void {
   uploadedEntries.value = [];
   textDefaultQualifier.value = '';
   textHint.value = '';
+  isDragOver.value = false;
   fandomWorkName.value = '';
   fandomQualifier.value = '';
   fandomQualifierTouched.value = false;
@@ -249,6 +260,7 @@ function resetAllState(): void {
   fandomIncludeDanbooru.value = true;
   progressDone.value = 0;
   progressTotal.value = 0;
+  extractError.value = '';
   conflictMode.value = 'fill_empty';
   batchQualifierInput.value = '';
   reviewItems.value = [];
@@ -330,9 +342,11 @@ watch(stSearch, () => {
 });
 
 function switchSourceTab(tab: SourceTab): void {
-  if (extracting.value) return;
-  fileLoadToken += 1;
+  if (extracting.value || tab === sourceTab.value) return;
+  invalidateFileSession();
   visibleSourceCount.value = SOURCE_PAGE_SIZE;
+  isDragOver.value = false;
+  extractError.value = '';
   sourceTab.value = tab;
   if (tab === 'st_current' && stEntries.value.length === 0 && !loadingStSources.value) {
     void loadStSources();
@@ -366,6 +380,16 @@ const selectedStEntries = computed<StSourceEntry[]>(() =>
 const selectedStCharCount = computed<number>(() =>
   selectedStEntries.value.reduce((sum, entry) => sum + entry.charCount, 0),
 );
+
+const estimatedStBatchCount = computed<number>(() =>
+  selectedStCharCount.value > 0 ? Math.max(1, Math.ceil(selectedStCharCount.value / 8000)) : 0,
+);
+
+function formatEntryPreview(content: string): string {
+  const collapsed = content.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed.length > 72 ? `${collapsed.slice(0, 72)}…` : collapsed;
+}
 
 function toggleStEntry(id: string): void {
   const next = new Set(selectedStEntryIds.value);
@@ -409,105 +433,195 @@ function removeUploadedEntry(id: string): void {
   uploadedEntries.value = uploadedEntries.value.filter((entry) => entry.id !== id);
 }
 
+function handleDragOver(): void {
+  if (extracting.value) return;
+  isDragOver.value = true;
+}
+
+function handleDragLeave(event: DragEvent): void {
+  const current = event.currentTarget as HTMLElement | null;
+  const related = event.relatedTarget as Node | null;
+  if (current && related && current.contains(related)) return;
+  isDragOver.value = false;
+}
+
+function handleDropFiles(event: DragEvent): void {
+  isDragOver.value = false;
+  if (extracting.value) return;
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (files.length === 0) return;
+  void processImportFiles(files);
+}
+
+type ImportFileKind = 'png' | 'json' | 'text';
+
+function classifyImportFile(file: File): ImportFileKind | null {
+  const lower = file.name.trim().toLowerCase();
+  const mime = (file.type || '').trim().toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  const ext = dotIdx > 0 ? lower.slice(dotIdx) : '';
+
+  if (ext === '.png') return 'png';
+  if (ext === '.json') return 'json';
+  if (ext === '.txt' || ext === '.md') return 'text';
+  if (ext) return null;
+
+  if (mime === 'image/png') return 'png';
+  if (mime === 'application/json') return 'json';
+  if (mime === 'text/plain' || mime === 'text/markdown') return 'text';
+  return null;
+}
+
 async function handleImportFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
   input.value = '';
-  if (files.length === 0) return;
+  if (extracting.value || files.length === 0) return;
+  await processImportFiles(files);
+}
 
-  const token = ++fileLoadToken;
-  const isStale = () =>
-    token !== fileLoadToken || !props.open || step.value !== 'source' || sourceTab.value !== 'text';
-
-  for (const file of files) {
-    if (isStale()) return;
-    const lower = file.name.toLowerCase();
-    try {
-      if (lower.endsWith('.png') || file.type === 'image/png') {
-        const buffer = await file.arrayBuffer();
-        if (isStale()) return;
-        const entries = parseCharaPngMetadata(new Uint8Array(buffer), file.name);
-        if (isStale()) return;
-        uploadedEntries.value = [...uploadedEntries.value, ...entries];
-        if (!textDefaultQualifier.value && entries[0]?.sourceName) {
-          textDefaultQualifier.value = normalizeCharacterQualifier(
-            entries[0].sourceName.replace(/\.png$/i, ''),
-          );
-        }
-        toast.success(`已解析 PNG 角色卡「${file.name}」（${entries.length} 条资料）`);
-      } else if (lower.endsWith('.json') || file.type === 'application/json') {
-        const raw = await file.text();
-        if (isStale()) return;
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(raw);
-        } catch {
-          throw new Error('JSON 格式无效');
-        }
-        if (
-          parsedJson &&
-          typeof parsedJson === 'object' &&
-          !Array.isArray(parsedJson) &&
-          (parsedJson as Record<string, unknown>).format === 'sceneweave-characters'
-        ) {
-          const packCandidates = parseCharacterPack(raw);
-          if (isStale()) return;
-          if (packCandidates.length === 0) {
-            toast.warning('角色包中没有可导入的角色');
-            return;
-          }
-          reviewItems.value = candidatesToReviewItems(packCandidates);
-          reviewVisibleCount.value = REVIEW_PAGE_SIZE;
-          step.value = 'review';
-          toast.info(`已识别为 SceneWeave 角色包（${packCandidates.length} 人），已进入核对步骤`);
-          return;
-        }
-        const entries = parseWorldInfoJsonToEntries(raw, file.name.replace(/\.json$/i, ''));
-        if (isStale()) return;
-        if (entries.length === 0) {
-          toast.warning(`「${file.name}」中未找到可用条目`);
-          continue;
-        }
-        uploadedEntries.value = [...uploadedEntries.value, ...entries];
-        if (!textDefaultQualifier.value) {
-          textDefaultQualifier.value = normalizeCharacterQualifier(file.name.replace(/\.json$/i, ''));
-        }
-        toast.success(`已解析「${file.name}」（${entries.length} 条资料）`);
-      } else {
-        const raw = await file.text();
-        if (isStale()) return;
-        const trimmed = raw.trim();
-        if (!trimmed) {
-          toast.warning(`文件「${file.name}」为空`);
-          continue;
-        }
-        uploadedEntries.value = [
-          ...uploadedEntries.value,
-          {
-            id: createUid('txt'),
-            sourceType: 'world_info',
-            sourceName: file.name,
-            title: file.name,
-            keys: [],
-            content: trimmed,
-            charCount: trimmed.length,
-            recommended: true,
-          },
-        ];
-        toast.success(`已载入文本文件「${file.name}」`);
-      }
-    } catch (error) {
-      if (isStale()) return;
-      toast.error(`解析「${file.name}」失败：${error instanceof Error ? error.message : String(error)}`);
-    }
+function processImportFiles(files: File[]): Promise<void> {
+  if (
+    files.length === 0 ||
+    extracting.value ||
+    !props.open ||
+    step.value !== 'source' ||
+    sourceTab.value !== 'text'
+  ) {
+    return Promise.resolve();
   }
+
+  const sessionToken = fileSessionToken;
+  const isStale = () =>
+    sessionToken !== fileSessionToken ||
+    extracting.value ||
+    !props.open ||
+    step.value !== 'source' ||
+    sourceTab.value !== 'text';
+
+  let remainingInBatch = files.length;
+  pendingFileReads.value += remainingInBatch;
+
+  const run = async (): Promise<void> => {
+    try {
+      for (const file of files) {
+        if (isStale()) return;
+        try {
+          const fileKind = classifyImportFile(file);
+          if (!fileKind) {
+            toast.warning(`不支持的文件类型「${file.name}」，仅支持 .json / .png / .txt / .md`);
+            continue;
+          }
+          if (fileKind === 'png') {
+            const buffer = await file.arrayBuffer();
+            if (isStale()) return;
+            const entries = parseCharaPngMetadata(new Uint8Array(buffer), file.name);
+            if (isStale()) return;
+            uploadedEntries.value = [...uploadedEntries.value, ...entries];
+            if (!textDefaultQualifier.value && entries[0]?.sourceName) {
+              textDefaultQualifier.value = normalizeCharacterQualifier(
+                entries[0].sourceName.replace(/\.png$/i, ''),
+              );
+            }
+            toast.success(`已解析 PNG 角色卡「${file.name}」（${entries.length} 条资料）`);
+          } else if (fileKind === 'json') {
+            const raw = await file.text();
+            if (isStale()) return;
+            let parsedJson: unknown;
+            try {
+              parsedJson = JSON.parse(raw);
+            } catch {
+              throw new Error('JSON 格式无效');
+            }
+            if (
+              parsedJson &&
+              typeof parsedJson === 'object' &&
+              !Array.isArray(parsedJson) &&
+              (parsedJson as Record<string, unknown>).format === 'sceneweave-characters'
+            ) {
+              if (pendingFileReads.value > 1 || uploadedEntries.value.length > 0) {
+                toast.warning(
+                  `「${file.name}」是 SceneWeave 角色包，请单独导入以免中断同批资料读取`,
+                );
+                continue;
+              }
+              const packCandidates = parseCharacterPack(raw);
+              if (isStale()) return;
+              if (packCandidates.length === 0) {
+                toast.warning('角色包中没有可导入的角色');
+                return;
+              }
+              reviewItems.value = candidatesToReviewItems(packCandidates);
+              reviewVisibleCount.value = REVIEW_PAGE_SIZE;
+              step.value = 'review';
+              toast.info(`已识别为 SceneWeave 角色包（${packCandidates.length} 人），已进入核对步骤`);
+              return;
+            }
+            const entries = parseWorldInfoJsonToEntries(raw, file.name.replace(/\.json$/i, ''));
+            if (isStale()) return;
+            if (entries.length === 0) {
+              toast.warning(`「${file.name}」中未找到可用条目`);
+              continue;
+            }
+            uploadedEntries.value = [...uploadedEntries.value, ...entries];
+            if (!textDefaultQualifier.value) {
+              textDefaultQualifier.value = normalizeCharacterQualifier(file.name.replace(/\.json$/i, ''));
+            }
+            toast.success(`已解析「${file.name}」（${entries.length} 条资料）`);
+          } else {
+            const raw = await file.text();
+            if (isStale()) return;
+            const trimmed = raw.trim();
+            if (!trimmed) {
+              toast.warning(`文件「${file.name}」为空`);
+              continue;
+            }
+            uploadedEntries.value = [
+              ...uploadedEntries.value,
+              {
+                id: createUid('txt'),
+                sourceType: 'world_info',
+                sourceName: file.name,
+                title: file.name,
+                keys: [],
+                content: trimmed,
+                charCount: trimmed.length,
+                recommended: true,
+              },
+            ];
+            toast.success(`已载入文本文件「${file.name}」`);
+          }
+        } catch (error) {
+          if (isStale()) return;
+          toast.error(`解析「${file.name}」失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          remainingInBatch -= 1;
+          if (sessionToken === fileSessionToken) {
+            pendingFileReads.value = Math.max(0, pendingFileReads.value - 1);
+          }
+        }
+      }
+    } finally {
+      if (remainingInBatch > 0 && sessionToken === fileSessionToken) {
+        pendingFileReads.value = Math.max(0, pendingFileReads.value - remainingInBatch);
+        remainingInBatch = 0;
+      }
+    }
+  };
+
+  const queued = fileReadQueue.then(run, run);
+  fileReadQueue = queued;
+  return queued;
 }
 
 // Fandom parsed list
 const parsedFandomNames = computed<string[]>(() => parseFandomNameList(fandomNamesText.value));
+const fandomPreviewNames = computed<string[]>(() => parsedFandomNames.value.slice(0, 12));
+const fandomOverflowCount = computed<number>(() => Math.max(0, parsedFandomNames.value.length - 12));
+const readingFiles = computed<boolean>(() => pendingFileReads.value > 0);
 
 const canStartExtract = computed<boolean>(() => {
-  if (extracting.value || loadingStSources.value) return false;
+  if (extracting.value || loadingStSources.value || readingFiles.value) return false;
   if (sourceTab.value === 'st_current') return selectedStEntries.value.length > 0;
   if (sourceTab.value === 'text') return uploadedEntries.value.length > 0 || Boolean(pasteText.value.trim());
   return Boolean(fandomWorkName.value.trim()) && parsedFandomNames.value.length > 0;
@@ -520,6 +634,7 @@ async function handleStartExtract(): Promise<void> {
   const controller = new AbortController();
   activeAbort = controller;
   extracting.value = true;
+  extractError.value = '';
   progressDone.value = 0;
   progressTotal.value = 0;
 
@@ -598,7 +713,9 @@ async function handleStartExtract(): Promise<void> {
     ) {
       return;
     }
-    toast.error(`AI 提取失败：${error instanceof Error ? error.message : String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
+    extractError.value = message;
+    toast.error(`AI 提取失败：${message}`);
   } finally {
     if (seq === opSeq) {
       activeAbort = null;
@@ -609,7 +726,13 @@ async function handleStartExtract(): Promise<void> {
 
 function handleCancelExtract(): void {
   abortActiveWork();
+  extractError.value = '';
   toast.info('已取消 AI 提取');
+}
+
+function handleOpenDebugLog(): void {
+  handleClose();
+  openSettings('debug');
 }
 
 // Step 2: Review calculations
@@ -657,14 +780,52 @@ const displayedReviewItems = computed<ReviewItem[]>(() =>
   reviewItems.value.slice(0, reviewVisibleCount.value),
 );
 
+type ReviewStatusKind =
+  | 'unselected'
+  | 'invalid'
+  | 'exact_duplicate'
+  | 'batch_duplicate'
+  | 'same_name_diff_qualifier'
+  | 'new';
+
+function getReviewStatusKind(item: ReviewItem): ReviewStatusKind {
+  if (!item.selected) return 'unselected';
+  if (!normalizeCharacterName(item.name)) return 'invalid';
+  const status = rowConflictMap.value.get(item.uid)?.status;
+  if (status === 'exact_duplicate') return 'exact_duplicate';
+  if (status === 'batch_duplicate') return 'batch_duplicate';
+  if (status === 'same_name_diff_qualifier') return 'same_name_diff_qualifier';
+  return 'new';
+}
+
+function getReviewMonogram(name: string): string {
+  const cleaned = normalizeCharacterName(name) || name.trim();
+  return cleaned ? cleaned.slice(0, 1).toUpperCase() : '角';
+}
+
+function getStaticTraitPreview(item: ReviewItem): string {
+  return item.staticTags.trim() || item.staticNatural.trim();
+}
+
+function hasDefaultDynamic(item: ReviewItem): boolean {
+  return Boolean(item.dynamicTags.trim() || item.dynamicNatural.trim());
+}
+
 function setTargetScope(scope: CharacterScope): void {
+  if (committing.value) return;
   targetScope.value = scope;
   if (scope === 'chat' && !capturedChatGuard.chatId && !capturedChatGuard.metadataRef) {
     captureLiveChatGuard();
   }
 }
 
+function setConflictMode(mode: CharacterImportConflictMode): void {
+  if (committing.value) return;
+  conflictMode.value = mode;
+}
+
 function applyBatchQualifier(): void {
+  if (committing.value) return;
   const normalized = normalizeCharacterQualifier(batchQualifierInput.value);
   batchQualifierInput.value = normalized;
   for (const item of reviewItems.value) {
@@ -674,9 +835,15 @@ function applyBatchQualifier(): void {
 }
 
 function selectAllReviewItems(selected: boolean): void {
+  if (committing.value) return;
   for (const item of reviewItems.value) {
     item.selected = selected;
   }
+}
+
+function handleBackToSource(): void {
+  if (committing.value) return;
+  step.value = 'source';
 }
 
 async function handleConfirmImport(): Promise<void> {
@@ -686,19 +853,23 @@ async function handleConfirmImport(): Promise<void> {
     toast.warning('请至少勾选 1 位有效角色');
     return;
   }
+  const commitScope = targetScope.value;
+  const commitConflictMode = conflictMode.value;
+  const commitChatGuard = commitScope === 'chat' ? { ...capturedChatGuard } : undefined;
   const seq = ++opSeq;
   committing.value = true;
   try {
     const candidates = chosen.map(reviewItemToCandidate);
     const stats = await commitBatchCharacterImport({
-      scope: targetScope.value,
+      scope: commitScope,
       candidates,
-      conflictMode: conflictMode.value,
-      ...(targetScope.value === 'chat' ? capturedChatGuard : {}),
+      conflictMode: commitConflictMode,
+      ...(commitChatGuard ?? {}),
     });
     if (seq !== opSeq) return;
     toast.success(`已导入：新增 ${stats.added}，更新 ${stats.updated}，跳过 ${stats.skipped}`);
-    emit('imported', { ...stats, scope: targetScope.value });
+    emit('imported', { ...stats, scope: commitScope });
+    committing.value = false;
     emit('update:open', false);
   } catch (error) {
     if (seq !== opSeq) return;
@@ -712,12 +883,14 @@ async function handleConfirmImport(): Promise<void> {
 
 function handleOpenChange(open: boolean): void {
   if (!open) {
+    if (committing.value) return;
     abortActiveWork();
     emit('update:open', false);
   }
 }
 
 function handleClose(): void {
+  if (committing.value) return;
   abortActiveWork();
   emit('update:open', false);
 }
@@ -737,59 +910,117 @@ onBeforeUnmount(() => {
         : '核对角色名与特殊标注（@名#标注），确认后一次性写入名录'
     "
     width="lg"
+    :close-on-backdrop="!committing"
+    :close-on-esc="!committing"
+    :show-close="!committing"
     data-ink-batch-import-modal
     @update:open="handleOpenChange"
   >
+    <!-- Editorial Two-Step Stepper -->
+    <div class="ink-batch-stepper" role="list" aria-label="导入步骤" data-ink-batch-stepper>
+      <div
+        class="ink-batch-step"
+        :class="{
+          'ink-batch-step--active': step === 'source',
+          'ink-batch-step--done': step === 'review',
+        }"
+        role="listitem"
+        :aria-current="step === 'source' ? 'step' : undefined"
+      >
+        <span class="ink-batch-step-num" aria-hidden="true">
+          <SvgIcon v-if="step === 'review'" name="check" :size="11" />
+          <template v-else>01</template>
+        </span>
+        <span class="ink-batch-step-label">{{ openedFromPack ? '角色包来源' : '选择来源' }}</span>
+      </div>
+      <span
+        class="ink-batch-step-line"
+        :class="{ 'ink-batch-step-line--done': step === 'review' }"
+        aria-hidden="true"
+      />
+      <div
+        class="ink-batch-step"
+        :class="{
+          'ink-batch-step--active': step === 'review',
+          'ink-batch-step--pending': step === 'source',
+        }"
+        role="listitem"
+        :aria-current="step === 'review' ? 'step' : undefined"
+      >
+        <span class="ink-batch-step-num" aria-hidden="true">02</span>
+        <span class="ink-batch-step-label">核对入库</span>
+      </div>
+    </div>
+
     <!-- Step 1: Source Selection -->
     <div v-if="step === 'source'" class="ink-batch-import-body" data-ink-batch-step="source">
-      <div class="ink-hub-subnav" role="tablist" aria-label="批量导入来源">
+      <!-- Three-Card Source Switcher -->
+      <div class="ink-batch-source-tabs" role="tablist" aria-label="批量导入来源">
         <button
           type="button"
           role="tab"
-          class="ink-hub-subnav-btn"
-          :class="{ 'ink-hub-subnav-btn--active': sourceTab === 'st_current' }"
+          class="ink-batch-source-tab"
+          :class="{ 'ink-batch-source-tab--active': sourceTab === 'st_current' }"
           :aria-selected="sourceTab === 'st_current' ? 'true' : 'false'"
           data-ink-import-tab="st_current"
           @click="switchSourceTab('st_current')"
         >
-          <SvgIcon name="book" :size="14" />
-          <span>酒馆资料</span>
+          <span class="ink-batch-source-tab-icon" aria-hidden="true">
+            <SvgIcon name="book" :size="15" />
+          </span>
+          <span class="ink-batch-source-tab-text">
+            <span class="ink-batch-source-tab-title">酒馆资料</span>
+            <span class="ink-batch-source-tab-desc">角色卡与绑定世界书</span>
+          </span>
         </button>
+
         <button
           type="button"
           role="tab"
-          class="ink-hub-subnav-btn"
-          :class="{ 'ink-hub-subnav-btn--active': sourceTab === 'text' }"
+          class="ink-batch-source-tab"
+          :class="{ 'ink-batch-source-tab--active': sourceTab === 'text' }"
           :aria-selected="sourceTab === 'text' ? 'true' : 'false'"
           data-ink-import-tab="text"
           @click="switchSourceTab('text')"
         >
-          <SvgIcon name="upload" :size="14" />
-          <span>粘贴 / 上传文件</span>
+          <span class="ink-batch-source-tab-icon" aria-hidden="true">
+            <SvgIcon name="upload" :size="15" />
+          </span>
+          <span class="ink-batch-source-tab-text">
+            <span class="ink-batch-source-tab-title">粘贴 / 上传</span>
+            <span class="ink-batch-source-tab-desc">JSON · PNG · 文本</span>
+          </span>
         </button>
+
         <button
           type="button"
           role="tab"
-          class="ink-hub-subnav-btn"
-          :class="{ 'ink-hub-subnav-btn--active': sourceTab === 'fandom' }"
+          class="ink-batch-source-tab"
+          :class="{ 'ink-batch-source-tab--active': sourceTab === 'fandom' }"
           :aria-selected="sourceTab === 'fandom' ? 'true' : 'false'"
           data-ink-import-tab="fandom"
           @click="switchSourceTab('fandom')"
         >
-          <SvgIcon name="sparkles" :size="14" />
-          <span>同人速建</span>
+          <span class="ink-batch-source-tab-icon" aria-hidden="true">
+            <SvgIcon name="sparkles" :size="15" />
+          </span>
+          <span class="ink-batch-source-tab-text">
+            <span class="ink-batch-source-tab-title">同人速建</span>
+            <span class="ink-batch-source-tab-desc">按作品与名单生成</span>
+          </span>
         </button>
       </div>
 
       <!-- Tab 1A: ST Current Sources -->
       <div v-if="sourceTab === 'st_current'" class="ink-batch-pane" data-ink-import-pane="st_current">
-        <div class="ink-batch-source-toolbar">
+        <!-- Layered Control Bar -->
+        <div class="ink-batch-st-controls">
           <div class="ink-batch-source-search">
             <InkInput
               v-model="stSearch"
               size="sm"
               type="search"
-              placeholder="筛选条目名称或关键词…"
+              placeholder="筛选条目名称、来源或关键词…"
               data-ink-input="st-source-search"
             >
               <template #prefix>
@@ -797,37 +1028,42 @@ onBeforeUnmount(() => {
               </template>
             </InkInput>
           </div>
-          <div class="ink-batch-source-actions">
-            <InkButton
-              variant="ghost"
-              size="sm"
-              :disabled="loadingStSources || extracting"
-              data-ink-action="st-select-all"
-              @click="selectAllStEntries"
-            >
-              全选
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              :disabled="loadingStSources || extracting"
-              data-ink-action="st-select-recommended"
-              @click="selectRecommendedStEntries"
-            >
-              仅选推荐
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              :disabled="loadingStSources || extracting"
-              data-ink-action="st-select-clear"
-              @click="clearStEntriesSelection"
-            >
-              清空
-            </InkButton>
+
+          <div class="ink-batch-st-actionbar">
+            <div class="ink-batch-pill-group">
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="loadingStSources || extracting"
+                data-ink-action="st-select-all"
+                @click="selectAllStEntries"
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="loadingStSources || extracting"
+                data-ink-action="st-select-recommended"
+                @click="selectRecommendedStEntries"
+              >
+                仅选推荐
+              </button>
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="loadingStSources || extracting"
+                data-ink-action="st-select-clear"
+                @click="clearStEntriesSelection"
+              >
+                清空
+              </button>
+            </div>
+
             <InkButton
               variant="secondary"
               size="sm"
+              class="ink-batch-compact-btn"
               :loading="loadingStSources"
               :disabled="extracting"
               data-ink-action="refresh-st-sources"
@@ -839,18 +1075,41 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="stWarnings.length > 0" class="ink-quick-avatar-notice" role="status" data-ink-st-warnings>
-          <SvgIcon name="alert" :size="14" />
-          <div>
+        <!-- Meter Strip -->
+        <div class="ink-batch-meter-strip" data-ink-st-meter>
+          <span class="ink-batch-meter-chip ink-batch-meter-chip--accent">
+            已选 {{ selectedStEntries.length }} / {{ stEntries.length }} 条
+          </span>
+          <span class="ink-batch-meter-chip">
+            约 {{ selectedStCharCount.toLocaleString() }} 字
+          </span>
+          <span v-if="estimatedStBatchCount > 0" class="ink-batch-meter-chip">
+            约 {{ estimatedStBatchCount }} 批
+          </span>
+        </div>
+
+        <div v-if="stWarnings.length > 0" class="ink-callout ink-callout--warning" role="status" data-ink-st-warnings>
+          <SvgIcon name="alert" :size="14" class="ink-callout-icon" />
+          <div class="ink-callout-body">
             <div v-for="(warn, idx) in stWarnings" :key="idx">{{ warn }}</div>
           </div>
         </div>
 
-        <div v-if="loadingStSources" class="ink-batch-empty">
-          正在读取当前酒馆角色卡与绑定世界书…
+        <div v-if="loadingStSources" class="ink-batch-empty-box">
+          <span class="ink-batch-empty-badge" aria-hidden="true">
+            <SvgIcon name="refresh" :size="18" />
+          </span>
+          <span class="ink-batch-empty-title">正在读取酒馆资料…</span>
+          <span class="ink-batch-empty-desc">正在整理当前角色卡与绑定世界书条目</span>
         </div>
-        <div v-else-if="stEntries.length === 0" class="ink-batch-empty">
-          当前聊天未读取到可用角色卡或世界书条目，可切换到「粘贴 / 上传文件」或「同人速建」。
+        <div v-else-if="stEntries.length === 0" class="ink-batch-empty-box">
+          <span class="ink-batch-empty-badge" aria-hidden="true">
+            <SvgIcon name="book" :size="18" />
+          </span>
+          <span class="ink-batch-empty-title">未读取到酒馆角色卡或世界书</span>
+          <span class="ink-batch-empty-desc">
+            当前聊天暂无可用条目，可切换到「粘贴 / 上传」或「同人速建」继续导入
+          </span>
         </div>
         <div v-else class="ink-batch-entry-list" data-ink-st-entry-list>
           <label
@@ -869,14 +1128,19 @@ onBeforeUnmount(() => {
             />
             <div class="ink-batch-entry-main">
               <div class="ink-batch-entry-title-line">
-                <span class="ink-batch-entry-title">{{ entry.title }}</span>
-                <span class="ink-meta-tag">{{ SOURCE_TYPE_LABELS[entry.sourceType] }}</span>
-                <span v-if="entry.recommended" class="ink-meta-tag ink-meta-tag--accent">推荐</span>
-                <span class="ink-meta-tag ink-meta-tag--mono">{{ entry.charCount }} 字</span>
+                <div class="ink-batch-entry-title-group">
+                  <span class="ink-batch-entry-title">{{ entry.title }}</span>
+                  <span class="ink-meta-tag">{{ SOURCE_TYPE_LABELS[entry.sourceType] }}</span>
+                  <span v-if="entry.recommended" class="ink-meta-tag ink-meta-tag--accent">推荐</span>
+                </div>
+                <span class="ink-batch-entry-chars">{{ entry.charCount }} 字</span>
               </div>
               <div class="ink-batch-entry-meta">
                 <span>{{ entry.sourceName }}</span>
                 <span v-if="entry.keys.length > 0">· 关键词：{{ entry.keys.slice(0, 5).join('、') }}</span>
+              </div>
+              <div v-if="formatEntryPreview(entry.content)" class="ink-batch-entry-preview">
+                {{ formatEntryPreview(entry.content) }}
               </div>
             </div>
           </label>
@@ -893,75 +1157,116 @@ onBeforeUnmount(() => {
           </InkButton>
         </div>
 
-        <div class="ink-batch-stats-line">
-          <span>已选 {{ selectedStEntries.length }} / {{ stEntries.length }} 条</span>
-          <span>· 约 {{ selectedStCharCount }} 字符</span>
-        </div>
-
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="stDefaultQualifier"
-            size="sm"
-            label="默认特殊标注（可选，防重名与分组）"
-            placeholder="例如：作品名 / 世界观名（可留空）"
-            :disabled="extracting"
-            data-ink-input="import-default-qualifier"
-          />
-          <InkInput
-            v-model="stHint"
-            size="sm"
-            label="补充提取提示（可选）"
-            placeholder="例如：仅提取主要出场角色，保留原作服装"
-            :disabled="extracting"
-            data-ink-input="import-extract-hint"
-          />
+        <!-- Inset Extraction Options Panel -->
+        <div class="ink-batch-options-card">
+          <div class="ink-batch-options-head">
+            <SvgIcon name="sliders" :size="13" />
+            <span>提取选项（可选）</span>
+          </div>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="stDefaultQualifier"
+              size="sm"
+              label="默认特殊标注（防重名与分组）"
+              placeholder="例如：作品名 / 世界观名（可留空）"
+              :disabled="extracting"
+              data-ink-input="import-default-qualifier"
+            />
+            <InkInput
+              v-model="stHint"
+              size="sm"
+              label="补充提取提示"
+              placeholder="例如：仅提取主要出场角色，保留原作服装"
+              :disabled="extracting"
+              data-ink-input="import-extract-hint"
+            />
+          </div>
         </div>
       </div>
 
       <!-- Tab 1B: Paste / Upload Files -->
       <div v-else-if="sourceTab === 'text'" class="ink-batch-pane" data-ink-import-pane="text">
-        <div class="ink-batch-upload-bar">
+        <!-- Tactile Dropzone Card -->
+        <div
+          class="ink-batch-dropzone"
+          :class="{
+            'ink-batch-dropzone--dragover': isDragOver,
+            'ink-batch-dropzone--disabled': extracting,
+          }"
+          @dragover.prevent="handleDragOver"
+          @dragleave="handleDragLeave"
+          @drop.prevent="handleDropFiles"
+        >
+          <span class="ink-batch-dropzone-badge" aria-hidden="true">
+            <SvgIcon name="upload" :size="18" />
+          </span>
+          <div class="ink-batch-dropzone-copy">
+            <span class="ink-batch-dropzone-title">拖拽文件到此处，或点击上传资料</span>
+            <div class="ink-batch-dropzone-tags">
+              <span class="ink-batch-format-tag">JSON</span>
+              <span class="ink-batch-format-tag">PNG</span>
+              <span class="ink-batch-format-tag">TXT</span>
+              <span class="ink-batch-format-tag">MD</span>
+              <span class="ink-batch-meter-chip">
+                总计约 {{ totalTextSourceChars.toLocaleString() }} 字
+              </span>
+              <span
+                v-if="readingFiles"
+                class="ink-batch-meter-chip ink-batch-meter-chip--accent"
+                data-ink-reading-files
+              >
+                正在读取文件…
+              </span>
+            </div>
+          </div>
           <InkButton
             variant="secondary"
             size="sm"
+            class="ink-batch-compact-btn"
             :disabled="extracting"
             data-ink-action="upload-import-file"
             @click="fileUploadInput?.click()"
           >
             <SvgIcon name="upload" :size="13" />
-            <span>上传文件（.json / .png / .txt / .md）</span>
+            <span>选择文件</span>
           </InkButton>
           <input
             ref="fileUploadInput"
             type="file"
             multiple
+            :disabled="extracting"
+            tabindex="-1"
             accept=".json,.png,.txt,.md,application/json,image/png,text/plain,text/markdown"
             class="ink-sr-file-input"
             data-ink-input="import-file-input"
             @change="handleImportFileChange"
           />
-          <span class="ink-field-hint">
-            支持世界书/角色卡 JSON、酒馆角色卡 PNG 与纯文本设定；总计约 {{ totalTextSourceChars }} 字符
-          </span>
         </div>
 
-        <div v-if="uploadedEntries.length > 0" class="ink-batch-uploaded-chips" data-ink-uploaded-entries>
-          <span
-            v-for="entry in displayedUploadedEntries"
-            :key="entry.id"
-            class="ink-char-chip ink-char-chip--active"
-          >
-            <span>{{ entry.title }} ({{ entry.charCount }}字)</span>
-            <button
-              type="button"
-              class="ink-batch-chip-remove"
-              aria-label="移除该资料"
-              :disabled="extracting"
-              @click="removeUploadedEntry(entry.id)"
+        <div v-if="uploadedEntries.length > 0" class="ink-batch-uploaded-tray" data-ink-uploaded-entries>
+          <div class="ink-batch-uploaded-tray-head">
+            <span>已载入资料（{{ uploadedEntries.length }} 份）</span>
+            <span class="ink-batch-meter-chip">{{ uploadedCharCount.toLocaleString() }} 字</span>
+          </div>
+          <div class="ink-batch-uploaded-chips">
+            <span
+              v-for="entry in displayedUploadedEntries"
+              :key="entry.id"
+              class="ink-batch-uploaded-pill"
             >
-              <SvgIcon name="close" :size="11" />
-            </button>
-          </span>
+              <span class="ink-batch-uploaded-pill-title">{{ entry.title }}</span>
+              <span class="ink-batch-uploaded-pill-chars">{{ entry.charCount }}字</span>
+              <button
+                type="button"
+                class="ink-batch-chip-remove"
+                aria-label="移除该资料"
+                :disabled="extracting"
+                @click="removeUploadedEntry(entry.id)"
+              >
+                <SvgIcon name="close" :size="11" />
+              </button>
+            </span>
+          </div>
         </div>
 
         <div v-if="remainingUploadedEntryCount > 0" class="ink-char-load-more">
@@ -984,23 +1289,30 @@ onBeforeUnmount(() => {
           data-ink-input="import-paste-text"
         />
 
-        <div class="ink-editor-grid ink-editor-grid--2">
-          <InkInput
-            v-model="textDefaultQualifier"
-            size="sm"
-            label="默认特殊标注（可选）"
-            placeholder="例如：原神 / 原创世界观"
-            :disabled="extracting"
-            data-ink-input="import-text-qualifier"
-          />
-          <InkInput
-            v-model="textHint"
-            size="sm"
-            label="补充提取提示（可选）"
-            placeholder="例如：忽略路人，重点整理常服"
-            :disabled="extracting"
-            data-ink-input="import-text-hint"
-          />
+        <!-- Inset Extraction Options Panel -->
+        <div class="ink-batch-options-card">
+          <div class="ink-batch-options-head">
+            <SvgIcon name="sliders" :size="13" />
+            <span>提取选项（可选）</span>
+          </div>
+          <div class="ink-editor-grid ink-editor-grid--2">
+            <InkInput
+              v-model="textDefaultQualifier"
+              size="sm"
+              label="默认特殊标注"
+              placeholder="例如：原神 / 原创世界观"
+              :disabled="extracting"
+              data-ink-input="import-text-qualifier"
+            />
+            <InkInput
+              v-model="textHint"
+              size="sm"
+              label="补充提取提示"
+              placeholder="例如：忽略路人，重点整理常服"
+              :disabled="extracting"
+              data-ink-input="import-text-hint"
+            />
+          </div>
         </div>
       </div>
 
@@ -1034,6 +1346,25 @@ onBeforeUnmount(() => {
           data-ink-input="fandom-names"
         />
 
+        <!-- Real-Time Parsed Fandom Names Capsule Preview -->
+        <div
+          v-if="parsedFandomNames.length > 0"
+          class="ink-batch-name-preview"
+          data-ink-fandom-name-preview
+        >
+          <span class="ink-batch-name-preview-label">将生成角色：</span>
+          <span
+            v-for="(name, idx) in fandomPreviewNames"
+            :key="`${name}-${idx}`"
+            class="ink-batch-name-pill"
+          >
+            {{ name }}
+          </span>
+          <span v-if="fandomOverflowCount > 0" class="ink-batch-name-pill ink-batch-name-pill--more">
+            +{{ fandomOverflowCount }} 人
+          </span>
+        </div>
+
         <InkInput
           v-model="fandomStyleNote"
           size="sm"
@@ -1054,19 +1385,23 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Progress Bar -->
+      <!-- AI Extraction Progress Card -->
       <div v-if="extracting" class="ink-batch-progress" role="status" data-ink-batch-progress>
         <div class="ink-batch-progress-head">
-          <span>
-            {{
-              progressTotal > 0
-                ? `正在提取第 ${progressDone} / ${progressTotal} 批…`
-                : '正在准备并调用 AI 提取角色…'
-            }}
-          </span>
+          <div class="ink-batch-progress-info">
+            <span class="ink-batch-progress-title">
+              {{
+                progressTotal > 0
+                  ? `正在提取第 ${progressDone} / ${progressTotal} 批…`
+                  : '正在准备并调用 AI 提取角色…'
+              }}
+            </span>
+            <span class="ink-batch-progress-hint">可在调试日志查看完整请求与原始回复</span>
+          </div>
           <InkButton
             variant="ghost"
             size="sm"
+            class="ink-batch-compact-btn"
             data-ink-action="cancel-batch-extract"
             @click="handleCancelExtract"
           >
@@ -1086,113 +1421,171 @@ onBeforeUnmount(() => {
           />
         </div>
       </div>
+
+      <!-- Inline Extraction Error Diagnostic Banner -->
+      <div
+        v-if="extractError && !extracting"
+        class="ink-batch-error-banner"
+        role="alert"
+        data-ink-batch-error
+      >
+        <div class="ink-batch-error-main">
+          <SvgIcon name="alert" :size="15" class="ink-batch-error-icon" />
+          <div class="ink-batch-error-copy">
+            <span class="ink-batch-error-title">AI 提取失败</span>
+            <span class="ink-batch-error-text">{{ extractError }}</span>
+          </div>
+        </div>
+        <div class="ink-batch-error-actions">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            class="ink-batch-compact-btn"
+            data-ink-action="open-debug-log"
+            @click="handleOpenDebugLog"
+          >
+            <SvgIcon name="terminal" :size="13" />
+            <span>查看调试日志</span>
+          </InkButton>
+        </div>
+      </div>
     </div>
 
     <!-- Step 2: Review & Commit -->
     <div v-else class="ink-batch-import-body" data-ink-batch-step="review">
-      <div class="ink-batch-review-controls">
-        <div class="ink-batch-control-group">
-          <span class="ink-field-label">写入作用域</span>
-          <div class="ink-segmented" role="radiogroup" aria-label="目标作用域">
-            <button
-              type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': targetScope === 'chat' }"
-              data-ink-import-scope="chat"
-              @click="setTargetScope('chat')"
+      <!-- Structured Import Config Card -->
+      <div class="ink-batch-config-card">
+        <!-- Top Row: Scope & Conflict Summary -->
+        <div class="ink-batch-config-top">
+          <div class="ink-batch-scope-group">
+            <span class="ink-field-label">写入作用域</span>
+            <div class="ink-segmented" role="radiogroup" aria-label="目标作用域">
+              <button
+                type="button"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': targetScope === 'chat' }"
+                :disabled="committing"
+                data-ink-import-scope="chat"
+                @click="setTargetScope('chat')"
+              >
+                当前聊天
+              </button>
+              <button
+                type="button"
+                class="ink-segmented-btn"
+                :class="{ 'ink-segmented-btn--active': targetScope === 'global' }"
+                :disabled="committing"
+                data-ink-import-scope="global"
+                @click="setTargetScope('global')"
+              >
+                全局
+              </button>
+            </div>
+          </div>
+
+          <div class="ink-batch-conflict-summary" data-ink-import-conflict-summary>
+            <span class="ink-badge ink-badge--success" data-ink-conflict-count="new">
+              新增 {{ conflictSummary.added }}
+            </span>
+            <span class="ink-badge ink-badge--warning" data-ink-conflict-count="exact_duplicate">
+              与库重复 {{ conflictSummary.exactDuplicate }}
+            </span>
+            <span
+              class="ink-badge"
+              :class="conflictSummary.batchDuplicate > 0 ? 'ink-badge--danger' : 'ink-badge--muted'"
+              data-ink-conflict-count="batch_duplicate"
             >
-              当前聊天
-            </button>
-            <button
-              type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': targetScope === 'global' }"
-              data-ink-import-scope="global"
-              @click="setTargetScope('global')"
-            >
-              全局
-            </button>
+              批内重复 {{ conflictSummary.batchDuplicate }}
+            </span>
+            <span class="ink-badge ink-badge--info" data-ink-conflict-count="same_name_diff_qualifier">
+              同名不同标注并存 {{ conflictSummary.sameNameDiffQualifier }}
+            </span>
           </div>
         </div>
 
-        <div class="ink-batch-control-group">
+        <!-- Middle Row: Wrapping Radio Cards for Conflict Strategy -->
+        <div class="ink-batch-config-strategy">
           <span class="ink-field-label">重复冲突策略</span>
-          <div class="ink-segmented" role="radiogroup" aria-label="冲突策略">
+          <div class="ink-batch-strategy-grid" role="radiogroup" aria-label="冲突策略">
             <button
               v-for="mode in CONFLICT_MODES"
               :key="mode.value"
               type="button"
-              class="ink-segmented-btn"
-              :class="{ 'ink-segmented-btn--active': conflictMode === mode.value }"
+              role="radio"
+              class="ink-batch-strategy-option"
+              :class="{ 'ink-batch-strategy-option--active': conflictMode === mode.value }"
+              :aria-checked="conflictMode === mode.value ? 'true' : 'false'"
+              :disabled="committing"
               :data-ink-conflict-mode="mode.value"
-              @click="conflictMode = mode.value"
+              @click="setConflictMode(mode.value)"
             >
               {{ mode.label }}
             </button>
           </div>
         </div>
-      </div>
 
-      <div class="ink-batch-qualifier-bar">
-        <div class="ink-batch-qualifier-input">
-          <InkInput
-            v-model="batchQualifierInput"
-            size="sm"
-            placeholder="统一设置本批特殊标注（留空可清除）"
-            data-ink-input="batch-qualifier"
-          />
+        <!-- Bottom Row: Batch Qualifier & Selection Tools -->
+        <div class="ink-batch-config-tools">
+          <div class="ink-batch-qualifier-group">
+            <div class="ink-batch-qualifier-input">
+              <InkInput
+                v-model="batchQualifierInput"
+                size="sm"
+                placeholder="统一设置本批特殊标注（留空可清除）"
+                :disabled="committing"
+                data-ink-input="batch-qualifier"
+              />
+            </div>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              class="ink-batch-compact-btn"
+              :disabled="committing"
+              data-ink-action="apply-batch-qualifier"
+              @click="applyBatchQualifier"
+            >
+              应用到全部
+            </InkButton>
+          </div>
+
+          <div class="ink-batch-select-tools">
+            <div class="ink-batch-pill-group">
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="committing"
+                data-ink-action="review-select-all"
+                @click="selectAllReviewItems(true)"
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="committing"
+                data-ink-action="review-select-none"
+                @click="selectAllReviewItems(false)"
+              >
+                取消全选
+              </button>
+            </div>
+            <span class="ink-batch-meter-chip ink-batch-meter-chip--accent">
+              已选 {{ selectedReviewItems.length }} / {{ reviewItems.length }} 人
+            </span>
+          </div>
         </div>
-        <InkButton
-          variant="secondary"
-          size="sm"
-          data-ink-action="apply-batch-qualifier"
-          @click="applyBatchQualifier"
-        >
-          应用到全部
-        </InkButton>
-        <InkButton
-          variant="ghost"
-          size="sm"
-          data-ink-action="review-select-all"
-          @click="selectAllReviewItems(true)"
-        >
-          全选
-        </InkButton>
-        <InkButton
-          variant="ghost"
-          size="sm"
-          data-ink-action="review-select-none"
-          @click="selectAllReviewItems(false)"
-        >
-          取消全选
-        </InkButton>
       </div>
 
-      <div class="ink-batch-conflict-summary" data-ink-import-conflict-summary>
-        <span class="ink-badge ink-badge--success" data-ink-conflict-count="new">
-          新增 {{ conflictSummary.added }}
-        </span>
-        <span class="ink-badge ink-badge--warning" data-ink-conflict-count="exact_duplicate">
-          与库重复 {{ conflictSummary.exactDuplicate }}
-        </span>
-        <span
-          class="ink-badge"
-          :class="conflictSummary.batchDuplicate > 0 ? 'ink-badge--danger' : 'ink-badge--muted'"
-          data-ink-conflict-count="batch_duplicate"
-        >
-          批内重复 {{ conflictSummary.batchDuplicate }}
-        </span>
-        <span class="ink-badge ink-badge--info" data-ink-conflict-count="same_name_diff_qualifier">
-          同名不同标注并存 {{ conflictSummary.sameNameDiffQualifier }}
-        </span>
-      </div>
-
+      <!-- Candidate Review Cards -->
       <div class="ink-batch-review-list" data-ink-review-list>
         <div
           v-for="item in displayedReviewItems"
           :key="item.uid"
           class="ink-batch-review-card"
-          :class="{ 'ink-batch-review-card--unchecked': !item.selected }"
+          :class="[
+            `ink-batch-review-card--${getReviewStatusKind(item)}`,
+            { 'ink-batch-review-card--unchecked': !item.selected },
+          ]"
           data-ink-review-item
         >
           <div class="ink-batch-review-head">
@@ -1201,8 +1594,12 @@ onBeforeUnmount(() => {
                 v-model="item.selected"
                 type="checkbox"
                 class="ink-batch-checkbox"
+                :disabled="committing"
                 data-ink-review-checkbox
               />
+              <span class="ink-batch-monogram" aria-hidden="true">
+                {{ getReviewMonogram(item.name) }}
+              </span>
               <span class="ink-batch-review-ref">
                 {{ formatCharacterRef({ name: item.name || '未命名', qualifier: item.qualifier }) }}
               </span>
@@ -1255,6 +1652,8 @@ onBeforeUnmount(() => {
               <InkButton
                 variant="ghost"
                 size="sm"
+                class="ink-batch-compact-btn"
+                :disabled="committing"
                 data-ink-action="toggle-review-traits"
                 @click="item.expanded = !item.expanded"
               >
@@ -1269,12 +1668,31 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- Always-Visible Appearance Preview Strip -->
+          <div class="ink-batch-review-preview" data-ink-review-preview>
+            <span
+              class="ink-batch-review-preview-text"
+              :class="{ 'ink-batch-review-preview-text--empty': !getStaticTraitPreview(item) }"
+            >
+              {{ getStaticTraitPreview(item) || '未提取固定外貌词，可展开微调补充' }}
+            </span>
+            <span
+              v-if="hasDefaultDynamic(item)"
+              class="ink-meta-tag ink-meta-tag--accent"
+              data-ink-review-has-dynamic
+            >
+              含常服
+            </span>
+          </div>
+
+          <!-- Compact 2x2 Info Grid -->
           <div class="ink-batch-review-fields">
             <InkInput
               v-model="item.name"
               size="sm"
               label="角色名"
               placeholder="角色主名"
+              :disabled="committing"
               data-ink-review-name
             />
             <InkInput
@@ -1282,6 +1700,7 @@ onBeforeUnmount(() => {
               size="sm"
               label="特殊标注"
               placeholder="可选，如 原神"
+              :disabled="committing"
               data-ink-review-qualifier
             />
             <InkInput
@@ -1289,6 +1708,7 @@ onBeforeUnmount(() => {
               size="sm"
               label="别名"
               placeholder="逗号分隔"
+              :disabled="committing"
               data-ink-review-aliases
             />
             <InkInput
@@ -1296,36 +1716,48 @@ onBeforeUnmount(() => {
               size="sm"
               label="身份备注"
               placeholder="简短身份定位"
+              :disabled="committing"
               data-ink-review-brief
             />
           </div>
 
+          <!-- Expanded Appearance Tuning Drawer -->
           <div v-if="item.expanded" class="ink-batch-review-traits">
-            <div class="ink-editor-grid ink-editor-grid--2">
-              <InkTextarea
-                v-model="item.staticTags"
-                label="固定外貌（标签）"
-                :rows="2"
-                monospace
-              />
-              <InkTextarea
-                v-model="item.staticNatural"
-                label="固定外貌（自然语言）"
-                :rows="2"
-              />
+            <div class="ink-batch-traits-group">
+              <span class="ink-batch-traits-group-title">固定外貌</span>
+              <div class="ink-editor-grid ink-editor-grid--2">
+                <InkTextarea
+                  v-model="item.staticTags"
+                  label="标签（NAI / Anima）"
+                  :rows="2"
+                  :disabled="committing"
+                  monospace
+                />
+                <InkTextarea
+                  v-model="item.staticNatural"
+                  label="自然语言"
+                  :rows="2"
+                  :disabled="committing"
+                />
+              </div>
             </div>
-            <div class="ink-editor-grid ink-editor-grid--2">
-              <InkTextarea
-                v-model="item.dynamicTags"
-                label="默认常服（标签）"
-                :rows="2"
-                monospace
-              />
-              <InkTextarea
-                v-model="item.dynamicNatural"
-                label="默认常服（自然语言）"
-                :rows="2"
-              />
+            <div class="ink-batch-traits-group">
+              <span class="ink-batch-traits-group-title">默认常服</span>
+              <div class="ink-editor-grid ink-editor-grid--2">
+                <InkTextarea
+                  v-model="item.dynamicTags"
+                  label="标签（NAI / Anima）"
+                  :rows="2"
+                  :disabled="committing"
+                  monospace
+                />
+                <InkTextarea
+                  v-model="item.dynamicNatural"
+                  label="自然语言"
+                  :rows="2"
+                  :disabled="committing"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -1335,6 +1767,8 @@ onBeforeUnmount(() => {
         <InkButton
           variant="secondary"
           size="sm"
+          :disabled="committing"
+          data-ink-action="load-more-review-items"
           @click="reviewVisibleCount += REVIEW_PAGE_SIZE"
         >
           显示更多（剩余 {{ reviewItems.length - reviewVisibleCount }} 人）
@@ -1356,7 +1790,7 @@ onBeforeUnmount(() => {
           @click="handleStartExtract"
         >
           <SvgIcon name="sparkles" :size="13" />
-          <span>{{ sourceTab === 'fandom' ? '开始 AI 生成' : '开始 AI 提取' }}</span>
+          <span>{{ readingFiles ? '正在读取文件…' : sourceTab === 'fandom' ? '开始 AI 生成' : '开始 AI 提取' }}</span>
         </InkButton>
       </template>
 
@@ -1367,7 +1801,7 @@ onBeforeUnmount(() => {
           size="sm"
           :disabled="committing"
           data-ink-action="batch-back-to-source"
-          @click="step = 'source'"
+          @click="handleBackToSource"
         >
           返回上一步
         </InkButton>

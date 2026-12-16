@@ -1,7 +1,7 @@
 import { reactive, toRaw, watch } from 'vue';
 import { NAI_MODEL_IDS } from '../core/types';
 import type { AnnotationImpact, AnnotationTargetKey, BackendType, CandidateLineage, CharacterCard, CritiqueFinding, DebugLogImageDetail,
-  DebugLogLlmDetail, DraftCharacterSlot, GalScenePlan, GenerationParamsSnapshot, MessageInkframeData, ImageCandidate, ImageHistoryEntry, LlmMessage, LlmPromptPreset, ModelProfile, PromptDraft,
+  DebugLogEntry, DebugLogLlmDetail, DraftCharacterSlot, GalScenePlan, GenerationParamsSnapshot, MessageInkframeData, ImageCandidate, ImageHistoryEntry, LlmConnection, LlmMessage, LlmPromptPreset, ModelProfile, PromptDraft,
   SentenceAnnotation, ShotSpec, ShotSubjectLayout, StoryboardPage, StylePreset, SwipeInkframeBucket, TextAnchor, VisualCritique, VisualEvent, VisualReference, VisualState, WorkflowMode } from '../core/types';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { extractBlockAwareDomText } from '../core/domText';
@@ -36,7 +36,8 @@ import { isInkframeData } from '../st/messageData';
 import { addAnnotation, appendCandidate, appendLedgerNode, ensureMessageUid, ensureSwipeUid, getMessageBucket, getMessageInkframe,
   getSwipeId, reindexBucketsAfterSwipeDelete, removeAnnotation, removeLedgerEvent, removeStoryboardPage, saveMessageData,
   selectCandidate, setCandidateCritique, setMessageGalPlan, setSceneAnchorImage, upsertStoryboardPage } from '../st/storage';
-import { assertNoInlineAudio, isServerImagePath, uploadImage } from '../st/files';
+import { assertNoInlineAudio, containsInlineAudio, isServerImagePath, uploadImage } from '../st/files';
+import { llmResponseForLog } from '../st/llmContent';
 import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
@@ -45,7 +46,7 @@ import { assertNoWorkflowImages, chatSettings, effectiveCharacters, enqueueChatM
   saveChatSettings, saveSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingGalBinding, type PendingImage, type PendingTargetPanel } from './runtime';
-import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
+import { addDebugLog, debugLogs, sanitizeDebugFields, sanitizeDebugText, updateDebugLog } from './debugLog';
 import { imageModelOrWorkflow, imageSecretKey, llmSecretKey, type AvatarImageOptions, type FloorActionHandlers, type FloorAnnotationOptions, type QuickChatCharacterInput, type SaveAvatarOptions } from './pipelineContract';
 
 const imageGenerators = { nai: generateNaiImage, comfyui: generateComfyImage, openai: generateOpenAiImage };
@@ -468,17 +469,60 @@ function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): 
 }
 const autoGenerate = () => chatSettings.autoGenerateOverride ?? settings.autoGenerateAfterPrompt;
 const autoSelect = () => chatSettings.autoSelectOverride ?? settings.autoSelectOnAssistantMessage;
-function errorInfo(error: unknown) {
-  return { errorSummary: sanitizeDebugText(error instanceof Error ? error.message : String(error)),
+function errorInfo(error: unknown, logId?: string, kind?: DebugLogEntry['kind']) {
+  const raw = error instanceof BackendError ? error.rawDetail ?? error.message : String(error);
+  return { errorSummary: sanitizeDebugText(error instanceof Error ? error.message : String(error), logId),
     ...(error instanceof BackendError && error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}),
-    errorRaw: sanitizeDebugText(error instanceof BackendError ? error.rawDetail ?? error.message : String(error)) };
+    errorRaw: sanitizeDebugText(kind === 'llm' ? llmResponseForLog(raw) : raw, logId) };
+}
+
+export function createLlmLogDetail(connection: LlmConnection, messages: LlmMessage[], taskLabel?: string): DebugLogLlmDetail {
+  const { mode, baseUrl, model, stream, temperature, maxTokens, timeoutMs } = connection;
+  // Snapshot while the request's secrets are still in the vault, before any asynchronous work.
+  return sanitizeDebugFields({
+    url: mode === 'custom' && baseUrl.trim() ? baseUrl.trim() : '/api/backends/chat-completions/generate',
+    model, stream, taskLabel, connectionMode: mode, temperature, maxTokens, timeoutMs, stage: 'request',
+    messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
+      ? { ...item, content: '[audio]' } : item),
+  });
+}
+
+export function updateLlmLog(id: string, fields: Partial<DebugLogLlmDetail> & { messages?: never },
+  status?: Partial<Pick<DebugLogEntry, 'status' | 'durationMs' | 'httpStatus' | 'errorSummary'>>) {
+  // updateDebugLog replaces nested objects. Only sanitize and apply the changed fields here.
+  const current = debugLogs.find(entry => entry.id === id)?.llmDetail;
+  if (!current) return;
+  Object.assign(current, sanitizeDebugFields(fields, id));
+  if (status) updateDebugLog(id, status);
+}
+
+export function logLlmPayload(id: string, detail: DebugLogLlmDetail, payload: unknown, endpoint: string) {
+  const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
+  const url = sent.custom_url || sent.reverse_proxy || endpoint;
+  updateLlmLog(id, { url, model: sent.model ?? detail.model });
+}
+
+export function logLlmResponse(id: string, detail: DebugLogLlmDetail, result: Awaited<ReturnType<typeof generateLlmPrompt>>,
+  sanitize = (raw: string, logId: string) => containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw, logId)) {
+  // Credentials and media can span both SSE frames and provider-native JSON blocks.
+  const raw = llmResponseForLog(result.rawResponse, result.text);
+  detail.stage = 'parse';
+  detail.rawResponseLength = raw.length;
+  detail.rawResponse = sanitize(raw, id);
+  updateLlmLog(id, { stage: detail.stage, rawResponse: detail.rawResponse, rawResponseLength: raw.length },
+    { httpStatus: result.httpStatus });
+}
+
+export function llmErrorCode(error: unknown, stage: DebugLogLlmDetail['stage']) {
+  if (error instanceof BackendError) return error.code;
+  return stage === 'parse' ? 'PARSE_ERROR' : stage === 'validate' ? 'VALIDATION_ERROR' : 'UNKNOWN_ERROR';
 }
 
 async function requestLoggedLlm<T>(location: Location, annotationIds: string[], messages: LlmMessage[], signal: AbortSignal | undefined,
-  parse: (text: string) => T, valid: () => boolean): Promise<T> {
+  parse: (text: string) => T, valid: () => boolean, taskLabel?: string): Promise<T> {
   const connection = settings.llmConnections.find(item => item.id === settings.activeLlmConnectionId);
   if (!connection) throw new Error('请先配置提示词连接');
-  let detail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream, messages };
+  const detail = createLlmLogDetail(connection, messages, taskLabel);
   const started = Date.now();
   const logId = addDebugLog({ kind: 'llm', status: 'running', chatId: location.chatId, messageId: location.messageId,
     swipeId: location.swipeId, annotationIds, llmDetail: detail });
@@ -487,26 +531,27 @@ async function requestLoggedLlm<T>(location: Location, annotationIds: string[], 
     const result = await generateLlmPrompt({ connection: JSON.parse(JSON.stringify(connection)), secret: readVerifiedConnectionSecret(llmSecretKey(connection.id)),
       signal, messages,
       onPayloadReady: (payload, endpoint) => {
+        signal?.throwIfAborted();
         if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-        const sent = payload as { model?: string; reverse_proxy?: string; custom_url?: string };
-        detail = { ...detail, url: sent.custom_url || sent.reverse_proxy || endpoint, model: sent.model ?? connection.model };
-        updateDebugLog(logId, { llmDetail: detail });
+        logLlmPayload(logId, detail, payload, endpoint);
       } });
     signal?.throwIfAborted();
     if (!valid()) throw new DOMException('任务已失效', 'AbortError');
-    // collectLlmSse already joined provider-specific content and reasoning deltas.
-    const rawResponse = /^[ \t]*data:(?!image\/)/im.test(result.rawResponse) ? result.text : result.rawResponse;
-    detail = { ...detail, rawResponse: sanitizeDebugText(rawResponse) };
-    updateDebugLog(logId, { httpStatus: result.httpStatus, llmDetail: detail });
-    detail = { ...detail, thinkContent: stripThinkBlocks(result.text).thinkContent };
-    updateDebugLog(logId, { llmDetail: detail });
+    // Preserve readable text alongside redacted image summaries for visual tasks.
+    logLlmResponse(logId, detail, result, sanitizeDebugText);
+    updateLlmLog(logId, { thinkContent: stripThinkBlocks(result.text).thinkContent });
     const parsed = parse(result.text);
-    updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, llmDetail: { ...detail, parsedDraft: parsed } });
+    updateLlmLog(logId, { parsedDraft: parsed }, { status: 'success', durationMs: Date.now() - started });
     return parsed;
   } catch (error) {
-    const { errorRaw, ...info } = errorInfo(error);
-    updateDebugLog(logId, { status: signal?.aborted || !valid() ? 'cancelled' : 'error',
-      durationMs: Date.now() - started, ...info, llmDetail: { ...detail, errorRaw } });
+    const durationMs = Date.now() - started;
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError') ||
+      (error instanceof BackendError && error.code === 'CANCELLED') || !valid()) {
+      updateDebugLog(logId, { status: 'cancelled', durationMs });
+    } else {
+      const { errorRaw, ...info } = errorInfo(error, logId, 'llm');
+      updateLlmLog(logId, { errorCode: llmErrorCode(error, detail.stage), errorRaw }, { status: 'error', durationMs, ...info });
+    }
     throw error;
   }
 }
@@ -546,7 +591,7 @@ export async function planGalDraftForFloor(floor: GalFloor, timeline: GalFloorTi
   const validReuseIds = new Set(existingIllustrations.map(item => item.annotationId));
   const draft = await requestLoggedLlm(floor, [], messages, signal, text => parseGalPlanResponse(text,
     { profileId, sourceHash: floor.sourceHash, lineCount: timeline.lines.length, maxBeats, validReuseIds }).draft,
-    () => !signal.aborted && isCurrentGalFloor(floor) && sameParent(floor, parent.historyDigest));
+    () => !signal.aborted && isCurrentGalFloor(floor) && sameParent(floor, parent.historyDigest), 'GAL 导演分幕');
   if (!continuityEnabled) delete draft.continuityEvents;
   return { ...draft, parentDigest: parent.historyDigest };
 }
@@ -711,7 +756,7 @@ async function requestPrompt(location: Location, profile: ModelProfile, controll
     previousMessages: location.context.chat?.slice(0, location.messageId), contextPreviousMessages: settings.contextPreviousMessages });
   const items = await requestLoggedLlm(location, annotationIds, messages, controller.signal,
     text => parsePromptResponse(text, { ...options, selectionCount: options.selections?.length, sourceText }).items,
-    () => current(location) && sameParent(location, parentDigest));
+    () => current(location) && sameParent(location, parentDigest), '插画提示词生成');
   return items.map(item => ({ ...item, parentDigest }));
 }
 
@@ -1108,7 +1153,7 @@ async function runComicPlans(messageId: number, selections: PendingSelection[], 
     const cancelled = new Promise<undefined>(resolve => {
       controller.signal.addEventListener('abort', () => resolve(undefined), { once: true });
     });
-    const llmPromise = requestLoggedLlm(location, [], messages, controller.signal, parseComicPlanResponse, valid);
+    const llmPromise = requestLoggedLlm(location, [], messages, controller.signal, parseComicPlanResponse, valid, '分镜漫画规划');
     llmPromise.catch(() => {});
     const plan = await Promise.race([cancelled, llmPromise]);
     if (!plan || !valid()) return;
@@ -1786,7 +1831,7 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
   } catch (error) {
     const cancelled = !valid();
-    const { errorRaw, ...info } = errorInfo(error);
+    const { errorRaw, ...info } = errorInfo(error, logId);
     if (logId) updateDebugLog(logId, { status: cancelled ? 'cancelled' : 'error', durationMs: Date.now() - started, ...info,
       imageDetail: { ...detail!, errorRaw } });
     if (cancelled && signal.aborted && failedPhase === 'saving' && current(location)) {
@@ -1863,7 +1908,7 @@ async function renderStandaloneImage(profileInput: ModelProfile, draft: PromptDr
     updateDebugLog(logId, { status: 'success', durationMs: Date.now() - started, imageDetail: { ...detail, savedPath: path } });
     return { path, entry };
   } catch (error) {
-    const { errorRaw, ...info } = errorInfo(error);
+    const { errorRaw, ...info } = errorInfo(error, logId);
     updateDebugLog(logId, { status: options.signal?.aborted ? 'cancelled' : 'error', durationMs: Date.now() - started, ...info,
       imageDetail: { ...detail, errorRaw } });
     throw error;
@@ -2160,7 +2205,7 @@ export async function runVisionCritiqueForCandidate(messageId: number, swipeId: 
     const predicates = buildCritiquePredicates(annotation, { candidateId });
     const messages = buildVisionCritiqueMessages(toDataUrl(image), annotation, predicates);
     const critique = await requestLoggedLlm(location, [annotationId], messages, signal,
-      text => parseVisionCritiqueResponse(text, candidateId, predicates), valid);
+      text => parseVisionCritiqueResponse(text, candidateId, predicates), valid, '视觉质检');
     if (!valid()) throw new DOMException('质检目标已改变', 'AbortError');
     return (await saveCritique(target, critique, { valid })).critique;
   } finally {

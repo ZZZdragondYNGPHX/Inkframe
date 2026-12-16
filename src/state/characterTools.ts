@@ -1,49 +1,102 @@
 import { toRaw } from 'vue';
 import { BackendQueue } from '../backends/queue';
+import { BackendError } from '../backends/types';
 import { normalizeCharacterName } from '../core/charExpand';
 import { applyCharacterImportPlan, assertCharacterContentSafe, buildCharacterExtractMessages, buildFandomCharacterMessages, buildTraitConvertMessages,
+  CHARACTER_EXTRACT_SYSTEM_PROMPT, CHARACTER_TRAIT_CONVERT_SYSTEM_PROMPT, FANDOM_CHARACTER_SYSTEM_PROMPT,
   chunkSourceTexts, mergeCandidateBatch, parseExtractedCharactersResponse, parseFandomNameList, parseTraitConvertResponse, serializeCharacterPack } from '../core/characterImport';
+import { stripThinkBlocks } from '../core/promptProtocol';
 import type { CharacterCard, CharacterDraftCandidate, CharacterImportConflictMode, LlmMessage } from '../core/types';
 import { getChatId, getStContext } from '../st/context';
-import { assertNoInlineAudio } from '../st/files';
+import { assertNoInlineAudio, containsInlineAudio } from '../st/files';
+import { llmResponseForLog } from '../st/llmContent';
 import { generateLlmPrompt } from '../st/llmProxy';
 import { collectCurrentStCharacterSources, collectRecentChatContextForCharacter } from '../st/worldInfo';
-import { addDebugLog, updateDebugLog } from './debugLog';
+import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
+import { createLlmLogDetail, llmErrorCode, logLlmPayload, logLlmResponse, updateLlmLog } from './pipeline';
 import { llmSecretKey } from './pipelineContract';
-import { assertNoSecrets } from './secrets';
+import { assertNoSecrets, snapshotStoredSecrets } from './secrets';
 import { activeChatIdRef, chatSettings, enqueueChatMetadataTransaction, readVerifiedConnectionSecret, saveChatSettings, saveSettings,
   settings, validateCharacterCardInput, validateChatSettings } from './settings';
 
 const queue = new BackendQueue('character', 2);
 
-async function request<T>(label: string, messages: LlmMessage[], parse: (raw: string) => T, signal?: AbortSignal): Promise<T> {
-  signal?.throwIfAborted();
+function characterConnection() {
   const selected = settings.llmConnections.find(item => item.id === settings.activeLlmConnectionId);
   if (!selected) throw new Error('请先配置提示词连接');
-  const connection = { ...selected };
-  assertNoInlineAudio(connection.model);
-  // Keep private chat, world books, generated text and endpoint credentials out of the debug log.
+  assertNoInlineAudio(selected.model);
+  return { ...selected };
+}
+
+function validateCharacterInput<T extends ProgressOptions>(label: string, system: string, { signal, onProgress, ...input }: T) {
+  signal?.throwIfAborted();
+  function reject(error: unknown, placeholder: string): never {
+    // Never include rejected source material, even if normalization would hide a credential marker.
+    const detail = createLlmLogDetail(characterConnection(), [
+      { role: 'system', content: system }, { role: 'user', content: placeholder },
+    ], label);
+    const errorRaw = sanitizeDebugText(error instanceof Error ? error.message : String(error));
+    addDebugLog({ kind: 'llm', status: 'error', errorSummary: `${label}失败：${errorRaw}`,
+      llmDetail: { ...detail, stage: 'validate', errorCode: 'VALIDATION_ERROR', errorRaw } });
+    throw error;
+  }
+  try { assertNoSecrets(input, snapshotStoredSecrets()); } catch (error) { reject(error, '***'); }
+  try { assertNoInlineAudio(input); } catch (error) { reject(error, '[audio]'); }
+}
+
+async function request<T>(label: string, messages: LlmMessage[], parse: (raw: string) => T, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const connection = characterConnection();
   const job = queue.enqueue(async taskSignal => {
     const started = Date.now();
-    const id = addDebugLog({ kind: 'llm', status: 'running', llmDetail: {
-      url: '/api/backends/chat-completions/generate', model: connection.model, stream: connection.stream,
-      messages: [{ role: 'user', content: label }],
-    } });
+    const detail = createLlmLogDetail(connection, messages, label);
+    detail.stage = 'validate';
+    const id = addDebugLog({ kind: 'llm', status: 'running', llmDetail: detail });
+    const cancel = () => updateDebugLog(id, { status: 'cancelled', durationMs: Date.now() - started });
+    taskSignal.addEventListener('abort', cancel, { once: true });
     try {
       assertNoSecrets(messages);
       assertNoInlineAudio(messages);
+      detail.stage = 'request';
+      updateLlmLog(id, { stage: detail.stage });
       const result = await generateLlmPrompt({ connection, messages, signal: taskSignal,
-        secret: readVerifiedConnectionSecret(llmSecretKey(connection.id), { ...settings, llmConnections: [connection] }) });
+        secret: readVerifiedConnectionSecret(llmSecretKey(connection.id), { ...settings, llmConnections: [connection] }),
+        onPayloadReady(payload, endpoint) {
+          taskSignal.throwIfAborted();
+          logLlmPayload(id, detail, payload, endpoint);
+        } });
       taskSignal.throwIfAborted();
+      logLlmResponse(id, detail, result);
+      const { thinkContent } = stripThinkBlocks(result.text);
+      if (thinkContent && !containsInlineAudio(thinkContent)) {
+        updateLlmLog(id, { thinkContent: sanitizeDebugText(thinkContent, id) });
+      }
       assertNoInlineAudio(result.text);
       const parsed = parse(result.text);
+      detail.stage = 'validate';
       assertCharacterContentSafe(parsed);
-      updateDebugLog(id, { status: 'success', httpStatus: result.httpStatus, durationMs: Date.now() - started });
+      updateLlmLog(id, { stage: detail.stage, parsedDraft: parsed }, { status: 'success', durationMs: Date.now() - started });
       return parsed;
     } catch (error) {
-      updateDebugLog(id, { status: taskSignal.aborted ? 'cancelled' : 'error', durationMs: Date.now() - started,
-        errorSummary: taskSignal.aborted ? undefined : label + '失败' });
+      if (taskSignal.aborted) throw error; // The abort listener already finalized the log, even for a late response.
+      if ((error instanceof Error && error.name === 'AbortError') || (error instanceof BackendError && error.code === 'CANCELLED')) {
+        cancel();
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      const backend = error instanceof BackendError ? error : undefined;
+      const raw = llmResponseForLog(backend?.rawDetail ?? reason);
+      const errorRaw = containsInlineAudio(raw) ? '[audio]' : sanitizeDebugText(raw, id);
+      const httpStatus = backend?.httpStatus;
+      const response = detail.rawResponse === undefined && httpStatus !== undefined && backend?.rawDetail !== undefined
+        ? { rawResponse: errorRaw, rawResponseLength: raw.length } : {};
+      updateLlmLog(id, { ...response, stage: detail.stage, errorCode: llmErrorCode(error, detail.stage), errorRaw }, {
+        status: 'error', durationMs: Date.now() - started, ...(httpStatus !== undefined && { httpStatus }),
+        errorSummary: `${label}失败：${containsInlineAudio(reason) ? '响应含内嵌媒体，已隐藏' : sanitizeDebugText(reason, id)}`,
+      });
       throw error;
+    } finally {
+      taskSignal.removeEventListener('abort', cancel);
     }
   }, { signal });
   try { return await job.promise; }
@@ -65,7 +118,8 @@ async function runBatches(batches: LlmMessage[][], label: string, qualifier: str
   async function worker() {
     while (next < batches.length) {
       const index = next++;
-      results[index] = await request(label, batches[index]!, raw => parseExtractedCharactersResponse(raw, qualifier), controller.signal);
+      const taskLabel = batches.length > 1 ? `${label} · 第 ${index + 1}/${batches.length} 批` : label;
+      results[index] = await request(taskLabel, batches[index]!, raw => parseExtractedCharactersResponse(raw, qualifier), controller.signal);
       controller.signal.throwIfAborted();
       options.onProgress?.(++done, batches.length);
     }
@@ -83,28 +137,33 @@ async function runBatches(batches: LlmMessage[][], label: string, qualifier: str
 export async function extractCharactersFromSources(options: ProgressOptions & {
   entries: Array<{ title: string; content: string }>; defaultQualifier?: string; hint?: string;
 }) {
+  const label = '角色资料提取';
+  validateCharacterInput(label, CHARACTER_EXTRACT_SYSTEM_PROMPT, options);
   const batches = chunkSourceTexts(options.entries).map(chunk => buildCharacterExtractMessages(chunk, options));
-  return runBatches(batches, '角色资料提取', options.defaultQualifier, options);
+  return runBatches(batches, label, options.defaultQualifier, options);
 }
 
 export async function generateFandomCharacters(options: ProgressOptions & Parameters<typeof buildFandomCharacterMessages>[0]) {
+  const label = '同人角色速建';
+  validateCharacterInput(label, FANDOM_CHARACTER_SYSTEM_PROMPT, options);
   const names = parseFandomNameList(options.names.join('\n'));
   const batches: LlmMessage[][] = [];
   for (let i = 0; i < names.length; i += 12) {
     batches.push(buildFandomCharacterMessages({ ...options, names: names.slice(i, i + 12) }));
   }
-  return runBatches(batches, '同人角色速建', options.workName, options);
+  return runBatches(batches, label, options.workName, options);
 }
 
 export async function extractSingleCharacterFromNote(options: {
   description: string; name?: string; qualifier?: string; signal?: AbortSignal;
 }): Promise<CharacterDraftCandidate> {
-  options.signal?.throwIfAborted();
+  const label = '单卡外貌提取';
+  validateCharacterInput(label, CHARACTER_EXTRACT_SYSTEM_PROMPT, options);
   const targetName = normalizeCharacterName(options.name ?? '');
   if (!options.description.trim()) throw new Error('没有可用于提取角色的资料');
   const messages = buildCharacterExtractMessages(options.description, { targetName, defaultQualifier: options.qualifier,
     hint: '仅输出一张角色卡。' });
-  return request('单卡外貌提取', messages, raw => {
+  return request(label, messages, raw => {
     const list = parseExtractedCharactersResponse(raw, options.qualifier);
     const card = targetName ? list.find(item => [item.name, ...item.aliases].some(name =>
       name.toLocaleLowerCase() === targetName.toLocaleLowerCase())) : list[0];
@@ -114,7 +173,9 @@ export async function extractSingleCharacterFromNote(options: {
 }
 
 export async function convertCharacterTraits(options: Parameters<typeof buildTraitConvertMessages>[0] & { signal?: AbortSignal }) {
-  return request('角色外貌转换', buildTraitConvertMessages(options), parseTraitConvertResponse, options.signal);
+  const label = '角色外貌转换';
+  validateCharacterInput(label, CHARACTER_TRAIT_CONVERT_SYSTEM_PROMPT, options);
+  return request(label, buildTraitConvertMessages(options), parseTraitConvertResponse, options.signal);
 }
 
 interface ChatGuard { chatId?: string; metadataRef?: Record<string, unknown> }

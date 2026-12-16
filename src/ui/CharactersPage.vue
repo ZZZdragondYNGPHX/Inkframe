@@ -1575,56 +1575,61 @@ onBeforeUnmount(() => {
 <template>
   <div class="ink-page" data-ink-page="characters">
     <template v-if="!charDraft">
-      <header class="ink-page-header">
+      <header class="ink-page-header ink-char-page-header">
         <div class="ink-page-heading">
           <h2 class="ink-page-title">角色卡</h2>
         </div>
-        <div class="ink-page-actions">
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="open-batch-import"
-            @click="openBatchImportModal"
-          >
-            <SvgIcon name="sparkles" :size="14" />
-            <span>AI 批量导入</span>
-          </InkButton>
-          <InkButton
-            variant="ghost"
-            size="sm"
-            data-ink-action="import-char-pack"
-            @click="packUploadInput?.click()"
-          >
-            <SvgIcon name="upload" :size="14" />
-            <span>导入角色包</span>
-          </InkButton>
-          <input
-            ref="packUploadInput"
-            type="file"
-            accept=".json,application/json"
-            class="ink-sr-file-input"
-            data-ink-input="char-pack-file"
-            @change="handlePackFileChange"
-          />
-          <InkButton
-            variant="ghost"
-            size="sm"
-            :disabled="currentList.length === 0"
-            data-ink-action="export-char-pack"
-            @click="handleExportCharacterPack"
-          >
-            <SvgIcon name="download" :size="14" />
-            <span>导出角色包</span>
-          </InkButton>
-          <InkButton
-            variant="primary"
-            size="sm"
-            data-ink-action="add-character"
-            @click="startCreateCharacter"
-          >
-            <SvgIcon name="plus" :size="14" />
-            <span>新建角色</span>
-          </InkButton>
+        <div class="ink-page-actions ink-char-page-actions">
+          <div class="ink-char-pack-tools">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              data-ink-action="import-char-pack"
+              @click="packUploadInput?.click()"
+            >
+              <SvgIcon name="upload" :size="13" />
+              <span>导入角色包</span>
+            </InkButton>
+            <input
+              ref="packUploadInput"
+              type="file"
+              accept=".json,application/json"
+              class="ink-sr-file-input"
+              data-ink-input="char-pack-file"
+              @change="handlePackFileChange"
+            />
+            <InkButton
+              variant="ghost"
+              size="sm"
+              :disabled="currentList.length === 0"
+              data-ink-action="export-char-pack"
+              @click="handleExportCharacterPack"
+            >
+              <SvgIcon name="download" :size="13" />
+              <span>导出角色包</span>
+            </InkButton>
+          </div>
+          <div class="ink-char-primary-actions">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              class="ink-char-ai-entry-btn"
+              data-ink-action="open-batch-import"
+              @click="openBatchImportModal"
+            >
+              <SvgIcon name="sparkles" :size="14" />
+              <span>AI 批量导入</span>
+            </InkButton>
+            <InkButton
+              variant="primary"
+              size="sm"
+              data-ink-action="add-character"
+              @click="startCreateCharacter"
+            >
+              <SvgIcon name="plus" :size="14" />
+              <span>新建角色</span>
+            </InkButton>
+          </div>
         </div>
       </header>
 
@@ -1965,31 +1970,39 @@ onBeforeUnmount(() => {
 
       <!-- Tab 1: Appearance & Profile -->
       <template v-if="editorTab === 'appearance'">
-        <!-- Compact AI One-Line Fill Strip -->
+        <!-- Editorial AI Quick-Fill Card -->
         <div class="ink-char-ai-fill" data-ink-char-ai-fill>
-          <div class="ink-char-ai-fill-input">
-            <InkInput
-              v-model="aiFillInput"
-              size="sm"
-              placeholder="贴入中文外貌设定、角色卡片段或「作品名 角色名」，一键 AI 拆填…"
-              :disabled="aiFilling"
-              data-ink-input="char-ai-fill-input"
-              @enter="handleAiFillCharacter"
-            >
-              <template #prefix>
-                <SvgIcon name="wand" :size="13" />
-              </template>
-            </InkInput>
+          <div class="ink-char-ai-fill-head">
+            <span class="ink-char-ai-badge" aria-hidden="true">
+              <SvgIcon name="wand" :size="13" />
+            </span>
+            <div class="ink-char-ai-fill-copy">
+              <span class="ink-char-ai-fill-title">AI 设定速填</span>
+              <span class="ink-char-ai-fill-hint">贴入中文外貌、角色卡片段或「作品名 角色名」，一键拆填档案</span>
+            </div>
           </div>
-          <InkButton
-            :variant="aiFilling ? 'danger' : 'secondary'"
-            size="sm"
-            data-ink-action="char-ai-fill"
-            @click="handleAiFillCharacter"
-          >
-            <SvgIcon :name="aiFilling ? 'close' : 'sparkles'" :size="13" />
-            <span>{{ aiFilling ? '取消拆填' : 'AI 拆填' }}</span>
-          </InkButton>
+          <div class="ink-char-ai-fill-row">
+            <div class="ink-char-ai-fill-input">
+              <InkInput
+                v-model="aiFillInput"
+                size="sm"
+                placeholder="例如：葬送的芙莉莲 芙莉莲，或直接粘贴角色外貌设定…"
+                :disabled="aiFilling"
+                data-ink-input="char-ai-fill-input"
+                @enter="handleAiFillCharacter"
+              />
+            </div>
+            <InkButton
+              :variant="aiFilling ? 'danger' : 'secondary'"
+              size="sm"
+              class="ink-char-ai-fill-btn"
+              data-ink-action="char-ai-fill"
+              @click="handleAiFillCharacter"
+            >
+              <SvgIcon :name="aiFilling ? 'close' : 'sparkles'" :size="13" />
+              <span>{{ aiFilling ? '取消拆填' : 'AI 拆填' }}</span>
+            </InkButton>
+          </div>
         </div>
 
         <!-- Compact 2-Column Avatar + Reference Image Media Pair -->
