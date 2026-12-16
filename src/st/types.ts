@@ -37,13 +37,25 @@ export interface STAccountStorage {
   removeItem?(key: string): void;
 }
 
+export interface STCharacter {
+  avatar?: string;
+  name?: string;
+  description?: string;
+  personality?: string;
+  scenario?: string;
+  first_mes?: string;
+  data?: Record<string, unknown> & { extensions?: { world?: string; [key: string]: unknown } };
+}
+
 export interface STContext {
   accountStorage?: STAccountStorage;
   chat?: STMessage[];
   chatId?: string;
   characterId?: number | string;
   groupId?: string | null;
-  characters?: Array<{ avatar?: string; name?: string }>;
+  readonly characters?: STCharacter[];
+  readonly groups?: Array<{ id: string | number; name?: string; members?: string[] }>;
+  readonly world_names?: string[];
   streamingProcessor?: STStreamingProcessor | null;
   getCurrentChatId?: () => string | undefined;
   extensionSettings: Record<string, unknown>;

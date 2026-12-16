@@ -5,7 +5,8 @@ import type { AnnotationImpact, AnnotationTargetKey, BackendType, CandidateLinea
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { extractBlockAwareDomText } from '../core/domText';
 import { cleanMessageText, resolveCleanedQuoteRange } from '../core/textCleaner';
-import { expandCharacter, expandCharacterSlot, findCharacter, joinPromptParts, mergeCharacterCards } from '../core/charExpand';
+import { characterIdentityKey, expandCharacter, expandCharacterSlot, findCharacter, formatCharacterRef, joinPromptParts,
+  normalizeCharacterName, normalizeCharacterQualifier } from '../core/charExpand';
 import { analyzeBranchImpact, computeMessageSourceHash, createLedgerNode, createManualFactEvent, isVisibleMessage, normalizeCharacterEntityId,
   normalizeObjectEntityId, replayVisualStateUpTo, resolveVisibleAnchor, snapshotUsedFacts } from '../core/continuity';
 import { buildCritiquePredicates, buildSurgicalRepairPlan, buildVisionCritiqueMessages, computeCritiqueMetrics,
@@ -35,7 +36,7 @@ import { generateLlmPrompt } from '../st/llmProxy';
 import type { SwipeDeletedEvent } from '../st/events';
 import { enterAnnotationMode } from '../annotation/mode';
 import type { PendingSelection } from '../annotation/types';
-import { assertNoWorkflowImages, chatSettings, enqueueChatMetadataTransaction, readVerifiedConnectionSecret,
+import { assertNoWorkflowImages, chatSettings, effectiveCharacters, enqueueChatMetadataTransaction, readVerifiedConnectionSecret,
   saveChatSettings, saveSettings, settings } from './settings';
 import { recordImageHistory } from './imageHistory';
 import { beginRuntime, cancelRuntime, clearPendingRuntime, finishRuntime, isCurrentRun, runtimeEntries, runtimeKey, transitionRuntime, updateRuntime, type PendingImage, type PendingTargetPanel } from './runtime';
@@ -60,7 +61,7 @@ export function notifyFloorRefresh(messageId?: number): void { for (const listen
 export function isContinuityEnabled(): boolean {
   return chatSettings.continuityOverride ?? settings.continuityEnabled ?? true;
 }
-const branchOptions = () => ({ characters: mergeCharacterCards(settings.globalCharacters, chatSettings.characters),
+const branchOptions = () => ({ characters: effectiveCharacters.value,
   textCleaning: settings.textCleaning });
 const activeChat = () => typeof window === 'undefined' ? undefined : tryGetStContext()?.chat;
 export const branchImpacts = reactive(new Map<string, AnnotationImpact>());
@@ -272,11 +273,15 @@ function appendEvents(location: Location, events: VisualEvent[], parentDigest: s
 function protocolEvent(event: ContinuityProtocolEvent, cards: CharacterCard[], effectiveOffset: number, evidenceQuote: string): VisualEvent {
   const { entity, operation, category, field, value, targetEntity } = event;
   const scene = entity === 'scene', object = entity.startsWith('obj:');
-  const entityId = scene ? 'scene' : object ? normalizeObjectEntityId(entity) : normalizeCharacterEntityId(entity, cards);
-  const entityLabel = scene ? '场景' : object ? entity.slice(4).trim() : findCharacter(cards, entity)?.name ?? entity.slice(1);
+  const matched = !scene && !object ? findCharacter(cards, entity) : undefined;
+  const target = targetEntity ? findCharacter(cards, targetEntity) : undefined;
+  const entityId = scene ? 'scene' : object ? normalizeObjectEntityId(entity)
+    : matched ? 'char:' + matched.id : normalizeCharacterEntityId(entity);
+  // Keep the qualifier in the fallback label so a disabled group cannot be rebound by bare name on replay.
+  const entityLabel = scene ? '场景' : object ? entity.slice(4).trim() : matched ? formatCharacterRef(matched).slice(1) : entity.slice(1);
   return { id: crypto.randomUUID(), operation, entityId, entityLabel, category, field, value,
-    targetEntityId: targetEntity && normalizeCharacterEntityId(targetEntity, cards),
-    targetEntityLabel: targetEntity && (findCharacter(cards, targetEntity)?.name ?? targetEntity.replace(/^@/, '')),
+    targetEntityId: target ? 'char:' + target.id : targetEntity && normalizeCharacterEntityId(targetEntity, cards),
+    targetEntityLabel: target ? formatCharacterRef(target).slice(1) : targetEntity?.replace(/^[@＠]/, ''),
     scope: event.scope ?? (scene || operation === 'enter_scene' ? 'scene' : 'persistent'),
     source: 'explicit', effectiveOffset, evidenceQuote, createdAt: Date.now() };
 }
@@ -398,9 +403,12 @@ function syncShotSubjects(draft: PromptDraft, profile: ModelProfile | undefined,
   draft.shot = { ...(previous ?? layout), subjects, useCoords: layout.useCoords };
 }
 function applyPrompt(annotation: SentenceAnnotation, item: PromptProtocolItem): void {
-  const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const cards = effectiveCharacters.value;
   Object.assign(annotation.draft, { basePrompt: item.basePrompt, nlPrompt: item.nlPrompt,
-    characters: item.characters.map(slot => ({ ...slot, cardId: findCharacter(cards, slot.name)?.id })) });
+    characters: item.characters.map(slot => {
+      const matched = findCharacter(cards, slot.name);
+      return { ...slot, name: matched?.name ?? slot.name, cardId: matched?.id };
+    }) });
   const sceneNegative = item.negative?.trim();
   if (sceneNegative) annotation.draft.sceneNegative = sceneNegative;
   else delete annotation.draft.sceneNegative;
@@ -474,7 +482,8 @@ async function requestPrompt(location: Location, profile: ModelProfile, controll
   const continuityEnabled = isContinuityEnabled();
   const continuityState = continuityEnabled ? getVisualStateForMessage(location.messageId - 1) : undefined;
   const parentDigest = continuityState?.historyDigest;
-  const messages = buildPromptContext({ preset, text: location.text, ...branchOptions(), ...options, continuityEnabled, continuityState,
+  const messages = buildPromptContext({ preset, text: location.text, ...branchOptions(),
+    chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)), ...options, continuityEnabled, continuityState,
     previousMessages: location.context.chat?.slice(0, location.messageId), contextPreviousMessages: settings.contextPreviousMessages });
   const items = await requestLoggedLlm(location, annotationIds, messages, controller.signal,
     text => parsePromptResponse(text, { ...options, selectionCount: options.selections?.length, sourceText }).items,
@@ -868,6 +877,7 @@ async function runComicPlans(messageId: number, selections: PendingSelection[], 
     if (saveTail) await saveTail;
     if (!valid()) return;
     const messages = buildComicPlanContext({ preset, text: location.text, ...branchOptions(),
+      chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)),
       selections: quotes, template: options.template, continuityEnabled, continuityState: parent,
       previousMessages: location.context.chat?.slice(0, messageId), contextPreviousMessages: settings.contextPreviousMessages });
     // A transport may settle late after abort. Let the next selection proceed independently.
@@ -1440,12 +1450,12 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const secret = readVerifiedConnectionSecret(imageSecretKey(profile.backendType, connection.id));
     const style: StylePreset = JSON.parse(JSON.stringify(resolveStyleForProfile(settings, profile)));
     const llmPreset = findBoundLlmPreset(settings, profile);
-    const cards = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+    const cards = effectiveCharacters.value;
     if (profile.backendType === 'comfyui' && !draft.shot?.subjects.length && draft.characters.length &&
         /%ref_image_[1-9]\d*%/i.test(profile.comfyParams?.workflowJson ?? '')) {
       syncShotSubjects(draft, profile);
     }
-    const prompt = assemblePrompt(draft, profile, style, settings.globalCharacters, chatSettings.characters, { ledgerState, llmPreset });
+    const prompt = assemblePrompt(draft, profile, style, cards, [], { ledgerState, llmPreset });
     if (profile.backendType === 'comfyui' && draft.shot?.subjects.length) {
       const { subjects } = draft.shot;
       for (const slot of draft.characters) slot.cardId = findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.cardId;
@@ -1466,7 +1476,7 @@ export async function generateImageForAnnotation(messageId: number, swipeId: str
     const lineage: CandidateLineage = {
       parentCandidateId: draft.shot?.parentCandidateId, operation: resolveOperation(effectiveRefs, profile),
       historyDigest: ledgerState?.historyDigest,
-      usedFacts: ledgerState ? snapshotUsedFacts(ledgerState, draft.characters.map(slot => slot.name), cards, draft.characters) : undefined,
+      usedFacts: ledgerState ? snapshotUsedFacts(ledgerState, draft.characters.map(slot => slot.cardId ? `char:${slot.cardId}` : slot.name), cards, draft.characters) : undefined,
       referencePaths: effectiveRefs.length ? effectiveRefs.map(ref => ref.path) : undefined,
     };
     const dimensions = resolveDimensions(draft.sizePreset, draft.customWidth, draft.customHeight);
@@ -1678,25 +1688,25 @@ export async function generateAndSaveCharacterAvatar(cardId: string, options: Sa
 export async function createQuickChatCharacterAndAvatar(input: QuickChatCharacterInput):
   Promise<{ card: CharacterCard; path: string }> {
   input.signal?.throwIfAborted();
-  const normalizeName = (raw: string) => raw.trim().replace(/^@+/, '').trim().toLowerCase();
-  const name = input.name.trim().replace(/^@+/, '').trim();
+  const name = normalizeCharacterName(input.name);
+  const qualifier = normalizeCharacterQualifier(input.qualifier);
   if (!name) throw new Error('角色名不能为空');
-  const normalizedTarget = normalizeName(name);
-  assertNoInlineAudio([name, input.staticTags, input.staticNatural, input.briefNote]);
+  const normalizedTarget = characterIdentityKey({ name, qualifier });
+  assertNoInlineAudio([name, input.qualifier, input.staticTags, input.staticNatural, input.briefNote]);
   const chatId = getChatId(), cards = chatSettings.characters;
   const tags = input.staticTags?.trim(), natural = input.staticNatural?.trim(), briefNote = input.briefNote?.trim();
   const id = await enqueueChatMetadataTransaction(async () => {
     input.signal?.throwIfAborted();
     const context = assertChatOwner(chatId, cards);
     assertAvatarGenerationReady(input.profileId);
-    const existing = cards.find(card => normalizeName(card.name) === normalizedTarget);
+    const existing = cards.find(card => characterIdentityKey(card) === normalizedTarget);
     if (existing && !tags && !natural && !briefNote) return existing.id;
     const id = existing?.id ?? crypto.randomUUID();
     return withAvatarGeneration(id, async () => {
       const previous = existing?.staticTraits, note = existing?.briefNote;
       const hadNote = existing && Object.hasOwn(existing, 'briefNote');
       const staticTraits = { tags: tags || previous?.tags || '', natural: natural || previous?.natural || '' };
-      const card = existing ?? { id, name, aliases: [], staticTraits };
+      const card = existing ?? { id, name, ...(qualifier && { qualifier }), aliases: [], staticTraits };
       if (tags || natural) card.staticTraits = staticTraits;
       if (briefNote) card.briefNote = briefNote;
       if (!existing) cards.push(card);

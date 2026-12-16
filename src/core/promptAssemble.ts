@@ -1,8 +1,8 @@
 import { DEFAULT_SIZE_DIMENSIONS, type CharacterCard, type DraftCharacterSlot, type FinalPromptSnapshot, type ImageDimensions,
   type LlmPromptPreset, type ModelProfile, type PromptDraft, type PromptMode, type SizePreset, type StylePreset, type VisualState } from './types';
 import { isNativeMangaPreset, NAI_V5_HEAVY_UC } from './presets';
-import { appendBeforeTrailingText, expandCharacterSlot, expandInlineCharacters, findCharacter, joinPromptParts,
-  mergeCharacterCards, splitTrailingTextBlock } from './charExpand';
+import { appendBeforeTrailingText, expandCharacterSlot, expandInlineCharacters, createCharacterIndex, findCharacterInIndex, joinPromptParts,
+  resolveEffectiveCharacters, splitTrailingTextBlock } from './charExpand';
 import { compileDirectorDirectives, matchSubjects, resolveEffectiveNaiModel, resolveShotCharCenters } from './director';
 
 export { NAI_V5_HEAVY_UC } from './presets';
@@ -65,13 +65,15 @@ export function isMultiPanelDraft(draft: Pick<PromptDraft, 'basePrompt' | 'chara
 }
 
 export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style: StylePreset,
-  globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState; llmPreset?: MangaPreset }): FinalPromptSnapshot {
-  const cards = mergeCharacterCards(globalCharacters, chatCharacters);
+  globalCharacters: CharacterCard[] = [], chatCharacters: CharacterCard[] = [], options?: { ledgerState?: VisualState; llmPreset?: MangaPreset; enabledGlobalQualifiers?: string[] }): FinalPromptSnapshot {
+  const effective = !chatCharacters.length && options?.enabledGlobalQualifiers === undefined ? globalCharacters
+    : resolveEffectiveCharacters(globalCharacters, chatCharacters, options?.enabledGlobalQualifiers);
+  const index = createCharacterIndex(effective);
   const ledger = options?.ledgerState;
   const columns = profile.backendType === 'nai' && profile.naiParams?.useCharCaptions;
   const medium = profile.backendType === 'nai' && resolveEffectiveNaiModel(profile, draft.shot) === 'nai-diffusion-5-full-medium';
   const seen = new Set<string>();
-  const slotKey = (slot: DraftCharacterSlot) => findCharacter(cards, slot.name, slot.cardId)?.id ?? slot.name.toLocaleLowerCase();
+  const slotKey = (slot: DraftCharacterSlot) => slot.cardId || findCharacterInIndex(index, slot.name)?.id || slot.name.toLocaleLowerCase();
   const uniqueSlots = draft.characters.filter(slot => {
     const id = JSON.stringify([slotKey(slot), slot.slotId, slot.dynamicOverride?.trim() ?? '',
       slot.dynamicMode ?? '', slot.negative?.trim() ?? '', slot.suppressStatic ?? false,
@@ -101,21 +103,21 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
     return directive ? mergeNegativeTags([negative, directive]) : negative;
   };
   const expandSlot = (slot: DraftCharacterSlot) => {
-    const traits = expandCharacterSlot(slot, cards, profile.promptMode, ledger);
+    const traits = expandCharacterSlot(slot, index, profile.promptMode, ledger);
     return appendBeforeTrailingText(traits, directives.get(slot));
   };
   // Tag directives stay beside their subject. Complete sentences must not split an inline reference from its verb.
   const tags = profile.promptMode === 'tags';
   const { body, textBlock } = splitTrailingTextBlock(draft.basePrompt);
   const allTextBlocks = textBlock ? [textBlock] : [];
-  const base = expandInlineCharacters(body, cards, profile.promptMode, uniqueSlots, expanded, ledger,
+  const base = expandInlineCharacters(body, index, profile.promptMode, uniqueSlots, expanded, ledger,
     tags ? directives : undefined, allTextBlocks);
   const appended = uniqueSlots.map((slot, i) => {
     // Inline expansion covers only the first slot for a card, never its other panels.
     const wasExpanded = expanded.delete(slotKey(slot));
     if (i < slots.length) return;
     if (wasExpanded) return tags ? undefined : directives.get(slot);
-    const traits = expandCharacterSlot(slot, cards, profile.promptMode, ledger);
+    const traits = expandCharacterSlot(slot, index, profile.promptMode, ledger);
     const { body, textBlock } = splitTrailingTextBlock(traits);
     if (textBlock) allTextBlocks.push(textBlock);
     return joinPromptParts(body, directives.get(slot));
@@ -129,7 +131,7 @@ export function assemblePrompt(draft: PromptDraft, profile: ModelProfile, style:
   const styleNegative = !medium && draft.negativeOverride === undefined && isMultiPanelDraft(draft, options?.llmPreset)
     ? splitPromptTerms(style.negativePrompt).filter(term => term.toLowerCase() !== 'multiple views').join(', ')
     : style.negativePrompt;
-  const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, cards, 'natural', uniqueSlots, undefined, ledger);
+  const nl = draft.nlPrompt === undefined ? undefined : expandInlineCharacters(draft.nlPrompt, index, 'natural', uniqueSlots, undefined, ledger);
   return {
     positive: [prefixBody, ...allTextBlocks].filter(Boolean).join('\n'),
     nl,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue';
-import { mergeCharacterCards } from '../core/charExpand';
+import { resolveEffectiveCharacters } from '../core/charExpand';
 import {
   createEmptyVisualState,
   normalizeCharacterEntityId,
@@ -219,7 +219,11 @@ const continuityStatusLabel = computed(() => {
 });
 
 const mergedCharacters = computed(() =>
-  mergeCharacterCards(settings.globalCharacters, chatSettings.characters),
+  resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  ),
 );
 
 const chatMessages = computed<STMessage[]>(() => {
@@ -399,7 +403,7 @@ function formatOperationLabel(op: VisualEventOperation): string {
 
 function resolveCharacterLabel(entityId: string, fallback?: string): string {
   const card = mergedCharacters.value.find((item) => `char:${item.id}` === entityId);
-  if (card) return card.name;
+  if (card) return card.qualifier ? `${card.name}#${card.qualifier}` : card.name;
   if (fallback?.trim()) return fallback.trim();
   const fromManual = manualEvents.value.find((entry) => entry.canonicalEntityId === entityId)?.event.entityLabel;
   if (fromManual?.trim()) return fromManual.trim();
@@ -444,9 +448,10 @@ const knownCharacterNames = computed<string[]>(() => {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const card of mergedCharacters.value) {
-    if (card.name && !seen.has(card.name)) {
-      seen.add(card.name);
-      out.push(card.name);
+    const label = card.qualifier ? `${card.name}#${card.qualifier}` : card.name;
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      out.push(label);
     }
   }
   for (const group of characterGroups.value) {

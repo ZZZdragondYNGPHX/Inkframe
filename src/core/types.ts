@@ -266,7 +266,40 @@ export interface CharacterVoiceConfig extends CharacterEmotionVoiceOverride {
   emotionRefs?: Partial<Record<SpeechEmotion, CharacterEmotionVoiceOverride>>;
 }
 
+export type CharacterImportConflictMode = 'skip' | 'fill_empty' | 'overwrite';
+export type CharacterExtractSourceKind = 'st_current' | 'text' | 'fandom' | 'pack';
+
+export interface CharacterDraftCandidate {
+  name: string;
+  qualifier?: string;
+  aliases: string[];
+  briefNote?: string;
+  staticTraits: { tags: string; natural: string };
+  defaultDynamic?: { tags?: string; natural?: string };
+  sourceLabel?: string;
+}
+
+export interface CharacterPackV1 {
+  format: 'sceneweave-characters';
+  version: 1;
+  exportedAt: number;
+  qualifierFilter?: string;
+  characters: CharacterCard[];
+}
+
+export interface StSourceEntry {
+  id: string;
+  sourceType: 'character_card' | 'group_member' | 'embedded_lorebook' | 'world_info' | 'chat_recent';
+  sourceName: string;
+  title: string;
+  keys: string[];
+  content: string;
+  charCount: number;
+  recommended: boolean;
+}
+
 export interface CharacterCard {
+  qualifier?: string;
   voice?: CharacterVoiceConfig;
   id: string;
   name: string;
@@ -379,6 +412,7 @@ export interface InkframeSettings {
 }
 
 export interface InkframeChatMetadata {
+  enabledGlobalQualifiers?: string[];
   version: 1;
   autoSelectOverride?: boolean;
   autoGenerateOverride?: boolean;

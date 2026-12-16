@@ -51,6 +51,7 @@ export function imageModelOrWorkflow(profile: ModelProfile): string {
 export interface AvatarImageOptions { profileId?: string; signal?: AbortSignal }
 export interface SaveAvatarOptions extends AvatarImageOptions { scope?: 'global' | 'chat' }
 export interface QuickChatCharacterInput extends AvatarImageOptions {
+  qualifier?: string;
   name: string;
   staticTags?: string;
   staticNatural?: string;

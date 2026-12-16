@@ -25,7 +25,11 @@ import {
   resolveAnnotationLock,
 } from '../core/presets';
 import { assemblePrompt, resolveDimensions } from '../core/promptAssemble';
-import { findCharacter, mergeCharacterCards } from '../core/charExpand';
+import {
+  findCharacter,
+  resolveActiveGlobalCharacters,
+  resolveEffectiveCharacters,
+} from '../core/charExpand';
 import { summarizeShotSpec } from '../core/director';
 import DirectorStage from '../floor/DirectorStage.vue';
 import CritiquePanel from '../floor/CritiquePanel.vue';
@@ -50,6 +54,7 @@ const props = withDefaults(
     llmPresets?: LlmPromptPreset[];
     globalCharacters: CharacterCard[];
     chatCharacters: CharacterCard[];
+    enabledGlobalQualifiers?: string[];
     connection?: ImageConnection;
     previousShot?: ShotSpec;
     ledgerState?: VisualState;
@@ -541,8 +546,16 @@ const profileOptions = computed<InkSelectOption<string>[]>(() => {
     });
 });
 
+const activeGlobalCharacters = computed(() =>
+  resolveActiveGlobalCharacters(props.globalCharacters, props.enabledGlobalQualifiers),
+);
+
 const mergedCharacters = computed(() =>
-  mergeCharacterCards(props.globalCharacters, props.chatCharacters),
+  resolveEffectiveCharacters(
+    props.globalCharacters,
+    props.chatCharacters,
+    props.enabledGlobalQualifiers,
+  ),
 );
 
 const shotSummary = computed(() =>
@@ -577,6 +590,9 @@ const assembledPreview = computed<FinalPromptSnapshot | null>(() => {
     {
       ledgerState: props.ledgerState,
       ...(boundLlmPreset ? { llmPreset: boundLlmPreset } : {}),
+      ...(props.enabledGlobalQualifiers !== undefined
+        ? { enabledGlobalQualifiers: props.enabledGlobalQualifiers }
+        : {}),
     },
   );
 });
@@ -1000,6 +1016,13 @@ function updateCharacterField(
               <span class="ink-card-char-name">
                 <SvgIcon name="user" :size="13" />
                 <span>@{{ slot.name }}</span>
+                <span
+                  v-if="getMatchedCard(slot)?.qualifier"
+                  class="ink-meta-tag ink-meta-tag--accent"
+                  data-ink-slot-qualifier
+                >
+                  [{{ getMatchedCard(slot)!.qualifier }}]
+                </span>
               </span>
               <span
                 v-if="slot.dynamicMode === 'empty'"
@@ -1088,7 +1111,7 @@ function updateCharacterField(
         :dimensions="dimensions"
         :profile="activeProfile"
         :connection="connection"
-        :global-characters="globalCharacters"
+        :global-characters="activeGlobalCharacters"
         :chat-characters="chatCharacters"
         :previous-shot="previousShot"
         :candidates="annotation.candidates"

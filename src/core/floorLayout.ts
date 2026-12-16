@@ -1,7 +1,7 @@
 import type { STMessage } from '../st/types';
 import type { PendingComicPlanMeta } from '../state/runtime';
 import { createAnchor, evaluateSemanticRetention, resolveAnchor, type DriftedUnit } from './anchor';
-import { findCharacter } from './charExpand';
+import { createCharacterIndex, findCharacterInIndex } from './charExpand';
 import { cleanMessageText } from './textCleaner';
 import type { CharacterCard, SentenceAnnotation, SpeechEmotion, SpeechSegment, SpeechSegmentKind, StoryboardPage,
   TextAnchor, TextCleaningConfig, TtsReadingMode, VoiceScript } from './types';
@@ -233,10 +233,11 @@ function canGroup(previous: TheaterBlock, next: SpeechSegment, text: string): bo
 export function buildTheaterLayout(input: FloorLayoutInput): TheaterFloorLayout {
   const layout = collectAttachments(input);
   const { message, characters = [], voiceScript } = input;
+  const index = createCharacterIndex(characters);
   const sourceHash = computeVoiceSourceHash(message, input.textCleaning);
   const stored = voiceScript?.sourceHash === sourceHash && voiceScript.segments.length ? voiceScript : undefined;
   const script = stored ?? buildRuleVoiceScript({ text: layout.cleanedText, sourceHash, characters, preview: true,
-    readingMode: input.readingMode ?? 'audiobook', defaultSpeaker: message.name?.trim() || '角色' });
+    readingMode: input.readingMode ?? 'audiobook', defaultSpeaker: message.name?.trim() || '角色' }, index);
   const blocks: TheaterBlock[] = [];
   let cursor = 0;
   for (const original of script.segments) {
@@ -252,7 +253,7 @@ export function buildTheaterLayout(input: FloorLayoutInput): TheaterFloorLayout 
     let block = blocks.at(-1);
     if (!block || !canGroup(block, segment, layout.cleanedText)) {
       const { kind, speaker, characterId } = segment;
-      block = { id: segment.id, index: blocks.length, kind, speaker, characterId, characterCard: findCharacter(characters, speaker, characterId),
+      block = { id: segment.id, index: blocks.length, kind, speaker, characterId, characterCard: findCharacterInIndex(index, speaker, characterId),
         segments: [], primaryEmotion: 'neutral', directions: [], annotationsAfter: [], comicsAfter: [] };
       blocks.push(block);
     }

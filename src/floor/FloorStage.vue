@@ -6,7 +6,7 @@ import {
   resume,
   setPlaybackRate,
 } from '../audio/player';
-import { mergeCharacterCards } from '../core/charExpand';
+import { resolveEffectiveCharacters } from '../core/charExpand';
 import {
   buildStoryLayout,
   buildTheaterLayout,
@@ -288,7 +288,11 @@ const effectiveReadingMode = computed<TtsReadingMode>(
 
 const mergedCharacters = computed(() => {
   void props.revision;
-  return mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  return resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  );
 });
 
 const committedScript = computed(() => {
@@ -564,14 +568,20 @@ function markAvatarBroken(path: string | undefined): void {
   if (path) brokenAvatars[path] = true;
 }
 
-function isAvatarGenerating(block: TheaterBlock): boolean {
+function effectiveCardForBlock(block: TheaterBlock) {
   const card = block.characterCard;
+  if (!card) return undefined;
+  return mergedCharacters.value.find((item) => item.id === card.id);
+}
+
+function isAvatarGenerating(block: TheaterBlock): boolean {
+  const card = effectiveCardForBlock(block);
   if (!card) return false;
   return generatingAvatarIds.has(card.id);
 }
 
 async function handleAvatarAction(block: TheaterBlock): Promise<void> {
-  const card = block.characterCard;
+  const card = effectiveCardForBlock(block);
   if (!card) {
     openQuickAvatarModal(block.speaker, props.messageId);
     return;
@@ -1113,11 +1123,16 @@ async function handleSaveEditSegment(seg: SpeechSegment): Promise<void> {
   const frozenVersion = draftVersions.get(key) ?? 0;
   const frozenExpressiveVersion = draft.expressiveTextEditVersion ?? 0;
 
+  const nextSpeaker = draft.speaker.trim() || '角色';
+  const shouldUpdateSpeaker =
+    draft.kind !== 'narration' &&
+    (seg.kind === 'narration' || nextSpeaker !== seg.speaker);
+
   savingDraftCounts[key] = (savingDraftCounts[key] ?? 0) + 1;
   try {
     await updateSpeechSegment(props.messageId, props.swipeId, seg.id, {
       kind: draft.kind,
-      ...(draft.kind !== 'narration' ? { speaker: draft.speaker.trim() || '角色' } : {}),
+      ...(shouldUpdateSpeaker ? { speaker: nextSpeaker } : {}),
       emotion: draft.emotion,
       direction: draft.direction.trim(),
       pauseAfterMs,

@@ -1,3 +1,4 @@
+import { characterRoster } from './characterRoster';
 import type { STMessage } from '../st/types';
 import { formatVisualStateForPrompt, isVisibleMessage } from './continuity';
 import { cleanMessageText } from './textCleaner';
@@ -15,6 +16,7 @@ export interface PromptContextOptions {
   previousMessages?: Array<string | STMessage>;
   contextPreviousMessages?: number;
   characters?: CharacterCard[];
+  chatCharacterIds?: ReadonlySet<string>;
   continuityState?: VisualState;
   continuityEnabled?: boolean;
 }
@@ -31,14 +33,19 @@ export function promptSourceSections(options: PromptContextOptions): string[] {
     const text = preparePromptSourceText(typeof message === 'string' ? message : message.mes, options.textCleaning);
     return text.trim() ? (typeof message === 'string' ? text : `${message.name ?? ''}: ${text}`) : '';
   }).filter(Boolean).map((text, index) => `[前文 ${index + 1}] ${text}`).join('\n') : '';
-  const roster = (options.characters ?? []).map(card => ({ name: card.name, aliases: card.aliases, briefNote: card.briefNote ?? '', hasDefaultDynamic: Boolean(card.defaultDynamic?.tags?.trim() || card.defaultDynamic?.natural?.trim()) }));
+  const body = preparePromptSourceText(options.text, options.textCleaning);
+  const roster = characterRoster(options.characters ?? [], body + '\n' + previous, options.continuityState, options.chatCharacterIds)
+    .map(({ card, ref }) => ({ name: card.name, aliases: card.aliases, briefNote: card.briefNote ?? '',
+      hasDefaultDynamic: Boolean(card.defaultDynamic?.tags?.trim() || card.defaultDynamic?.natural?.trim()),
+      ...(ref && { ref, qualifier: card.qualifier }) }));
   const state = options.continuityEnabled && options.continuityState
     ? formatVisualStateForPrompt(options.continuityState, options.characters) : '';
   return [
     previous && `前文（仅供理解，不可选句）：\n${previous}`,
+    roster.some(item => item.ref) ? '若条目含 ref 字段，请严格使用 ref 作为 characterRef 与 continuityEvents.entity。' : '',
     `角色名录：\n${JSON.stringify(roster)}`,
     state && `当前已确立视觉状态（请继承，仅输出本楼新变化）：\n${state}`,
-    `本楼正文：\n${preparePromptSourceText(options.text, options.textCleaning)}`,
+    `本楼正文：\n${body}`,
   ];
 }
 

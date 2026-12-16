@@ -15,7 +15,7 @@ import type {
   VisualState,
 } from '../core/types';
 import { resolveAnchor, type DriftedUnit } from '../core/anchor';
-import { mergeCharacterCards } from '../core/charExpand';
+import { resolveEffectiveCharacters } from '../core/charExpand';
 import { resolveVisibleAnchor } from '../core/continuity';
 import { summarizeShotSpec } from '../core/director';
 import { extractBlockAwareDomText } from '../core/domText';
@@ -510,7 +510,11 @@ const anchorAnalysis = computed(() => {
   if (!session || !ann) {
     return { isOrphaned: false, driftInfo: null as SemanticDriftInfo | null };
   }
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  );
   const rawText = session.messageRef.mes ?? '';
   const domText = getFloorDomText(session.messageId);
 
@@ -571,7 +575,11 @@ const previousShot = computed<ShotSpec | undefined>(() => {
   );
   if (standalone.length <= 1) return undefined;
 
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  );
   const rawText = session.messageRef.mes ?? '';
   const domText = getFloorDomText(session.messageId);
 
@@ -610,12 +618,17 @@ const ledgerState = computed<VisualState | undefined>(() => {
   void chatSettings.continuityOverride;
   void settings.globalCharacters;
   void chatSettings.characters;
+  void chatSettings.enabledGlobalQualifiers;
   const session = activeSession.value;
   const ann = annotation.value;
   if (!previewOpen.value || !isContinuityEnabled() || !session || !ann) return undefined;
 
   const rawText = session.messageRef.mes ?? '';
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  );
   const cleaned = cleanMessageText(rawText, settings.textCleaning);
   const range = resolveVisibleAnchor(cleaned, ann.anchor, characters);
   let cutOffset = 0;
@@ -1499,6 +1512,7 @@ function handleFooterPrimaryAction(): void {
             :llm-presets="settings.llmPresets"
             :global-characters="settings.globalCharacters"
             :chat-characters="chatSettings.characters"
+            :enabled-global-qualifiers="chatSettings.enabledGlobalQualifiers"
             :connection="activeConnection"
             :previous-shot="previousShot"
             :ledger-state="ledgerState"

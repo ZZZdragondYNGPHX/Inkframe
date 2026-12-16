@@ -3,7 +3,7 @@ import { audioPlayerState, invalidateSegmentAudio, jumpToSegment, playPlaylist, 
 import { synthesizeSpeech, type SynthesizeSpeechResult } from '../backends/tts';
 import { ttsEndpoint } from '../backends/tts/types';
 import { BackendError } from '../backends/types';
-import { findCharacter, mergeCharacterCards } from '../core/charExpand';
+import { findCharacter } from '../core/charExpand';
 import { isVisibleMessage } from '../core/continuity';
 import { stripThinkBlocks } from '../core/promptProtocol';
 import { cleanMessageText } from '../core/textCleaner';
@@ -21,9 +21,9 @@ import { useToast } from '../ui/components/toastState';
 import { clearFloorStageDrafts } from './floorStageState';
 import { getAudioCache, hasAudioCache, putAudioCache } from './audioCache';
 import { addDebugLog, sanitizeDebugText, updateDebugLog } from './debugLog';
-import { notifyFloorRefresh, writeMessage } from './pipeline';
+import { getVisualStateForMessage, isContinuityEnabled, notifyFloorRefresh, writeMessage } from './pipeline';
 import { llmSecretKey, ttsSecretKey } from './pipelineContract';
-import { chatSettings, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
+import { chatSettings, effectiveCharacters, onSettingsApplied, readVerifiedConnectionSecret, resolveVoiceLlmConnection, settings } from './settings';
 
 interface Target { chatId: string; messageId: number; swipeId: string }
 interface Floor extends Target { context: STContext; message: STMessage; text: string; sourceHash: string }
@@ -34,7 +34,6 @@ interface VoiceEntry extends Target {
 }
 export const voiceRuntimeEntries = reactive(new Map<string, VoiceEntry>());
 export const voiceDataRevision = ref(0);
-const characters = () => mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
 const reading = () => chatSettings.ttsReadingModeOverride ?? settings.ttsReadingMode ?? 'audiobook';
 const scriptMode = () => chatSettings.ttsScriptModeOverride ?? settings.ttsScriptMode ?? 'rule';
 const sourceHash = (message: STMessage) => computeVoiceSourceHash(message, settings.textCleaning);
@@ -410,7 +409,7 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
   const otherKey = jobKey(floor, 'analyzing', mode === 'rule' ? 'director' : 'rule');
   builds.get(otherKey)?.controller.abort();
   const params = { cleanedText, sourceHash: floor.sourceHash, readingMode: options.readingMode ?? reading(),
-    defaultSpeaker: message.name?.trim() || '角色', characters: characters() };
+    defaultSpeaker: message.name?.trim() || '角色', characters: effectiveCharacters.value };
   return runJob(builds, floor, 'analyzing', mode, async signal => {
     let script: VoiceScript;
     if (!connection) script = buildRuleVoiceScript({ ...params, text: cleanedText });
@@ -420,7 +419,10 @@ export async function ensureVoiceScript(messageId: number, options: ScriptOption
       const profiles = settings.ttsProfiles ?? [];
       const activeProfile = profiles.find(profile => profile.id === settings.activeTtsProfileId);
       const guidance = resolveDirectorVoiceGuidance({ activeProfile, profiles, characters: params.characters });
-      const messages = buildVoiceDirectorMessages({ ...params, previousContext, extraRules: settings.ttsDirectorExtraRules, guidance });
+      const messages = buildVoiceDirectorMessages({ ...params, previousContext,
+        chatCharacterIds: new Set(chatSettings.characters.map(card => card.id)),
+        continuityState: params.characters.length > 24 && isContinuityEnabled() ? getVisualStateForMessage(messageId - 1) : undefined,
+        extraRules: settings.ttsDirectorExtraRules, guidance });
       const llmDetail: DebugLogLlmDetail = { url: connection.baseUrl, model: connection.model, stream: connection.stream,
         messages: messages.map(item => typeof item.content === 'string' && containsInlineAudio(item.content)
           ? { ...item, content: '[audio]' } : item) };
@@ -596,7 +598,7 @@ export async function synthesizeSegmentAudio(messageId: number, swipeId: string,
     check(floor, signal, script);
     if (!canSynthesize(options.allowSynthesize)) throw synthesisDisabled();
     const input = snapshotSegmentInput(segment);
-    const voice = resolveVoiceForSegment({ segment, profile: getProfile(), profiles: settings.ttsProfiles ?? [], characters: characters() });
+    const voice = resolveVoiceForSegment({ segment, profile: getProfile(), profiles: settings.ttsProfiles ?? [], characters: effectiveCharacters.value });
     return synthesize(floor, {
       ...voice, segmentId, emotion: input.emotion, direction: input.direction, text: input.spokenText,
       expressiveText: input.expressiveText, expressiveDialect: input.expressiveDialect,
@@ -891,8 +893,11 @@ export async function updateSpeechSegment(messageId: number, swipeId: string, se
     if (typeof changes.pauseAfterMs !== 'number' || !Number.isFinite(changes.pauseAfterMs)) throw new Error('停顿时间必须是有限数字');
     changes.pauseAfterMs = Math.max(0, Math.min(1500, Math.round(changes.pauseAfterMs)));
   }
-  if (changes.speaker !== undefined && !Object.hasOwn(changes, 'characterId')) {
-    changes.characterId = findCharacter(characters(), changes.speaker)?.id;
+  if (changes.speaker !== undefined && !Object.hasOwn(changes, 'characterId') &&
+      !(segment.characterId && changes.speaker === segment.speaker)) {
+    const card = findCharacter(effectiveCharacters.value, changes.speaker);
+    changes.characterId = card?.id;
+    if (card && changes.speaker.includes('#')) changes.speaker = card.name;
   }
   if (changes.kind === 'narration') Object.assign(changes, { speaker: 'narrator', characterId: undefined });
   if (changes.kind && changes.kind !== segment.kind) cancelVoiceTasks(floor.chatId, messageId);

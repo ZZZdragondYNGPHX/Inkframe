@@ -2,11 +2,13 @@ import { parseComfyWorkflowJson } from '../backends/comfyui';
 import { normalizeNaiSeed } from '../backends/nai';
 import { parseOpenAiExtraBody } from '../backends/openai';
 import { ttsEndpoint } from '../backends/tts/types';
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
+import { createCharacterSnapshot, normalizeCharacterQualifier, resolveEffectiveCharacters } from '../core/charExpand';
+import { assertCharacterContentSafe, assertCharacterDraftFields } from '../core/characterImport';
 import { createDefaultSettings, resolveLlmPresetForProfile, resolveStyleForProfile } from '../core/presets';
 import { isValidCleanTagName } from '../core/textCleaner';
 import { AUDIO_FORMATS, FISH_AUDIO_MODELS, MIMO_TTS_MODELS, SPEECH_EMOTIONS, TTS_BACKEND_TYPES, BACKEND_TYPES, NAI_MODEL_IDS, WORKFLOW_MODES,
-  type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
+  type CharacterCard, type InkframeChatMetadata, type InkframeSettings, type LlmConnection } from '../core/types';
 import { getChatId, getStContext, tryGetStContext } from '../st/context';
 import type { STContext } from '../st/types';
 import { assertNoInlineAudio, isServerImagePath } from '../st/files';
@@ -51,8 +53,6 @@ function optionalText(row: RecordValue, ...keys: string[]): void {
 }
 
 function characterVoice(input: unknown): RecordValue {
-  assertNoSecrets(input);
-  assertNoInlineAudio(input);
   const fields = ['voiceId', 'refAudioPath', 'promptText', 'promptLang', 'styleHint'];
   const voice = pick(input, [...fields, 'enabled', 'profileId', 'speed', 'pitch', 'emotionRefs'], 'voice');
   optionalText(voice, ...fields, 'profileId');
@@ -71,21 +71,33 @@ function characterVoice(input: unknown): RecordValue {
   return voice;
 }
 
+function checkedQualifier(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('qualifier 必须为字符串');
+  assertCharacterContentSafe(value);
+  const qualifier = normalizeCharacterQualifier(value);
+  assertCharacterContentSafe(qualifier);
+  return qualifier;
+}
+
+export function validateCharacterCardInput(entry: unknown): CharacterCard {
+  return rows([entry], '角色卡', character)[0] as unknown as CharacterCard;
+}
+
 function character(entry: unknown): RecordValue {
-  const card = pick(entry, ['id', 'name', 'avatarImage', 'referenceImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic', 'voice'], '角色卡');
-  if (card.voice !== undefined) card.voice = characterVoice(card.voice);
+  const card = pick(entry, ['id', 'name', 'qualifier', 'avatarImage', 'referenceImage', 'aliases', 'briefNote', 'staticTraits', 'defaultDynamic', 'voice'], '角色卡');
   imagePath(card, 'avatarImage');
   imagePath(card, 'referenceImage');
-  if (!Array.isArray(card.aliases) || card.aliases.some(alias => typeof alias !== 'string')) throw new Error('角色 aliases 必须为字符串数组');
-  card.aliases = [...card.aliases];
-  if (card.briefNote !== undefined) text(card.briefNote, 'briefNote');
-  card.staticTraits = pick(card.staticTraits, ['tags', 'natural'], 'staticTraits');
-  text((card.staticTraits as RecordValue).tags, 'staticTraits.tags');
-  text((card.staticTraits as RecordValue).natural, 'staticTraits.natural');
-  if (card.defaultDynamic !== undefined) {
-    card.defaultDynamic = pick(card.defaultDynamic, ['tags', 'natural'], 'defaultDynamic');
-    for (const [key, value] of Object.entries(card.defaultDynamic as RecordValue)) text(value, `defaultDynamic.${key}`);
+  assertCharacterContentSafe(entry);
+  if (card.qualifier !== undefined) {
+    const qualifier = checkedQualifier(card.qualifier);
+    if (qualifier) card.qualifier = qualifier;
+    else delete card.qualifier;
   }
+  if (card.voice !== undefined) card.voice = characterVoice(card.voice);
+  assertCharacterDraftFields(card);
+  card.aliases = [...card.aliases as string[]];
+  card.staticTraits = pick(card.staticTraits, ['tags', 'natural'], 'staticTraits');
+  if (card.defaultDynamic !== undefined) card.defaultDynamic = pick(card.defaultDynamic, ['tags', 'natural'], 'defaultDynamic');
   return card;
 }
 
@@ -362,6 +374,10 @@ export const settingsResetOnLoad = ref(false);
 export const activeChatIdRef = ref<string>('');
 export const chatSettings = reactive<InkframeChatMetadata>({ version: 1, characters: [] });
 
+// Share one array (and its character index) across the prompt, ledger and voice pipelines.
+export const effectiveCharacters = computed(() =>
+  createCharacterSnapshot(resolveEffectiveCharacters(settings.globalCharacters, chatSettings.characters, chatSettings.enabledGlobalQualifiers)));
+
 let settingsScope: string | undefined;
 function replaceSettings(validated: InkframeSettings, scope: string | undefined): void {
   settingsScope = scope;
@@ -449,6 +465,10 @@ export function validateChatSettings(input: unknown): InkframeChatMetadata {
   const source = object(input, '聊天配置');
   oneOf(source.version, [1], '聊天 version');
   const value: InkframeChatMetadata = { version: 1, characters: rows(source.characters, '聊天角色', character) as unknown as InkframeChatMetadata['characters'] };
+  if (source.enabledGlobalQualifiers !== undefined) {
+    if (!Array.isArray(source.enabledGlobalQualifiers)) throw new Error('enabledGlobalQualifiers 必须为字符串数组');
+    value.enabledGlobalQualifiers = [...new Set(source.enabledGlobalQualifiers.map(checkedQualifier))];
+  }
   for (const key of chatOverrides) if (source[key] !== undefined) { bool(source[key], key); value[key] = source[key] as boolean; }
   if (source.ttsReadingModeOverride !== undefined) {
     oneOf(source.ttsReadingModeOverride, ['gal', 'audiobook'], 'ttsReadingModeOverride');
@@ -461,7 +481,7 @@ export function validateChatSettings(input: unknown): InkframeChatMetadata {
   return value;
 }
 export function loadChatSettings(context: STContext | undefined = tryGetStContext()): InkframeChatMetadata {
-  for (const key of [...chatOverrides, 'ttsReadingModeOverride', 'ttsScriptModeOverride'] as const) delete chatSettings[key];
+  for (const key of [...chatOverrides, 'enabledGlobalQualifiers', 'ttsReadingModeOverride', 'ttsScriptModeOverride'] as const) delete chatSettings[key];
   chatSettings.characters = [];
   chatSettings.version = 1;
   try { activeChatIdRef.value = context ? getChatId(context) : ''; }

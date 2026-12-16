@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue';
-import { mergeCharacterCards } from '../core/charExpand';
+import { resolveEffectiveCharacters } from '../core/charExpand';
 import { resolveVisibleAnchor } from '../core/continuity';
 import {
   findBoundStylePreset,
@@ -984,13 +984,18 @@ const activePanelLedgerState = computed<VisualState | undefined>(() => {
   void chatSettings.continuityOverride;
   void settings.globalCharacters;
   void chatSettings.characters;
+  void chatSettings.enabledGlobalQualifiers;
   const session = activeSession.value;
   const ann = activePanelAnnotation.value;
   if (!activePanelPreviewOpen.value || !isContinuityEnabled() || !session || !ann) {
     return undefined;
   }
   const rawText = session.messageRef.mes ?? '';
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = resolveEffectiveCharacters(
+    settings.globalCharacters,
+    chatSettings.characters,
+    chatSettings.enabledGlobalQualifiers,
+  );
   const cleaned = cleanMessageText(rawText, settings.textCleaning);
   const range = resolveVisibleAnchor(cleaned, ann.anchor, characters);
   let cutOffset = 0;
@@ -3071,6 +3076,7 @@ async function handleUploadPngToHost(): Promise<void> {
                     :llm-presets="settings.llmPresets"
                     :global-characters="settings.globalCharacters"
                     :chat-characters="chatSettings.characters"
+                    :enabled-global-qualifiers="chatSettings.enabledGlobalQualifiers"
                     :connection="activePanelConnection"
                     :previous-shot="activePanelPreviousShot"
                     :ledger-state="activePanelLedgerState"

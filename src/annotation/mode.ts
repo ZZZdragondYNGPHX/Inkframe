@@ -2,14 +2,13 @@ import { reactive } from 'vue';
 import { createAnchor, resolveAnchor } from '../core/anchor';
 import { resolveAnchorInCleanedText } from '../core/floorLayout';
 import { cleanMessageText } from '../core/textCleaner';
-import { mergeCharacterCards } from '../core/charExpand';
 import { extractBlockAwareDomText, type DomTextSegment } from '../core/domText';
 import { missingProfileMessage, resolveProfileForMode } from '../core/presets';
 import type { ModelProfile, WorkflowMode } from '../core/types';
 import { getChatId, getStContext } from '../st/context';
 import type { STMessage } from '../st/types';
 import { getMessageBucket, getSwipeId } from '../st/storage';
-import { chatSettings, settings } from '../state/settings';
+import { effectiveCharacters, settings } from '../state/settings';
 import {
   clampAgainstSaved,
   createSelectionOverlay,
@@ -508,7 +507,7 @@ function resolveSavedRanges(
   expectedMessageText: string,
   sourceOffsets?: number[],
 ): SavedOffsetRange[] {
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = effectiveCharacters.value;
   const saved: SavedOffsetRange[] = [];
   for (const annotation of getMessageBucket(message, swipeId)?.annotations ?? []) {
     if (sourceOffsets) {
@@ -580,7 +579,7 @@ export function enterAnnotationMode(
   const { text: fullText, segments, sourceOffsets } = content;
   const expectedMessageText = message.mes;
 
-  const characters = mergeCharacterCards(settings.globalCharacters, chatSettings.characters);
+  const characters = effectiveCharacters.value;
   const saved = resolveSavedRanges(message, swipeId, fullText, expectedMessageText, sourceOffsets);
 
   const savedStyle = root.getAttribute('style');

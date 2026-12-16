@@ -33,10 +33,10 @@ const continuityRule = '若本楼正文发生明确的视觉状态变化（如�
 const operations: VisualEventOperation[] = ['set', 'clear', 'transfer', 'enter_scene', 'leave_scene'];
 const categories: VisualFactCategory[] = ['wardrobe', 'hair', 'condition', 'held_item', 'location', 'time_of_day', 'weather', 'lighting', 'atmosphere', 'prop'];
 const scopes: VisualFactScope[] = ['persistent', 'scene', 'shot'];
-const entityPattern = /^(?:scene|(?:@|obj:)\S[^\r\n]*)$/;
+const entityPattern = /^(?:scene|(?:[@＠]|obj:)\S[^\r\n]*)$/;
 const eventProperties = {
   operation: { enum: operations },
-  entity: { type: 'string', pattern: entityPattern.source, description: 'scene、@角色名 或 obj:道具名' },
+  entity: { type: 'string', pattern: entityPattern.source, description: 'scene、@角色名、@角色名#标注 或 obj:道具名' },
   category: { enum: categories },
   field: { type: 'string', pattern: '\\S' },
   value: { type: 'string' },
@@ -105,7 +105,7 @@ export function parseContinuityEvents(value: unknown): ContinuityProtocolEvent[]
     if (typeof entry.entity !== 'string' || !entityPattern.test(entry.entity.trim())) throw new Error('continuityEvents entity 无效');
     if (typeof entry.field !== 'string' || !entry.field.trim()) throw new Error('continuityEvents field 不能为空');
     const event: ContinuityProtocolEvent = {
-      operation, entity: entry.entity.trim() as ContinuityProtocolEvent['entity'], category, field: entry.field.trim(),
+      operation, entity: entry.entity.trim().replace(/^＠/, '@') as ContinuityProtocolEvent['entity'], category, field: entry.field.trim(),
     };
     if (entry.scope !== undefined) {
       if (!scopes.includes(entry.scope as VisualFactScope)) throw new Error('continuityEvents scope 无效');
@@ -148,7 +148,7 @@ export function parseProtocolJson(raw: string, errorMessage: string) {
 function parseCharacterSlot(slot: unknown): DraftCharacterSlot {
   if (!isRecord(slot)) throw new Error('角色槽必须为对象');
   checkKeys(slot, Object.keys(promptFields.characters.items.properties));
-  const name = typeof slot.characterRef === 'string' ? slot.characterRef.trim().replace(/^@+/, '').trim() : '';
+  const name = typeof slot.characterRef === 'string' ? slot.characterRef.trim().replace(/^[@＠]+/, '').trim() : '';
   if (!name) throw new Error('角色 characterRef 不能为空');
   const character: DraftCharacterSlot = { name,
     dynamicOverride: optionalString(slot.dynamicOverride, 'dynamicOverride'), negative: optionalString(slot.negative, 'negative') };

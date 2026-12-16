@@ -3,13 +3,30 @@ import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue';
 import {
   SPEECH_EMOTIONS,
   type CharacterCard,
+  type CharacterDraftCandidate,
   type CharacterEmotionVoiceOverride,
+  type CharacterExtractSourceKind,
   type CharacterVoiceConfig,
+  type PromptMode,
   type SpeechEmotion,
   type TtsBackendType,
 } from '../core/types';
+import {
+  characterIdentityKey,
+  collectQualifierGroups,
+  findDuplicateNameGroups,
+  formatCharacterRef,
+  normalizeCharacterName,
+  normalizeCharacterQualifier,
+} from '../core/charExpand';
+import { parseCharacterPack, serializeCharacterPack } from '../core/characterImport';
 import { getChatId, tryGetStContext } from '../st/context';
 import { isServerImagePath } from '../st/files';
+import {
+  convertCharacterTraits,
+  extractSingleCharacterFromNote,
+  updateChatEnabledGlobalQualifiers,
+} from '../state/characterTools';
 import {
   imageHistoryEntries,
   imageHistoryLoaded,
@@ -23,6 +40,7 @@ import {
 } from '../state/pipeline';
 import { chatSettings, settings } from '../state/settings';
 import { previewVoiceSample } from '../state/voicePipeline';
+import CharacterBatchImportModal from './CharacterBatchImportModal.vue';
 import {
   InkButton,
   InkEmptyState,
@@ -38,6 +56,7 @@ import {
 import type { InkSelectOption } from './components';
 import {
   createUid,
+  downloadJsonFile,
   enqueueChatSettingsMutation,
   formatSpeechEmotionLabel,
   formatTtsBackendLabel,
@@ -49,11 +68,237 @@ const toast = useToast();
 const { confirm } = useConfirm();
 
 type CharacterScope = 'global' | 'chat';
+const PAGE_SIZE = 40;
 const activeScope = ref<CharacterScope>('global');
 
 const currentList = computed<CharacterCard[]>(() =>
   activeScope.value === 'global' ? settings.globalCharacters : chatSettings.characters,
 );
+
+// List search, qualifier filtering & incremental pagination
+const searchInput = ref('');
+const debouncedSearch = ref('');
+const selectedQualifierFilter = ref<'all' | string>('all');
+const visibleCount = ref(PAGE_SIZE);
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(searchInput, (next) => {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  const trimmed = next.trim();
+  if (!trimmed) {
+    debouncedSearch.value = '';
+    return;
+  }
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null;
+    debouncedSearch.value = trimmed;
+  }, 150);
+});
+
+function flushSearchNow(): void {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  debouncedSearch.value = searchInput.value.trim();
+}
+
+function clearSearch(): void {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  searchInput.value = '';
+  debouncedSearch.value = '';
+}
+
+const qualifierGroups = computed(() => collectQualifierGroups(currentList.value));
+const globalQualifierGroups = computed(() => collectQualifierGroups(settings.globalCharacters));
+
+watch(
+  [activeScope, qualifierGroups],
+  ([, groups]) => {
+    if (
+      selectedQualifierFilter.value !== 'all' &&
+      !groups.some((group) => group.qualifier === selectedQualifierFilter.value)
+    ) {
+      selectedQualifierFilter.value = 'all';
+    }
+  },
+);
+
+watch([activeScope, selectedQualifierFilter, debouncedSearch], () => {
+  visibleCount.value = PAGE_SIZE;
+});
+
+const duplicateNameGroups = computed(() =>
+  findDuplicateNameGroups([...settings.globalCharacters, ...chatSettings.characters]),
+);
+
+function isDuplicateUnqualified(card: CharacterCard): boolean {
+  if (card.qualifier) return false;
+  return duplicateNameGroups.value.has(normalizeCharacterName(card.name).toLocaleLowerCase());
+}
+
+const filteredList = computed<CharacterCard[]>(() => {
+  let list = currentList.value;
+  if (selectedQualifierFilter.value !== 'all') {
+    const target = selectedQualifierFilter.value;
+    list = list.filter((card) => normalizeCharacterQualifier(card.qualifier) === target);
+  }
+  const query = debouncedSearch.value.toLocaleLowerCase();
+  if (!query) return list;
+  return list.filter((card) => {
+    if (card.name.toLocaleLowerCase().includes(query)) return true;
+    if (card.qualifier?.toLocaleLowerCase().includes(query)) return true;
+    if (card.aliases.some((alias) => alias.toLocaleLowerCase().includes(query))) return true;
+    if (card.briefNote?.toLocaleLowerCase().includes(query)) return true;
+    if (card.staticTraits.tags.toLocaleLowerCase().includes(query)) return true;
+    if (card.staticTraits.natural.toLocaleLowerCase().includes(query)) return true;
+    return false;
+  });
+});
+
+const displayedList = computed<CharacterCard[]>(() =>
+  filteredList.value.slice(0, visibleCount.value),
+);
+
+const remainingCount = computed<number>(() =>
+  Math.max(0, filteredList.value.length - visibleCount.value),
+);
+
+// Chat-level enabled global qualifier groups control
+const updatingGlobalQualifiers = ref(false);
+
+const isAllGlobalQualifiersEnabled = computed<boolean>(
+  () => chatSettings.enabledGlobalQualifiers === undefined,
+);
+
+function isGlobalQualifierEnabled(qualifier: string): boolean {
+  const enabled = chatSettings.enabledGlobalQualifiers;
+  if (enabled === undefined) return true;
+  return enabled.includes(qualifier);
+}
+
+async function applyEnabledGlobalQualifiers(next: string[] | undefined): Promise<void> {
+  if (updatingGlobalQualifiers.value) return;
+  const ctx = tryGetStContext();
+  const guard = ctx
+    ? { chatId: getChatId(ctx), metadataRef: ctx.chatMetadata }
+    : undefined;
+  updatingGlobalQualifiers.value = true;
+  try {
+    await updateChatEnabledGlobalQualifiers(next, guard);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      toast.warning(error.message || '当前聊天已切换，未能保存全局标注筛选');
+    } else {
+      toast.error(`保存全局标注组筛选失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } finally {
+    updatingGlobalQualifiers.value = false;
+  }
+}
+
+function toggleChatGlobalQualifier(qualifier: string): void {
+  if (updatingGlobalQualifiers.value) return;
+  const allQualifiers = globalQualifierGroups.value.map((group) => group.qualifier);
+  const currentSet = new Set(
+    chatSettings.enabledGlobalQualifiers === undefined
+      ? allQualifiers
+      : chatSettings.enabledGlobalQualifiers,
+  );
+  if (currentSet.has(qualifier)) currentSet.delete(qualifier);
+  else currentSet.add(qualifier);
+
+  const allSelected =
+    allQualifiers.length > 0 && allQualifiers.every((item) => currentSet.has(item));
+  void applyEnabledGlobalQualifiers(allSelected ? undefined : [...currentSet]);
+}
+
+// Batch Import Modal & Character Pack Import / Export
+const batchImportOpen = ref(false);
+const batchImportStep = ref<'source' | 'review'>('source');
+const batchImportSourceKind = ref<CharacterExtractSourceKind>('st_current');
+const batchImportCandidates = ref<CharacterDraftCandidate[]>([]);
+const packUploadInput = ref<HTMLInputElement | null>(null);
+let packFileLoadToken = 0;
+
+function openBatchImportModal(): void {
+  packFileLoadToken += 1;
+  batchImportStep.value = 'source';
+  batchImportSourceKind.value = 'st_current';
+  batchImportCandidates.value = [];
+  batchImportOpen.value = true;
+}
+
+async function handlePackFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const token = ++packFileLoadToken;
+  try {
+    const raw = await file.text();
+    if (token !== packFileLoadToken) return;
+    const candidates = parseCharacterPack(raw);
+    if (token !== packFileLoadToken) return;
+    if (candidates.length === 0) {
+      toast.warning('角色包中没有可导入的角色');
+      return;
+    }
+    batchImportCandidates.value = candidates;
+    batchImportStep.value = 'review';
+    batchImportSourceKind.value = 'pack';
+    batchImportOpen.value = true;
+  } catch (error) {
+    if (token !== packFileLoadToken) return;
+    toast.error(`导入角色包失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function handleExportCharacterPack(): void {
+  const filter = selectedQualifierFilter.value === 'all' ? undefined : selectedQualifierFilter.value;
+  const list = currentList.value;
+  const exportCards =
+    filter === undefined
+      ? list
+      : list.filter((card) => normalizeCharacterQualifier(card.qualifier) === filter);
+  if (exportCards.length === 0) {
+    toast.warning('当前分组没有可导出的角色卡');
+    return;
+  }
+  let json: string;
+  try {
+    json = serializeCharacterPack(list, filter);
+  } catch (error) {
+    toast.error(`导出角色包失败：${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const scopeSlug = activeScope.value === 'global' ? 'global' : 'chat';
+  const groupSlug = filter === undefined ? 'all' : filter || 'untagged';
+  const filename = `sceneweave-characters-${scopeSlug}-${groupSlug}.json`;
+  if (downloadJsonFile(filename, json)) {
+    toast.success(`已导出 ${exportCards.length} 张角色卡`);
+  } else {
+    toast.error('当前环境无法触发文件下载');
+  }
+}
+
+function handleBatchImported(stats: {
+  added: number;
+  updated: number;
+  skipped: number;
+  total: number;
+  scope: CharacterScope;
+}): void {
+  if (stats.scope !== activeScope.value && (stats.added > 0 || stats.updated > 0)) {
+    activeScope.value = stats.scope;
+  }
+}
 
 interface CharacterEmotionRefDraft {
   emotion: SpeechEmotion;
@@ -71,6 +316,7 @@ interface CharacterDraft {
   chatId?: string;
   metadataRef?: Record<string, unknown>;
   name: string;
+  qualifier: string;
   avatarImage?: string;
   referenceImage?: string;
   aliasesText: string;
@@ -98,6 +344,8 @@ type CharacterEditorTab = 'appearance' | 'voice';
 const charDraft = ref<CharacterDraft | null>(null);
 const editorTab = ref<CharacterEditorTab>('appearance');
 const dynamicSectionOpen = ref(false);
+const secondaryStaticOpen = ref(false);
+const secondaryDynamicOpen = ref(false);
 const secondaryVoiceFieldsOpen = ref(false);
 const voiceTuningOpen = ref(false);
 const emotionOverridesOpen = ref(false);
@@ -111,6 +359,9 @@ const avatarPickerOpen = ref(false);
 const refUploadInput = ref<HTMLInputElement | null>(null);
 const refUploading = ref(false);
 const refPickerOpen = ref(false);
+const aiFillInput = ref('');
+const aiFilling = ref(false);
+const traitConverting = ref(false);
 const brokenAvatars = reactive<Record<string, boolean>>({});
 let avatarActionToken = 0;
 let activeAvatarUploadToken = 0;
@@ -119,6 +370,334 @@ let avatarDirtyInDraft = false;
 let refActionToken = 0;
 let activeRefUploadToken = 0;
 let chatCharacterMutationVersion = 0;
+let aiAssistToken = 0;
+let aiFillAbort: AbortController | null = null;
+let traitConvertAbort: AbortController | null = null;
+
+interface AiAssistBaseline {
+  name: string;
+  qualifier: string;
+  aliasesText: string;
+  briefNote: string;
+  staticTags: string;
+  staticNatural: string;
+  dynamicTags: string;
+  dynamicNatural: string;
+}
+
+function captureAiAssistBaseline(draft: CharacterDraft): AiAssistBaseline {
+  return {
+    name: draft.name,
+    qualifier: draft.qualifier,
+    aliasesText: draft.aliasesText,
+    briefNote: draft.briefNote,
+    staticTags: draft.staticTags,
+    staticNatural: draft.staticNatural,
+    dynamicTags: draft.dynamicTags,
+    dynamicNatural: draft.dynamicNatural,
+  };
+}
+
+const activePromptMode = computed<PromptMode>(() => {
+  const profile = settings.profiles.find((p) => p.id === settings.activeProfileId);
+  return profile?.promptMode ?? 'tags';
+});
+
+const draftRefPreview = computed<string>(() => {
+  const draft = charDraft.value;
+  if (!draft) return '@角色名';
+  const cleanName = normalizeCharacterName(draft.name) || '角色名';
+  return formatCharacterRef({ name: cleanName, qualifier: draft.qualifier });
+});
+
+const draftDuplicateWarning = computed<string>(() => {
+  const draft = charDraft.value;
+  if (!draft) return '';
+  const cleanName = normalizeCharacterName(draft.name);
+  if (!cleanName) return '';
+  const lowerName = cleanName.toLocaleLowerCase();
+  const targetIdentity = characterIdentityKey({ name: cleanName, qualifier: draft.qualifier });
+  const cleanQualifier = normalizeCharacterQualifier(draft.qualifier);
+
+  const sameScopeOthers = (
+    draft.scope === 'global' ? settings.globalCharacters : chatSettings.characters
+  ).filter((card) => card.id !== draft.id);
+  const allOthers = [...settings.globalCharacters, ...chatSettings.characters].filter(
+    (card) => card.id !== draft.id,
+  );
+
+  const exactCollision = sameScopeOthers.find(
+    (card) => characterIdentityKey(card) === targetIdentity,
+  );
+  if (exactCollision) {
+    return `当前作用域已存在相同标识「${formatCharacterRef(exactCollision)}」，建议补充或修改特殊标注以区分。`;
+  }
+
+  const sameNameOther = allOthers.find(
+    (card) => normalizeCharacterName(card.name).toLocaleLowerCase() === lowerName,
+  );
+  if (sameNameOther) {
+    if (!cleanQualifier) {
+      return `名录中已存在同名角色「${formatCharacterRef(sameNameOther)}」，建议填写特殊标注以免 @ 引用混淆。`;
+    }
+    const mergedCollision = allOthers.find((card) => characterIdentityKey(card) === targetIdentity);
+    if (mergedCollision) {
+      return `合并名录中已存在「${formatCharacterRef(mergedCollision)}」（当前聊天卡会覆盖同名同标注全局卡），如需并存请使用不同特殊标注。`;
+    }
+  }
+  return '';
+});
+
+watch(activePromptMode, (mode) => {
+  const draft = charDraft.value;
+  if (!draft) return;
+  if (mode === 'tags') {
+    if (draft.staticNatural.trim()) secondaryStaticOpen.value = true;
+    if (draft.dynamicNatural.trim()) secondaryDynamicOpen.value = true;
+  } else if (mode === 'natural') {
+    if (draft.staticTags.trim()) secondaryStaticOpen.value = true;
+    if (draft.dynamicTags.trim()) secondaryDynamicOpen.value = true;
+  }
+});
+
+function abortAllAiAssist(): void {
+  aiAssistToken += 1;
+  if (aiFillAbort) {
+    aiFillAbort.abort();
+    aiFillAbort = null;
+  }
+  if (traitConvertAbort) {
+    traitConvertAbort.abort();
+    traitConvertAbort = null;
+  }
+  aiFilling.value = false;
+  traitConverting.value = false;
+}
+
+async function handleAiFillCharacter(): Promise<void> {
+  if (aiFilling.value) {
+    abortAllAiAssist();
+    toast.info('已取消 AI 拆填');
+    return;
+  }
+  const draft = charDraft.value;
+  if (!draft) return;
+  const description = aiFillInput.value.trim();
+  if (!description) {
+    toast.warning('请先输入或粘贴角色设定描述');
+    return;
+  }
+  abortAllAiAssist();
+  const token = aiAssistToken;
+  const controller = new AbortController();
+  aiFillAbort = controller;
+  const expectedDraftId = draft.id;
+  const baseline = captureAiAssistBaseline(draft);
+  aiFilling.value = true;
+  try {
+    const result = await extractSingleCharacterFromNote({
+      description,
+      name: normalizeCharacterName(baseline.name) || undefined,
+      qualifier: normalizeCharacterQualifier(baseline.qualifier) || undefined,
+      signal: controller.signal,
+    });
+    if (
+      token !== aiAssistToken ||
+      aiFillAbort !== controller ||
+      controller.signal.aborted ||
+      !charDraft.value ||
+      charDraft.value.id !== expectedDraftId
+    ) {
+      return;
+    }
+    const target = charDraft.value;
+    if (
+      normalizeCharacterName(target.name) !== normalizeCharacterName(baseline.name) ||
+      normalizeCharacterQualifier(target.qualifier) !== normalizeCharacterQualifier(baseline.qualifier)
+    ) {
+      toast.info('角色名或特殊标注已修改，已放弃过时的 AI 提取结果');
+      return;
+    }
+
+    let preservedManualFields = false;
+    const applyField = (
+      field: keyof AiAssistBaseline,
+      nextValue: string,
+      condition = true,
+    ): void => {
+      if (!condition || !nextValue) return;
+      if (target[field] === baseline[field]) {
+        target[field] = nextValue;
+      } else if (target[field] !== nextValue) {
+        preservedManualFields = true;
+      }
+    };
+
+    applyField('name', result.name, !baseline.name.trim());
+    applyField('qualifier', result.qualifier ?? '', !baseline.qualifier.trim());
+    if (result.aliases.length > 0) {
+      const mergedAliases = parseAliases(
+        [baseline.aliasesText, ...result.aliases].filter(Boolean).join(', '),
+      ).join(', ');
+      if (target.aliasesText === baseline.aliasesText) {
+        target.aliasesText = mergedAliases;
+      } else if (target.aliasesText !== mergedAliases) {
+        preservedManualFields = true;
+      }
+    }
+    applyField('briefNote', result.briefNote ?? '');
+    applyField('staticTags', result.staticTraits.tags);
+    applyField('staticNatural', result.staticTraits.natural);
+    applyField('dynamicTags', result.defaultDynamic?.tags ?? '');
+    applyField('dynamicNatural', result.defaultDynamic?.natural ?? '');
+
+    if (target.dynamicTags.trim() || target.dynamicNatural.trim()) {
+      dynamicSectionOpen.value = true;
+    }
+    if (activePromptMode.value === 'tags') {
+      if (target.staticNatural.trim()) secondaryStaticOpen.value = true;
+      if (target.dynamicNatural.trim()) secondaryDynamicOpen.value = true;
+    } else if (activePromptMode.value === 'natural') {
+      if (target.staticTags.trim()) secondaryStaticOpen.value = true;
+      if (target.dynamicTags.trim()) secondaryDynamicOpen.value = true;
+    }
+    toast.success(
+      preservedManualFields
+        ? '已回填 AI 结果（已保留你刚手动编辑的字段）'
+        : 'AI 已拆填角色外貌与档案',
+    );
+  } catch (error) {
+    if (
+      token !== aiAssistToken ||
+      controller.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return;
+    }
+    toast.error(`AI 拆填失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (token === aiAssistToken && aiFillAbort === controller) {
+      aiFillAbort = null;
+      aiFilling.value = false;
+    }
+  }
+}
+
+async function handleConvertCharacterTraits(): Promise<void> {
+  if (traitConverting.value) {
+    abortAllAiAssist();
+    toast.info('已取消外貌互转');
+    return;
+  }
+  const draft = charDraft.value;
+  if (!draft) return;
+  const hasStaticTags = Boolean(draft.staticTags.trim());
+  const hasStaticNatural = Boolean(draft.staticNatural.trim());
+  const hasDynTags = Boolean(draft.dynamicTags.trim());
+  const hasDynNatural = Boolean(draft.dynamicNatural.trim());
+  if (!hasStaticTags && !hasStaticNatural && !hasDynTags && !hasDynNatural) {
+    toast.warning('请先填写任意一侧外貌或常服描述');
+    return;
+  }
+
+  const missingOneSide =
+    (hasStaticTags !== hasStaticNatural) || (hasDynTags !== hasDynNatural);
+  const direction = missingOneSide
+    ? 'fill_missing'
+    : activePromptMode.value === 'natural'
+      ? 'natural_to_tags'
+      : 'tags_to_natural';
+
+  abortAllAiAssist();
+  const token = aiAssistToken;
+  const controller = new AbortController();
+  traitConvertAbort = controller;
+  const expectedDraftId = draft.id;
+  const baseline = captureAiAssistBaseline(draft);
+  traitConverting.value = true;
+  try {
+    const result = await convertCharacterTraits({
+      name: normalizeCharacterName(baseline.name) || undefined,
+      direction,
+      staticTags: baseline.staticTags,
+      staticNatural: baseline.staticNatural,
+      dynamicTags: baseline.dynamicTags,
+      dynamicNatural: baseline.dynamicNatural,
+      signal: controller.signal,
+    });
+    if (
+      token !== aiAssistToken ||
+      traitConvertAbort !== controller ||
+      controller.signal.aborted ||
+      !charDraft.value ||
+      charDraft.value.id !== expectedDraftId
+    ) {
+      return;
+    }
+    const target = charDraft.value;
+    if (
+      normalizeCharacterName(target.name) !== normalizeCharacterName(baseline.name) ||
+      normalizeCharacterQualifier(target.qualifier) !== normalizeCharacterQualifier(baseline.qualifier)
+    ) {
+      toast.info('角色名或特殊标注已修改，已放弃过时的 AI 提取结果');
+      return;
+    }
+
+    let preservedManualFields = false;
+    const applyField = (
+      field: keyof AiAssistBaseline,
+      nextValue: string,
+      condition = true,
+    ): void => {
+      if (!condition || !nextValue) return;
+      if (target[field] === baseline[field]) {
+        target[field] = nextValue;
+      } else if (target[field] !== nextValue) {
+        preservedManualFields = true;
+      }
+    };
+
+    if (direction === 'fill_missing') {
+      applyField('staticTags', result.staticTraits.tags, !baseline.staticTags.trim());
+      applyField('staticNatural', result.staticTraits.natural, !baseline.staticNatural.trim());
+      applyField('dynamicTags', result.defaultDynamic.tags, !baseline.dynamicTags.trim());
+      applyField('dynamicNatural', result.defaultDynamic.natural, !baseline.dynamicNatural.trim());
+    } else if (direction === 'tags_to_natural') {
+      applyField('staticNatural', result.staticTraits.natural);
+      applyField('dynamicNatural', result.defaultDynamic.natural);
+    } else {
+      applyField('staticTags', result.staticTraits.tags);
+      applyField('dynamicTags', result.defaultDynamic.tags);
+    }
+
+    if (activePromptMode.value === 'tags') {
+      if (target.staticNatural.trim()) secondaryStaticOpen.value = true;
+      if (target.dynamicNatural.trim()) secondaryDynamicOpen.value = true;
+    } else if (activePromptMode.value === 'natural') {
+      if (target.staticTags.trim()) secondaryStaticOpen.value = true;
+      if (target.dynamicTags.trim()) secondaryDynamicOpen.value = true;
+    }
+    toast.success(
+      preservedManualFields
+        ? '已回填 AI 结果（已保留你刚手动编辑的字段）'
+        : '已完成外貌描述补全/互转',
+    );
+  } catch (error) {
+    if (
+      token !== aiAssistToken ||
+      controller.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return;
+    }
+    toast.error(`外貌互转失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (token === aiAssistToken && traitConvertAbort === controller) {
+      traitConvertAbort = null;
+      traitConverting.value = false;
+    }
+  }
+}
 
 const isDraftAvatarGenerating = computed<boolean>(() => {
   if (avatarGenerating.value) return true;
@@ -206,7 +785,9 @@ function removeDraftReferenceImage(): void {
 }
 
 function switchScope(next: CharacterScope): void {
+  packFileLoadToken += 1;
   activeScope.value = next;
+  selectedQualifierFilter.value = 'all';
   if (charDraft.value && charDraft.value.scope !== next) {
     closeEditor();
   }
@@ -455,6 +1036,7 @@ function currentChatScopeId(): string {
 }
 
 function closeEditor(): void {
+  abortAllAiAssist();
   bumpAvatarActionToken();
   bumpRefActionToken();
   activeAvatarUploadToken = 0;
@@ -464,9 +1046,12 @@ function closeEditor(): void {
   avatarUploading.value = false;
   avatarGenerating.value = false;
   refUploading.value = false;
+  aiFillInput.value = '';
   charDraft.value = null;
   editorTab.value = 'appearance';
   dynamicSectionOpen.value = false;
+  secondaryStaticOpen.value = false;
+  secondaryDynamicOpen.value = false;
   secondaryVoiceFieldsOpen.value = false;
   voiceTuningOpen.value = false;
   emotionOverridesOpen.value = false;
@@ -475,6 +1060,8 @@ function closeEditor(): void {
 }
 
 function startCreateCharacter(): void {
+  packFileLoadToken += 1;
+  abortAllAiAssist();
   bumpAvatarActionToken();
   bumpRefActionToken();
   activeAvatarUploadToken = 0;
@@ -486,8 +1073,11 @@ function startCreateCharacter(): void {
   refUploading.value = false;
   avatarPickerOpen.value = false;
   refPickerOpen.value = false;
+  aiFillInput.value = '';
   editorTab.value = 'appearance';
   dynamicSectionOpen.value = false;
+  secondaryStaticOpen.value = false;
+  secondaryDynamicOpen.value = false;
   secondaryVoiceFieldsOpen.value = false;
   voiceTuningOpen.value = false;
   emotionOverridesOpen.value = false;
@@ -500,6 +1090,7 @@ function startCreateCharacter(): void {
     chatId: activeScope.value === 'chat' ? currentChatScopeId() : undefined,
     metadataRef: activeScope.value === 'chat' ? tryGetStContext()?.chatMetadata : undefined,
     name: '',
+    qualifier: '',
     aliasesText: '',
     briefNote: '',
     staticTags: '',
@@ -521,6 +1112,8 @@ function startCreateCharacter(): void {
 }
 
 function startEditCharacter(card: CharacterCard): void {
+  packFileLoadToken += 1;
+  abortAllAiAssist();
   bumpAvatarActionToken();
   bumpRefActionToken();
   activeAvatarUploadToken = 0;
@@ -532,6 +1125,7 @@ function startEditCharacter(card: CharacterCard): void {
   refUploading.value = false;
   avatarPickerOpen.value = false;
   refPickerOpen.value = false;
+  aiFillInput.value = '';
   const voice = card.voice;
   const emotionRefs: CharacterEmotionRefDraft[] = voice?.emotionRefs
     ? (Object.entries(voice.emotionRefs) as Array<[SpeechEmotion, CharacterEmotionVoiceOverride]>).map(
@@ -547,6 +1141,14 @@ function startEditCharacter(card: CharacterCard): void {
     : [];
   editorTab.value = 'appearance';
   dynamicSectionOpen.value = hasDefaultDynamic(card);
+  secondaryStaticOpen.value =
+    activePromptMode.value === 'natural'
+      ? Boolean(card.staticTraits.tags.trim())
+      : Boolean(card.staticTraits.natural.trim());
+  secondaryDynamicOpen.value =
+    activePromptMode.value === 'natural'
+      ? Boolean(card.defaultDynamic?.tags?.trim())
+      : Boolean(card.defaultDynamic?.natural?.trim());
   voiceTuningOpen.value = false;
   emotionOverridesOpen.value = emotionRefs.length > 0;
   previewEmotion.value = 'neutral';
@@ -557,6 +1159,7 @@ function startEditCharacter(card: CharacterCard): void {
     chatId: activeScope.value === 'chat' ? currentChatScopeId() : undefined,
     metadataRef: activeScope.value === 'chat' ? tryGetStContext()?.chatMetadata : undefined,
     name: card.name,
+    qualifier: card.qualifier ?? '',
     avatarImage: card.avatarImage,
     referenceImage: card.referenceImage,
     aliasesText: card.aliases.join(', '),
@@ -635,16 +1238,18 @@ function pickAvatarFromHistory(path: string): void {
 async function handleGenerateDraftAvatar(): Promise<void> {
   const draft = charDraft.value;
   if (!draft || avatarUploading.value || isDraftAvatarGenerating.value) return;
-  const cleanName = draft.name.trim().replace(/^@+/, '');
+  const cleanName = normalizeCharacterName(draft.name);
   if (!cleanName) {
     toast.warning('请先填写角色名称');
     return;
   }
+  const cleanQualifier = normalizeCharacterQualifier(draft.qualifier);
   const dynTags = draft.dynamicTags.trim();
   const dynNatural = draft.dynamicNatural.trim();
   const previewCard: CharacterCard = {
     id: draft.id,
     name: cleanName,
+    ...(cleanQualifier ? { qualifier: cleanQualifier } : {}),
     aliases: parseAliases(draft.aliasesText),
     ...(draft.briefNote.trim() ? { briefNote: draft.briefNote.trim() } : {}),
     staticTraits: {
@@ -782,11 +1387,12 @@ async function saveCharacterDraft(): Promise<void> {
     return;
   }
 
-  const cleanName = draft.name.trim().replace(/^@+/, '');
+  const cleanName = normalizeCharacterName(draft.name);
   if (!cleanName) {
     toast.warning('请填写角色名称');
     return;
   }
+  const cleanQualifier = normalizeCharacterQualifier(draft.qualifier);
 
   const dynTags = draft.dynamicTags.trim();
   const dynNatural = draft.dynamicNatural.trim();
@@ -804,6 +1410,7 @@ async function saveCharacterDraft(): Promise<void> {
   const next: CharacterCard = {
     id: draft.id,
     name: cleanName,
+    ...(cleanQualifier ? { qualifier: cleanQualifier } : {}),
     ...(avatarImage ? { avatarImage } : {}),
     ...(referenceImage ? { referenceImage } : {}),
     aliases: parseAliases(draft.aliasesText),
@@ -825,22 +1432,18 @@ async function saveCharacterDraft(): Promise<void> {
 
   if (draft.scope === 'global') {
     const targetList = settings.globalCharacters;
+    const previousList = [...targetList];
     const idx = targetList.findIndex((c) => c.id === next.id);
-    const previous = idx >= 0 ? JSON.parse(JSON.stringify(targetList[idx])) : null;
     if (idx >= 0) {
       targetList.splice(idx, 1, next);
     } else {
       targetList.push(next);
     }
     if (!persistSettings(toast)) {
-      if (previous && idx >= 0) targetList.splice(idx, 1, previous);
-      else if (idx === -1) {
-        const addedIdx = targetList.findIndex((c) => c.id === next.id);
-        if (addedIdx >= 0) targetList.splice(addedIdx, 1);
-      }
+      targetList.splice(0, targetList.length, ...previousList);
       return;
     }
-    toast.success(`已保存「@${next.name}」`);
+    toast.success(`已保存「${formatCharacterRef(next)}」`);
   } else {
     const saved = await enqueueChatSettingsMutation(async (persistDirect) => {
       const sameChat = () =>
@@ -851,9 +1454,7 @@ async function saveCharacterDraft(): Promise<void> {
         toast.warning('当前聊天已切换，已取消保存当前聊天角色');
         return false;
       }
-      const previousChatSnapshot: CharacterCard[] = JSON.parse(
-        JSON.stringify(chatSettings.characters),
-      );
+      const previousChatSnapshot = [...chatSettings.characters];
       const idx = chatSettings.characters.findIndex((c) => c.id === next.id);
       if (idx >= 0) {
         chatSettings.characters.splice(idx, 1, next);
@@ -875,7 +1476,7 @@ async function saveCharacterDraft(): Promise<void> {
       return true;
     });
     if (!saved) return;
-    toast.success(`已保存「@${next.name}」`);
+    toast.success(`已保存「${formatCharacterRef(next)}」`);
   }
 
   if (charDraft.value === expectedDraft) {
@@ -887,10 +1488,11 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
   const scope = activeScope.value;
   const frozenChatId = scope === 'chat' ? currentChatScopeId() : undefined;
   const frozenMetadataRef = scope === 'chat' ? tryGetStContext()?.chatMetadata : undefined;
+  const cardRef = formatCharacterRef(card);
 
   const accepted = await confirm({
     title: '删除角色卡',
-    message: `确定删除「@${card.name}」吗？`,
+    message: `确定删除「${cardRef}」吗？`,
     confirmText: '确认删除',
     danger: true,
   });
@@ -910,7 +1512,7 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
     const targetList = settings.globalCharacters;
     const idx = targetList.findIndex((c) => c.id === card.id);
     if (idx < 0) return;
-    const previousSnapshot: CharacterCard[] = JSON.parse(JSON.stringify(targetList));
+    const previousSnapshot = [...targetList];
     targetList.splice(idx, 1);
     if (!persistSettings(toast)) {
       settings.globalCharacters.splice(0, settings.globalCharacters.length, ...previousSnapshot);
@@ -919,7 +1521,7 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
     if (charDraft.value?.id === card.id) {
       closeEditor();
     }
-    toast.success(`已删除「@${card.name}」`);
+    toast.success(`已删除「${cardRef}」`);
   } else {
     const deleted = await enqueueChatSettingsMutation(async (persistDirect) => {
       const sameChat = () =>
@@ -932,9 +1534,7 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
       }
       const idx = chatSettings.characters.findIndex((c) => c.id === card.id);
       if (idx < 0) return false;
-      const previousSnapshot: CharacterCard[] = JSON.parse(
-        JSON.stringify(chatSettings.characters),
-      );
+      const previousSnapshot = [...chatSettings.characters];
       chatSettings.characters.splice(idx, 1);
       const token = ++chatCharacterMutationVersion;
       const ok = await persistDirect(toast);
@@ -950,11 +1550,17 @@ async function deleteCharacter(card: CharacterCard): Promise<void> {
     if (charDraft.value?.id === card.id) {
       closeEditor();
     }
-    toast.success(`已删除「@${card.name}」`);
+    toast.success(`已删除「${cardRef}」`);
   }
 }
 
 onBeforeUnmount(() => {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  packFileLoadToken += 1;
+  abortAllAiAssist();
   bumpAvatarActionToken();
   bumpRefActionToken();
   activeAvatarUploadToken = 0;
@@ -975,6 +1581,42 @@ onBeforeUnmount(() => {
         </div>
         <div class="ink-page-actions">
           <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="open-batch-import"
+            @click="openBatchImportModal"
+          >
+            <SvgIcon name="sparkles" :size="14" />
+            <span>AI 批量导入</span>
+          </InkButton>
+          <InkButton
+            variant="ghost"
+            size="sm"
+            data-ink-action="import-char-pack"
+            @click="packUploadInput?.click()"
+          >
+            <SvgIcon name="upload" :size="14" />
+            <span>导入角色包</span>
+          </InkButton>
+          <input
+            ref="packUploadInput"
+            type="file"
+            accept=".json,application/json"
+            class="ink-sr-file-input"
+            data-ink-input="char-pack-file"
+            @change="handlePackFileChange"
+          />
+          <InkButton
+            variant="ghost"
+            size="sm"
+            :disabled="currentList.length === 0"
+            data-ink-action="export-char-pack"
+            @click="handleExportCharacterPack"
+          >
+            <SvgIcon name="download" :size="14" />
+            <span>导出角色包</span>
+          </InkButton>
+          <InkButton
             variant="primary"
             size="sm"
             data-ink-action="add-character"
@@ -986,33 +1628,143 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <!-- Scope Switcher -->
-      <div class="ink-section-head">
-        <div class="ink-segmented" role="tablist" aria-label="角色作用域">
+      <!-- Scope Switcher & Search Toolbar -->
+      <div class="ink-char-toolbar">
+        <div class="ink-section-head">
+          <div class="ink-segmented" role="tablist" aria-label="角色作用域">
+            <button
+              type="button"
+              role="tab"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': activeScope === 'global' }"
+              :aria-selected="activeScope === 'global' ? 'true' : 'false'"
+              data-ink-char-scope="global"
+              @click="switchScope('global')"
+            >
+              <span>全局</span>
+              <span class="ink-filter-count">({{ settings.globalCharacters.length }})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ink-segmented-btn"
+              :class="{ 'ink-segmented-btn--active': activeScope === 'chat' }"
+              :aria-selected="activeScope === 'chat' ? 'true' : 'false'"
+              data-ink-char-scope="chat"
+              @click="switchScope('chat')"
+            >
+              <span>当前聊天</span>
+              <span class="ink-filter-count">({{ chatSettings.characters.length }})</span>
+            </button>
+          </div>
+
+          <div v-if="currentList.length > 0" class="ink-char-search-wrap">
+            <InkInput
+              v-model="searchInput"
+              size="sm"
+              type="search"
+              placeholder="搜索角色名 / 标注 / 别名 / 外貌…"
+              data-ink-input="char-search"
+              @enter="flushSearchNow"
+            >
+              <template #prefix>
+                <SvgIcon name="search" :size="13" />
+              </template>
+              <template v-if="searchInput" #suffix>
+                <button
+                  type="button"
+                  class="ink-char-search-clear"
+                  aria-label="清空搜索"
+                  data-ink-action="clear-char-search"
+                  @click="clearSearch"
+                >
+                  <SvgIcon name="close" :size="12" />
+                </button>
+              </template>
+            </InkInput>
+          </div>
+        </div>
+
+        <!-- Qualifier Group Filter Chips -->
+        <div
+          v-if="currentList.length > 0 && qualifierGroups.length > 0"
+          class="ink-char-chips"
+          role="group"
+          aria-label="按特殊标注筛选"
+          data-ink-char-qualifier-filter
+        >
           <button
             type="button"
-            role="tab"
-            class="ink-segmented-btn"
-            :class="{ 'ink-segmented-btn--active': activeScope === 'global' }"
-            :aria-selected="activeScope === 'global' ? 'true' : 'false'"
-            data-ink-char-scope="global"
-            @click="switchScope('global')"
+            class="ink-char-chip"
+            :class="{ 'ink-char-chip--active': selectedQualifierFilter === 'all' }"
+            :aria-pressed="selectedQualifierFilter === 'all' ? 'true' : 'false'"
+            data-ink-qualifier-chip="all"
+            @click="selectedQualifierFilter = 'all'"
           >
-            <span>全局</span>
-            <span class="ink-filter-count">({{ settings.globalCharacters.length }})</span>
+            <span>全部</span>
+            <span class="ink-filter-count">({{ currentList.length }})</span>
           </button>
           <button
+            v-for="group in qualifierGroups"
+            :key="group.qualifier || '__untagged__'"
             type="button"
-            role="tab"
-            class="ink-segmented-btn"
-            :class="{ 'ink-segmented-btn--active': activeScope === 'chat' }"
-            :aria-selected="activeScope === 'chat' ? 'true' : 'false'"
-            data-ink-char-scope="chat"
-            @click="switchScope('chat')"
+            class="ink-char-chip"
+            :class="{ 'ink-char-chip--active': selectedQualifierFilter === group.qualifier }"
+            :aria-pressed="selectedQualifierFilter === group.qualifier ? 'true' : 'false'"
+            :data-ink-qualifier-chip="group.qualifier"
+            @click="selectedQualifierFilter = group.qualifier"
           >
-            <span>当前聊天</span>
-            <span class="ink-filter-count">({{ chatSettings.characters.length }})</span>
+            <span>{{ group.qualifier || '未标注' }}</span>
+            <span class="ink-filter-count">({{ group.count }})</span>
           </button>
+        </div>
+
+        <!-- Current Chat Enabled Global Qualifier Groups Control Bar -->
+        <div
+          v-if="activeScope === 'chat' && settings.globalCharacters.length > 0"
+          class="ink-char-global-filter-bar"
+          data-ink-chat-global-qualifiers
+        >
+          <div class="ink-char-global-filter-head">
+            <span class="ink-field-label">本聊天启用的全局标注组</span>
+            <span class="ink-field-hint">
+              {{
+                isAllGlobalQualifiersEnabled
+                  ? '当前全部启用；点选下方分组可仅启用所需世界观，降 Token 防串台'
+                  : `已启用 ${chatSettings.enabledGlobalQualifiers?.length ?? 0} 个全局分组`
+              }}
+            </span>
+          </div>
+          <div class="ink-char-chips">
+            <button
+              type="button"
+              class="ink-char-chip"
+              :class="{ 'ink-char-chip--active': isAllGlobalQualifiersEnabled }"
+              :disabled="updatingGlobalQualifiers"
+              :aria-pressed="isAllGlobalQualifiersEnabled ? 'true' : 'false'"
+              data-ink-global-qualifier-toggle="__all__"
+              @click="applyEnabledGlobalQualifiers(undefined)"
+            >
+              全部启用
+            </button>
+            <button
+              v-for="group in globalQualifierGroups"
+              :key="group.qualifier || '__untagged__'"
+              type="button"
+              class="ink-char-chip"
+              :class="{
+                'ink-char-chip--active': isGlobalQualifierEnabled(group.qualifier),
+                'ink-char-chip--muted': !isGlobalQualifierEnabled(group.qualifier),
+              }"
+              :disabled="updatingGlobalQualifiers"
+              :aria-pressed="isGlobalQualifierEnabled(group.qualifier) ? 'true' : 'false'"
+              :data-ink-global-qualifier-toggle="group.qualifier"
+              @click="toggleChatGlobalQualifier(group.qualifier)"
+            >
+              <span>{{ group.qualifier || '未标注' }}</span>
+              <span class="ink-filter-count">({{ group.count }})</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1026,98 +1778,144 @@ onBeforeUnmount(() => {
           <SvgIcon name="plus" :size="14" />
           <span>新建角色</span>
         </InkButton>
+        <InkButton variant="secondary" size="sm" @click="openBatchImportModal">
+          <SvgIcon name="sparkles" :size="14" />
+          <span>AI 批量导入</span>
+        </InkButton>
       </InkEmptyState>
 
-      <div v-else class="ink-list">
-        <div
-          v-for="card in currentList"
-          :key="card.id"
-          class="ink-list-row"
-          :data-ink-char-id="card.id"
+      <InkEmptyState
+        v-else-if="filteredList.length === 0"
+        icon="search"
+        title="未找到匹配的角色"
+        description="尝试调整搜索关键词或切换标注分组。"
+      >
+        <InkButton
+          variant="secondary"
+          size="sm"
+          @click="clearSearch(); selectedQualifierFilter = 'all'"
         >
-          <div class="ink-char-avatar" data-ink-char-avatar>
-            <img
-              v-if="hasValidAvatar(card.avatarImage)"
-              :src="card.avatarImage"
-              :alt="card.name"
-              loading="lazy"
-              @error="markAvatarBroken(card.avatarImage)"
-            />
-            <SvgIcon v-else name="user" :size="18" />
-          </div>
+          重置筛选
+        </InkButton>
+      </InkEmptyState>
 
-          <div class="ink-list-main">
-            <div class="ink-list-title-line">
-              <span class="ink-list-title">@{{ card.name }}</span>
-              <span
-                v-for="alias in card.aliases"
-                :key="alias"
-                class="ink-meta-tag"
-              >
-                {{ alias }}
-              </span>
-              <span
-                v-if="hasDefaultDynamic(card)"
-                class="ink-meta-tag"
-              >
-                含默认常服
-              </span>
-              <span
-                v-if="card.referenceImage"
-                class="ink-meta-tag"
-                data-ink-char-ref-badge
-              >
-                含基准图
-              </span>
-              <span
-                v-if="hasConfiguredVoice(card)"
-                class="ink-meta-tag"
-                data-ink-char-voice-badge
-              >
-                含声线
-              </span>
+      <template v-else>
+        <div class="ink-list">
+          <div
+            v-for="card in displayedList"
+            :key="card.id"
+            class="ink-list-row ink-char-list-row"
+            :data-ink-char-id="card.id"
+          >
+            <div class="ink-char-avatar" data-ink-char-avatar>
+              <img
+                v-if="hasValidAvatar(card.avatarImage)"
+                :src="card.avatarImage"
+                :alt="card.name"
+                loading="lazy"
+                @error="markAvatarBroken(card.avatarImage)"
+              />
+              <SvgIcon v-else name="user" :size="18" />
             </div>
-            <div class="ink-list-meta">
-              <span v-if="card.briefNote">{{ card.briefNote }}</span>
-              <span class="ink-list-mono">
-                {{ card.staticTraits.tags || card.staticTraits.natural || '未填外貌词' }}
-              </span>
-            </div>
-          </div>
 
-          <div class="ink-list-actions">
-            <InkButton
-              variant="secondary"
-              size="sm"
-              :loading="generatingAvatarIds.has(card.id)"
-              :disabled="generatingAvatarIds.has(card.id)"
-              data-ink-action="generate-saved-char-avatar"
-              @click="handleGenerateSavedAvatar(card)"
-            >
-              <SvgIcon :name="card.avatarImage ? 'refresh' : 'sparkles'" :size="13" />
-              <span>{{ card.avatarImage ? '重新生成' : 'AI 生成头像' }}</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="edit-character"
-              @click="startEditCharacter(card)"
-            >
-              <SvgIcon name="edit" :size="13" />
-              <span>编辑</span>
-            </InkButton>
-            <InkButton
-              variant="ghost"
-              size="sm"
-              data-ink-action="delete-character"
-              @click="deleteCharacter(card)"
-            >
-              <SvgIcon name="trash" :size="13" />
-              <span>删除</span>
-            </InkButton>
+            <div class="ink-list-main">
+              <div class="ink-list-title-line">
+                <span class="ink-list-title">@{{ card.name }}</span>
+                <span
+                  v-if="card.qualifier"
+                  class="ink-meta-tag ink-meta-tag--accent"
+                  data-ink-char-qualifier-badge
+                >
+                  [{{ card.qualifier }}]
+                </span>
+                <span
+                  v-if="isDuplicateUnqualified(card)"
+                  class="ink-badge ink-badge--warning"
+                  data-ink-char-dup-badge
+                >
+                  重名建议标注
+                </span>
+                <span
+                  v-for="alias in card.aliases"
+                  :key="alias"
+                  class="ink-meta-tag"
+                >
+                  {{ alias }}
+                </span>
+                <span
+                  v-if="hasDefaultDynamic(card)"
+                  class="ink-meta-tag"
+                >
+                  含默认常服
+                </span>
+                <span
+                  v-if="card.referenceImage"
+                  class="ink-meta-tag"
+                  data-ink-char-ref-badge
+                >
+                  含基准图
+                </span>
+                <span
+                  v-if="hasConfiguredVoice(card)"
+                  class="ink-meta-tag"
+                  data-ink-char-voice-badge
+                >
+                  含声线
+                </span>
+              </div>
+              <div class="ink-list-meta">
+                <span v-if="card.briefNote">{{ card.briefNote }}</span>
+                <span class="ink-list-mono">
+                  {{ card.staticTraits.tags || card.staticTraits.natural || '未填外貌词' }}
+                </span>
+              </div>
+            </div>
+
+            <div class="ink-list-actions">
+              <InkButton
+                variant="secondary"
+                size="sm"
+                :loading="generatingAvatarIds.has(card.id)"
+                :disabled="generatingAvatarIds.has(card.id)"
+                data-ink-action="generate-saved-char-avatar"
+                @click="handleGenerateSavedAvatar(card)"
+              >
+                <SvgIcon :name="card.avatarImage ? 'refresh' : 'sparkles'" :size="13" />
+                <span>{{ card.avatarImage ? '重新生成' : 'AI 生成头像' }}</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="edit-character"
+                @click="startEditCharacter(card)"
+              >
+                <SvgIcon name="edit" :size="13" />
+                <span>编辑</span>
+              </InkButton>
+              <InkButton
+                variant="ghost"
+                size="sm"
+                data-ink-action="delete-character"
+                @click="deleteCharacter(card)"
+              >
+                <SvgIcon name="trash" :size="13" />
+                <span>删除</span>
+              </InkButton>
+            </div>
           </div>
         </div>
-      </div>
+
+        <div v-if="remainingCount > 0" class="ink-char-load-more">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            data-ink-action="load-more-chars"
+            @click="visibleCount += PAGE_SIZE"
+          >
+            加载更多（剩余 {{ remainingCount }} 条）
+          </InkButton>
+        </div>
+      </template>
     </template>
 
     <!-- Character Card Editor Sub-page -->
@@ -1167,6 +1965,33 @@ onBeforeUnmount(() => {
 
       <!-- Tab 1: Appearance & Profile -->
       <template v-if="editorTab === 'appearance'">
+        <!-- Compact AI One-Line Fill Strip -->
+        <div class="ink-char-ai-fill" data-ink-char-ai-fill>
+          <div class="ink-char-ai-fill-input">
+            <InkInput
+              v-model="aiFillInput"
+              size="sm"
+              placeholder="贴入中文外貌设定、角色卡片段或「作品名 角色名」，一键 AI 拆填…"
+              :disabled="aiFilling"
+              data-ink-input="char-ai-fill-input"
+              @enter="handleAiFillCharacter"
+            >
+              <template #prefix>
+                <SvgIcon name="wand" :size="13" />
+              </template>
+            </InkInput>
+          </div>
+          <InkButton
+            :variant="aiFilling ? 'danger' : 'secondary'"
+            size="sm"
+            data-ink-action="char-ai-fill"
+            @click="handleAiFillCharacter"
+          >
+            <SvgIcon :name="aiFilling ? 'close' : 'sparkles'" :size="13" />
+            <span>{{ aiFilling ? '取消拆填' : 'AI 拆填' }}</span>
+          </InkButton>
+        </div>
+
         <!-- Compact 2-Column Avatar + Reference Image Media Pair -->
         <div class="ink-char-media-pair">
           <!-- Avatar Card -->
@@ -1399,27 +2224,64 @@ onBeforeUnmount(() => {
             data-ink-input="char-name"
           />
           <InkInput
+            v-model="charDraft.qualifier"
+            label="特殊标注（可选，防重名与分组）"
+            placeholder="例如：原神 / 东方 / 少女期"
+            data-ink-input="char-qualifier"
+          />
+        </div>
+
+        <div class="ink-char-ref-preview" data-ink-char-ref-preview>
+          <span class="ink-field-hint">引用标识：</span>
+          <code class="ink-meta-tag ink-meta-tag--mono">{{ draftRefPreview }}</code>
+        </div>
+
+        <div
+          v-if="draftDuplicateWarning"
+          class="ink-quick-avatar-notice ink-char-dup-warning"
+          role="status"
+          data-ink-char-dup-warning
+        >
+          <SvgIcon name="info" :size="14" />
+          <span>{{ draftDuplicateWarning }}</span>
+        </div>
+
+        <div class="ink-editor-grid ink-editor-grid--2">
+          <InkInput
             v-model="charDraft.aliasesText"
             label="别名（逗号分隔）"
             placeholder="例如：小白, 露露"
             data-ink-input="char-aliases"
           />
+          <InkInput
+            v-model="charDraft.briefNote"
+            label="身份备注（可选）"
+            placeholder="例如：书店店主，仅给写词 LLM 参考"
+            data-ink-input="char-brief"
+          />
         </div>
 
-        <InkInput
-          v-model="charDraft.briefNote"
-          label="身份备注（可选）"
-          placeholder="例如：书店店主，仅给写词 LLM 参考"
-          data-ink-input="char-brief"
-        />
-
-        <!-- Static Traits -->
+        <!-- Static Traits (Prompt-Mode Adaptive) -->
         <div class="ink-editor-subblock">
-          <h5 class="ink-editor-subtitle">固定外貌</h5>
-          <span class="ink-field-hint">
-            仅写发色、瞳色、体型等固定特征；勿写 solo、服装或固定表情（多人场景会冲突）
-          </span>
-          <div class="ink-editor-grid ink-editor-grid--2">
+          <div class="ink-char-static-head">
+            <div>
+              <h5 class="ink-editor-subtitle">固定外貌</h5>
+              <span class="ink-field-hint">
+                仅写发色、瞳色、体型等固定特征；勿写 solo、服装或固定表情（多人场景会冲突）
+              </span>
+            </div>
+            <InkButton
+              :variant="traitConverting ? 'danger' : 'ghost'"
+              size="sm"
+              data-ink-action="convert-char-traits"
+              @click="handleConvertCharacterTraits"
+            >
+              <SvgIcon :name="traitConverting ? 'close' : 'swap'" :size="13" />
+              <span>{{ traitConverting ? '取消转换' : 'AI 补全/互转另一侧' }}</span>
+            </InkButton>
+          </div>
+
+          <div v-if="activePromptMode === 'hybrid'" class="ink-editor-grid ink-editor-grid--2">
             <InkTextarea
               v-model="charDraft.staticTags"
               label="标签（NAI / Anima）"
@@ -1436,9 +2298,93 @@ onBeforeUnmount(() => {
               data-ink-input="char-static-natural"
             />
           </div>
+
+          <template v-else-if="activePromptMode === 'natural'">
+            <InkTextarea
+              v-model="charDraft.staticNatural"
+              label="自然语言（当前方案主格式）"
+              :rows="3"
+              placeholder="A young woman with long silver hair and amber eyes"
+              data-ink-input="char-static-natural"
+            />
+            <div class="ink-advanced-box" data-ink-char-static-secondary>
+              <button
+                type="button"
+                class="ink-advanced-trigger"
+                :aria-expanded="secondaryStaticOpen ? 'true' : 'false'"
+                data-ink-action="toggle-char-static-secondary"
+                @click="secondaryStaticOpen = !secondaryStaticOpen"
+              >
+                <span class="ink-advanced-trigger-main">
+                  <span>标签（可选，切换 NAI / Anima 时使用）</span>
+                  <span v-if="charDraft.staticTags.trim()" class="ink-meta-tag ink-meta-tag--accent">
+                    已填写
+                  </span>
+                </span>
+                <SvgIcon
+                  name="chevron-down"
+                  :size="15"
+                  class="ink-collapse-chevron"
+                  :class="{ 'ink-collapse-chevron--open': secondaryStaticOpen }"
+                />
+              </button>
+              <div v-if="secondaryStaticOpen" class="ink-advanced-body">
+                <InkTextarea
+                  v-model="charDraft.staticTags"
+                  label="标签（NAI / Anima）"
+                  :rows="3"
+                  monospace
+                  placeholder="1girl, silver long hair, amber eyes"
+                  data-ink-input="char-static-tags"
+                />
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <InkTextarea
+              v-model="charDraft.staticTags"
+              label="标签（NAI / Anima）"
+              :rows="3"
+              monospace
+              placeholder="1girl, silver long hair, amber eyes"
+              data-ink-input="char-static-tags"
+            />
+            <div class="ink-advanced-box" data-ink-char-static-secondary>
+              <button
+                type="button"
+                class="ink-advanced-trigger"
+                :aria-expanded="secondaryStaticOpen ? 'true' : 'false'"
+                data-ink-action="toggle-char-static-secondary"
+                @click="secondaryStaticOpen = !secondaryStaticOpen"
+              >
+                <span class="ink-advanced-trigger-main">
+                  <span>自然语言（可选，留空自动回退标签）</span>
+                  <span v-if="charDraft.staticNatural.trim()" class="ink-meta-tag ink-meta-tag--accent">
+                    已填写
+                  </span>
+                </span>
+                <SvgIcon
+                  name="chevron-down"
+                  :size="15"
+                  class="ink-collapse-chevron"
+                  :class="{ 'ink-collapse-chevron--open': secondaryStaticOpen }"
+                />
+              </button>
+              <div v-if="secondaryStaticOpen" class="ink-advanced-body">
+                <InkTextarea
+                  v-model="charDraft.staticNatural"
+                  label="自然语言（留空回退标签）"
+                  :rows="3"
+                  placeholder="A young woman with long silver hair and amber eyes"
+                  data-ink-input="char-static-natural"
+                />
+              </div>
+            </div>
+          </template>
         </div>
 
-        <!-- Optional Default Dynamic (Collapsible) -->
+        <!-- Optional Default Dynamic (Collapsible, Prompt-Mode Adaptive) -->
         <div class="ink-advanced-box" data-ink-char-dynamic-section>
           <button
             type="button"
@@ -1466,7 +2412,7 @@ onBeforeUnmount(() => {
           </button>
 
           <div v-if="dynamicSectionOpen" class="ink-advanced-body">
-            <div class="ink-editor-grid ink-editor-grid--2">
+            <div v-if="activePromptMode === 'hybrid'" class="ink-editor-grid ink-editor-grid--2">
               <InkTextarea
                 v-model="charDraft.dynamicTags"
                 label="标签"
@@ -1483,6 +2429,90 @@ onBeforeUnmount(() => {
                 data-ink-input="char-dynamic-natural"
               />
             </div>
+
+            <template v-else-if="activePromptMode === 'natural'">
+              <InkTextarea
+                v-model="charDraft.dynamicNatural"
+                label="自然语言"
+                :rows="2"
+                placeholder="wearing a white knit sweater and pleated skirt"
+                data-ink-input="char-dynamic-natural"
+              />
+              <div class="ink-advanced-box" data-ink-char-dynamic-secondary>
+                <button
+                  type="button"
+                  class="ink-advanced-trigger"
+                  :aria-expanded="secondaryDynamicOpen ? 'true' : 'false'"
+                  data-ink-action="toggle-char-dynamic-secondary"
+                  @click="secondaryDynamicOpen = !secondaryDynamicOpen"
+                >
+                  <span class="ink-advanced-trigger-main">
+                    <span>常服标签（可选）</span>
+                    <span v-if="charDraft.dynamicTags.trim()" class="ink-meta-tag ink-meta-tag--accent">
+                      已填写
+                    </span>
+                  </span>
+                  <SvgIcon
+                    name="chevron-down"
+                    :size="15"
+                    class="ink-collapse-chevron"
+                    :class="{ 'ink-collapse-chevron--open': secondaryDynamicOpen }"
+                  />
+                </button>
+                <div v-if="secondaryDynamicOpen" class="ink-advanced-body">
+                  <InkTextarea
+                    v-model="charDraft.dynamicTags"
+                    label="标签"
+                    :rows="2"
+                    monospace
+                    placeholder="white knit sweater, pleated skirt"
+                    data-ink-input="char-dynamic-tags"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <InkTextarea
+                v-model="charDraft.dynamicTags"
+                label="标签"
+                :rows="2"
+                monospace
+                placeholder="white knit sweater, pleated skirt"
+                data-ink-input="char-dynamic-tags"
+              />
+              <div class="ink-advanced-box" data-ink-char-dynamic-secondary>
+                <button
+                  type="button"
+                  class="ink-advanced-trigger"
+                  :aria-expanded="secondaryDynamicOpen ? 'true' : 'false'"
+                  data-ink-action="toggle-char-dynamic-secondary"
+                  @click="secondaryDynamicOpen = !secondaryDynamicOpen"
+                >
+                  <span class="ink-advanced-trigger-main">
+                    <span>常服自然语言（可选，留空自动回退标签）</span>
+                    <span v-if="charDraft.dynamicNatural.trim()" class="ink-meta-tag ink-meta-tag--accent">
+                      已填写
+                    </span>
+                  </span>
+                  <SvgIcon
+                    name="chevron-down"
+                    :size="15"
+                    class="ink-collapse-chevron"
+                    :class="{ 'ink-collapse-chevron--open': secondaryDynamicOpen }"
+                  />
+                </button>
+                <div v-if="secondaryDynamicOpen" class="ink-advanced-body">
+                  <InkTextarea
+                    v-model="charDraft.dynamicNatural"
+                    label="自然语言"
+                    :rows="2"
+                    placeholder="wearing a white knit sweater and pleated skirt"
+                    data-ink-input="char-dynamic-natural"
+                  />
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </template>
@@ -1821,7 +2851,7 @@ onBeforeUnmount(() => {
         <InkButton
           variant="primary"
           size="sm"
-          :disabled="avatarUploading || refUploading"
+          :disabled="avatarUploading || refUploading || aiFilling || traitConverting"
           data-ink-action="save-character"
           @click="saveCharacterDraft"
         >
@@ -1829,5 +2859,14 @@ onBeforeUnmount(() => {
         </InkButton>
       </template>
     </InkSubPage>
+
+    <CharacterBatchImportModal
+      v-model:open="batchImportOpen"
+      :initial-scope="activeScope"
+      :initial-step="batchImportStep"
+      :initial-candidates="batchImportCandidates"
+      :initial-source-kind="batchImportSourceKind"
+      @imported="handleBatchImported"
+    />
   </div>
 </template>

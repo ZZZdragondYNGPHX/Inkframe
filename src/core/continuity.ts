@@ -1,7 +1,7 @@
 import { getMessageInkframe } from '../st/messageData';
 import type { STMessage } from '../st/types';
 import { resolveAnchor } from './anchor';
-import { findCharacter, joinPromptParts } from './charExpand';
+import { createCharacterIndex, findCharacterInIndex, formatCharacterRef, joinPromptParts, type CharacterLookupIndex } from './charExpand';
 import { cleanMessageText } from './textCleaner';
 import type {
   AnnotationImpact, CharacterCard, DraftCharacterSlot, DynamicResolution, DynamicResolutionMode, ImpactDetail,
@@ -70,9 +70,16 @@ export function computeMessageSourceHash(message: STMessage, messageUid: string,
   return messageSource(message, messageUid, swipeUid, textCleaning).sourceHash;
 }
 
-export function normalizeCharacterEntityId(nameOrId: string, characters: CharacterCard[] = []): string {
-  const key = nameOrId.trim().replace(/^char:/i, '').trim().replace(/^@/, '').trim();
-  return 'char:' + (findCharacter(characters, key, key)?.id ?? key.toLowerCase());
+function entityCard(index: CharacterLookupIndex, nameOrId: string) {
+  const key = nameOrId.trim().replace(/^char:/i, '').trim();
+  return (/^[@＠]/.test(key) ? undefined : findCharacterInIndex(index, '', key)) ?? findCharacterInIndex(index, key);
+}
+
+export function normalizeCharacterEntityId(nameOrId: string, characters?: CharacterCard[] | CharacterLookupIndex): string {
+  const index = Array.isArray(characters) ? createCharacterIndex(characters) : characters;
+  const card = index && entityCard(index, nameOrId);
+  const key = nameOrId.trim().replace(/^char:/i, '').trim().replace(/^[@＠]/, '').trim();
+  return 'char:' + (card?.id ?? key.toLowerCase());
 }
 
 export function normalizeObjectEntityId(name: string): string {
@@ -249,12 +256,11 @@ interface ImpactOptions extends BranchOptions {
   existingPaths?: Set<string>;
 }
 
-function canonicalId(id: string, cards?: CharacterCard[], label?: string): string {
+function canonicalId(id: string, cards?: CharacterLookupIndex, label?: string): string {
   if (id === 'scene') return id;
   if (id.startsWith('obj:')) return normalizeObjectEntityId(id);
-  if (!cards?.length && id.startsWith('char:')) return id;
-  const key = id.replace(/^char:/i, '');
-  const card = cards && (findCharacter(cards, key, key) ?? (label && findCharacter(cards, label)));
+  if (!cards?.byId.size && id.startsWith('char:')) return id;
+  const card = cards && (entityCard(cards, id) ?? (label && findCharacterInIndex(cards, label)));
   return card ? 'char:' + card.id : normalizeCharacterEntityId(id);
 }
 
@@ -306,6 +312,7 @@ function applyAtCut(state: VisualState, event: VisualEvent, evidence: VisualEvid
 /** One causal walk for the active branch. Only inferred evidence depends on the preceding floor.
  * Manual locks survive prose edits, but never a change of message or swipe identity. */
 export function collectValidBranchEvents(chat: readonly STMessage[], options: Partial<ReplayOptions> = {}, analysis?: Analysis) {
+  const characterIndex = options.characters && createCharacterIndex(options.characters);
   let state = createEmptyVisualState();
   const eventsByMessage = new Map<number, VisualEvent[]>();
   const removals: Removals = new Map();
@@ -333,7 +340,7 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
       for (const annotation of bucket.annotations) {
         const end = resolveVisibleAnchor(clean, annotation.anchor, options.characters)?.end;
         if (end === undefined) {
-          if (analysis) checkImpact(analysis, messageId, swipeId, annotation, undefined, removals, options.characters);
+          if (analysis) checkImpact(analysis, messageId, swipeId, annotation, undefined, removals, characterIndex);
         } else if (end <= limit) {
           owners.set(annotation.id, end);
           if (!cuts.has(end)) cuts.set(end, []);
@@ -355,8 +362,8 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
           effectiveOffset = cut;
         }
         if (effectiveOffset > limit) continue;
-        events.push({ ...event, effectiveOffset, entityId: canonicalId(event.entityId, options.characters, event.entityLabel),
-          targetEntityId: event.targetEntityId && canonicalId(event.targetEntityId, options.characters, event.targetEntityLabel) });
+        events.push({ ...event, effectiveOffset, entityId: canonicalId(event.entityId, characterIndex, event.entityLabel),
+          targetEntityId: event.targetEntityId && canonicalId(event.targetEntityId, characterIndex, event.targetEntityLabel) });
       }
     }
     events.sort(byOffset);
@@ -394,7 +401,7 @@ export function collectValidBranchEvents(chat: readonly STMessage[], options: Pa
       if (analysis || shots.length) {
         for (const annotation of annotations) {
           const { view, visibleRemovals } = viewFor(annotation.id);
-          if (analysis) checkImpact(analysis, messageId, swipeId, annotation, view, visibleRemovals, options.characters);
+          if (analysis) checkImpact(analysis, messageId, swipeId, annotation, view, visibleRemovals, characterIndex);
         }
       }
       if (final && end === limit && shots.length) {
@@ -421,22 +428,30 @@ function fieldLabel(field: string, category?: VisualFactCategory): string {
   if (field === '__cleared__' || field === '__default_dynamic__') return '动态外观';
   return category && !/\p{Script=Han}/u.test(field) ? fieldLabels[category] : field;
 }
-function characterLabel(id: string, fallback: string, characters?: CharacterCard[]): string {
-  return characters?.find(card => 'char:' + card.id === id)?.name ?? fallback;
+function cardByEntityId(index: CharacterLookupIndex | undefined, id: string) {
+  return id.startsWith('char:') ? index?.byId.get(id.slice(5)) : undefined;
+}
+
+function characterLabel(id: string, fallback: string, characters?: CharacterLookupIndex): string {
+  const card = cardByEntityId(characters, id);
+  return card?.qualifier ? formatCharacterRef(card).slice(1) : card?.name ?? fallback;
 }
 
 /** A chat override can replace a global card without changing the character's identity. */
-function characterKey(state: LedgerState, subject: CharacterCard | string, characters?: CharacterCard[]): string {
+function characterKey(state: LedgerState, subject: CharacterCard | string, characters?: CharacterLookupIndex): string {
   const id = typeof subject === 'string' ? normalizeCharacterEntityId(subject, characters) : 'char:' + subject.id;
   const known = (key: string) => state.characters[key] || state.clearedCharacterFields[key];
   if (known(id)) return id;
-  const card = typeof subject === 'string' ? characters?.find(item => 'char:' + item.id === id) : subject;
-  const names = new Set((card ? [card.name, ...card.aliases] : [id]).map(name => normalizeCharacterEntityId(name)));
+  const card = typeof subject === 'string' ? cardByEntityId(characters, id) : subject;
+  const names = new Set((card ? [card.name, ...card.aliases].map(name =>
+    formatCharacterRef({ name, qualifier: card.qualifier })) : [id]).map(name => normalizeCharacterEntityId(name)));
   for (const name of names) if (known(name)) return name;
   for (const [key, fields] of Object.entries(state.characters)) {
+    if (cardByEntityId(characters, key)) continue;
     if (Object.values(fields).some(fact => names.has(normalizeCharacterEntityId(fact.entityLabel)))) return key;
   }
   for (const [key, label] of Object.entries(state.clearedCharacterLabels ?? {})) {
+    if (cardByEntityId(characters, key)) continue;
     if (names.has(normalizeCharacterEntityId(label))) return key;
   }
   return id;
@@ -458,25 +473,27 @@ function dynamicFallback(state: VisualState, id: string, card?: CharacterCard) {
   if (value) return { field: '__default_dynamic__', value };
 }
 
-export function snapshotUsedFacts(state: VisualState, characterNames: readonly string[], characters?: CharacterCard[],
+export function snapshotUsedFacts(state: VisualState, characterNames: readonly string[], cards?: CharacterCard[],
   draftCharacters?: readonly DraftCharacterSlot[]): UsedFactSnapshot[] {
+  const characters = createCharacterIndex(cards ?? []);
   const selected = new Map<string, { name: string; card?: CharacterCard }>();
   const slots = new Map<string, DraftCharacterSlot>();
   for (const slot of draftCharacters ?? []) {
-    const card = findCharacter(characters ?? [], slot.name, slot.cardId);
+    const card = findCharacterInIndex(characters, slot.name, slot.cardId);
+    if (!card && slot.cardId) continue;
     const id = characterKey(state, card ?? slot.name, characters);
     if (!slots.has(id)) slots.set(id, slot);
   }
   for (const name of characterNames) {
-    const card = findCharacter(characters ?? [], name, name.replace(/^char:/i, ''));
+    const card = entityCard(characters, name);
     const id = characterKey(state, card ?? name, characters);
     const slot = slots.get(id);
     if (slot?.dynamicMode === 'empty' || slot?.dynamicOverride?.trim()) continue;
-    selected.set(id, { name: card?.name ?? name, card });
+    selected.set(id, { name: card ? formatCharacterRef(card).slice(1) : name, card });
   }
   const snapshots: UsedFactSnapshot[] = promptFacts(state).filter(fact => !fact.entityId.startsWith('char:') || selected.has(fact.entityId))
     .map(fact => ({
-      factId: fact.id, entityId: fact.entityId, entityLabel: selected.get(fact.entityId)?.card?.name ?? fact.entityLabel,
+      factId: fact.id, entityId: fact.entityId, entityLabel: selected.get(fact.entityId)?.name ?? fact.entityLabel,
       category: fact.category, field: fact.field, value: fact.value,
       sourceMessageId: fact.evidence?.messageId, sourceQuote: fact.evidence?.quote,
     }));
@@ -489,17 +506,18 @@ export function snapshotUsedFacts(state: VisualState, characterNames: readonly s
 }
 
 export function resolveCharacterDynamicFromLedger(state: VisualState, cardOrName: CharacterCard | string, mode: PromptMode,
-  explicitDynamic?: string, explicitMode?: DynamicResolutionMode, characters?: CharacterCard[]): DynamicResolution {
+  explicitDynamic?: string, explicitMode?: DynamicResolutionMode, characters?: CharacterCard[] | CharacterLookupIndex): DynamicResolution {
   if (explicitMode === 'empty') return { mode: 'empty' };
   if (explicitDynamic?.trim()) return { mode: 'resolved', text: explicitDynamic.trim() };
-  const id = characterKey(state, cardOrName, characters);
+  const id = characterKey(state, cardOrName, Array.isArray(characters) ? createCharacterIndex(characters) : characters);
   const values = Object.values(state.characters[id] ?? {}).map(fact => fact.value);
   const text = mode === 'natural' ? values.join('；') : joinPromptParts(...values);
   if (text) return { mode: 'resolved', text };
   return state.clearedCharacterFields[id]?.length ? { mode: 'empty' } : { mode: 'default' };
 }
 
-export function formatVisualStateForPrompt(state: VisualState, characters?: CharacterCard[]): string {
+export function formatVisualStateForPrompt(state: VisualState, cards?: CharacterCard[]): string {
+  const characters = cards && createCharacterIndex(cards);
   const lines = promptFacts(state).map(fact => {
     const label = fact.entityId === 'scene' ? '场景' : characterLabel(fact.entityId, fact.entityLabel, characters);
     const value = isOwner(fact) ? characterLabel(fact.value, fact.value.slice(5), characters) : fact.value;
@@ -512,9 +530,9 @@ export function formatVisualStateForPrompt(state: VisualState, characters?: Char
 }
 
 function changedFact(state: VisualState, used: UsedFactSnapshot, removals: Removals,
-  characters?: CharacterCard[]): ImpactDetail | undefined {
+  characters?: CharacterLookupIndex): ImpactDetail | undefined {
   const canonical = canonicalId(used.entityId, characters, used.entityLabel);
-  const card = characters?.find(item => 'char:' + item.id === canonical);
+  const card = cardByEntityId(characters, canonical);
   const entityId = card ? characterKey(state, card, characters) : canonical;
   if (used.field === '__cleared__' || used.field === '__default_dynamic__') {
     const fallback = dynamicFallback(state, entityId, card);
@@ -552,7 +570,7 @@ function impactSummary(detail: ImpactDetail, category?: VisualFactCategory): str
 }
 
 function checkImpact(analysis: Analysis, messageId: number, swipeId: string, annotation: SentenceAnnotation,
-  state: VisualState | undefined, removals: Removals, characters?: CharacterCard[]): void {
+  state: VisualState | undefined, removals: Removals, characters?: CharacterLookupIndex): void {
   if (!annotation.candidates.length) return;
   const candidate = annotation.candidates.find(item => item.id === annotation.selectedCandidateId) ??
     annotation.candidates.reduce((latest, item) => item.createdAt >= latest.createdAt ? item : latest);

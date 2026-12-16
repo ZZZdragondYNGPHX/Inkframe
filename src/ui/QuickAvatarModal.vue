@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  characterIdentityKey,
+  normalizeCharacterName,
+  normalizeCharacterQualifier,
+} from '../core/charExpand';
+import { extractCharacterFromCurrentChat } from '../state/characterTools';
 import { closeQuickAvatarModal, floorStageState } from '../state/floorStageState';
 import { createQuickChatCharacterAndAvatar } from '../state/pipeline';
 import { chatSettings } from '../state/settings';
@@ -8,21 +14,25 @@ import { InkButton, InkInput, InkModal, InkTextarea, SvgIcon, useToast } from '.
 const toast = useToast();
 
 const name = ref('');
+const qualifier = ref('');
 const staticTags = ref('');
 const staticNatural = ref('');
 const briefNote = ref('');
 const submitting = ref(false);
+const extracting = ref(false);
 let activeAbort: AbortController | null = null;
+let extractAbort: AbortController | null = null;
 
 const matchedExistingCard = computed(() => {
-  const normalize = (raw: string) => raw.trim().replace(/^@+/, '').trim().toLowerCase();
-  const target = normalize(name.value);
-  if (!target) return null;
-  return chatSettings.characters.find((card) => normalize(card.name) === target) ?? null;
+  const cleanName = normalizeCharacterName(name.value);
+  if (!cleanName) return null;
+  const targetKey = characterIdentityKey({ name: cleanName, qualifier: qualifier.value });
+  return chatSettings.characters.find((card) => characterIdentityKey(card) === targetKey) ?? null;
 });
 
 function resetForm(): void {
   name.value = floorStageState.quickAvatarModal.speakerName || '';
+  qualifier.value = '';
   staticTags.value = '';
   staticNatural.value = '';
   briefNote.value = '';
@@ -35,13 +45,28 @@ function abortActive(): void {
   }
 }
 
+function abortExtract(): void {
+  if (extractAbort) {
+    extractAbort.abort();
+    extractAbort = null;
+  }
+  extracting.value = false;
+}
+
 watch(
-  () => [floorStageState.quickAvatarModal.open, floorStageState.quickAvatarModal.speakerName] as const,
+  () =>
+    [
+      floorStageState.quickAvatarModal.open,
+      floorStageState.quickAvatarModal.speakerName,
+      floorStageState.quickAvatarModal.messageId,
+    ] as const,
   ([open]) => {
     if (open) {
+      abortExtract();
       resetForm();
     } else {
       abortActive();
+      abortExtract();
       submitting.value = false;
     }
   },
@@ -50,6 +75,7 @@ watch(
 
 function handleClose(): void {
   abortActive();
+  abortExtract();
   submitting.value = false;
   closeQuickAvatarModal();
 }
@@ -58,9 +84,62 @@ function handleOpenChange(open: boolean): void {
   if (!open) handleClose();
 }
 
-async function handleSubmit(): Promise<void> {
+async function handleAiExtract(): Promise<void> {
   if (submitting.value) return;
-  const cleanName = name.value.trim().replace(/^@+/, '').trim();
+  if (extracting.value) {
+    abortExtract();
+    toast.info('已取消上下文外貌提取');
+    return;
+  }
+  const cleanName = normalizeCharacterName(name.value);
+  if (!cleanName) {
+    toast.warning('请先填写角色名称');
+    return;
+  }
+  abortExtract();
+  const controller = new AbortController();
+  extractAbort = controller;
+  extracting.value = true;
+  try {
+    const cleanQualifier = normalizeCharacterQualifier(qualifier.value) || undefined;
+    const candidate = await extractCharacterFromCurrentChat({
+      name: cleanName,
+      qualifier: cleanQualifier,
+      messageId: floorStageState.quickAvatarModal.messageId ?? undefined,
+      signal: controller.signal,
+    });
+    if (extractAbort !== controller || controller.signal.aborted || !floorStageState.quickAvatarModal.open) {
+      return;
+    }
+    if (!qualifier.value.trim() && candidate.qualifier) {
+      qualifier.value = candidate.qualifier;
+    }
+    if (candidate.staticTraits.tags) {
+      staticTags.value = candidate.staticTraits.tags;
+    }
+    if (candidate.staticTraits.natural) {
+      staticNatural.value = candidate.staticTraits.natural;
+    }
+    if (candidate.briefNote) {
+      briefNote.value = candidate.briefNote;
+    }
+    toast.success('已从当前上下文提取角色外貌');
+  } catch (error) {
+    if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      return;
+    }
+    toast.error(`提取外貌失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (extractAbort === controller) {
+      extractAbort = null;
+      extracting.value = false;
+    }
+  }
+}
+
+async function handleSubmit(): Promise<void> {
+  if (submitting.value || extracting.value) return;
+  const cleanName = normalizeCharacterName(name.value);
   if (!cleanName) {
     toast.warning('请填写角色名称');
     return;
@@ -70,11 +149,13 @@ async function handleSubmit(): Promise<void> {
   activeAbort = controller;
   submitting.value = true;
   try {
+    const trimmedQualifier = normalizeCharacterQualifier(qualifier.value);
     const trimmedTags = staticTags.value.trim();
     const trimmedNatural = staticNatural.value.trim();
     const trimmedBrief = briefNote.value.trim();
     const result = await createQuickChatCharacterAndAvatar({
       name: cleanName,
+      ...(trimmedQualifier ? { qualifier: trimmedQualifier } : {}),
       staticTags: trimmedTags || undefined,
       staticNatural: trimmedNatural || undefined,
       briefNote: trimmedBrief || undefined,
@@ -98,6 +179,7 @@ async function handleSubmit(): Promise<void> {
 
 onBeforeUnmount(() => {
   abortActive();
+  abortExtract();
 });
 </script>
 
@@ -111,13 +193,38 @@ onBeforeUnmount(() => {
     @update:open="handleOpenChange"
   >
     <div class="ink-quick-avatar-form" data-ink-quick-avatar-form>
-      <InkInput
-        v-model="name"
-        label="角色名称"
-        placeholder="例如：白露"
-        :disabled="submitting"
-        data-ink-input="quick-avatar-name"
-      />
+      <div class="ink-editor-grid ink-editor-grid--2">
+        <InkInput
+          v-model="name"
+          label="角色名称"
+          placeholder="例如：白露"
+          :disabled="submitting || extracting"
+          data-ink-input="quick-avatar-name"
+        />
+        <InkInput
+          v-model="qualifier"
+          label="特殊标注（可选）"
+          placeholder="例如：原神 / 少女期"
+          :disabled="submitting || extracting"
+          data-ink-input="quick-avatar-qualifier"
+        />
+      </div>
+
+      <div class="ink-quick-avatar-ai-row">
+        <span class="ink-field-hint">
+          可从当前楼层与世界书自动抓取该角色外貌与身份
+        </span>
+        <InkButton
+          :variant="extracting ? 'danger' : 'secondary'"
+          size="sm"
+          :disabled="submitting"
+          data-ink-action="quick-avatar-ai-extract"
+          @click="handleAiExtract"
+        >
+          <SvgIcon :name="extracting ? 'close' : 'wand'" :size="13" />
+          <span>{{ extracting ? '取消提取' : 'AI 从本楼上下文提取' }}</span>
+        </InkButton>
+      </div>
 
       <div
         v-if="matchedExistingCard"
@@ -134,7 +241,7 @@ onBeforeUnmount(() => {
         label="固定外貌标签（NAI / Anima）"
         :rows="2"
         monospace
-        :disabled="submitting"
+        :disabled="submitting || extracting"
         placeholder="1girl, silver long hair, amber eyes"
         data-ink-input="quick-avatar-tags"
       />
@@ -143,7 +250,7 @@ onBeforeUnmount(() => {
         v-model="staticNatural"
         label="自然语言外貌描述（留空回退标签）"
         :rows="2"
-        :disabled="submitting"
+        :disabled="submitting || extracting"
         placeholder="A young woman with long silver hair and amber eyes"
         data-ink-input="quick-avatar-natural"
       />
@@ -152,7 +259,7 @@ onBeforeUnmount(() => {
         v-model="briefNote"
         label="身份备注（可选）"
         placeholder="例如：书店店主，气质沉静"
-        :disabled="submitting"
+        :disabled="submitting || extracting"
         data-ink-input="quick-avatar-brief"
       />
     </div>
@@ -170,7 +277,7 @@ onBeforeUnmount(() => {
         variant="primary"
         size="sm"
         :loading="submitting"
-        :disabled="submitting"
+        :disabled="submitting || extracting"
         data-ink-action="quick-avatar-submit"
         @click="handleSubmit"
       >
