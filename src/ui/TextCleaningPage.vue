@@ -17,8 +17,10 @@ import { containsSecretText } from '../state/secrets';
 import { settings } from '../state/settings';
 import {
   detectChronoWeavePeer,
+  listChronoWeaveRuleScopes,
   pullTagCleanRulesFromChronoWeave,
   pushTagCleanRulesToChronoWeave,
+  type TagCleanPullOptions,
 } from '../state/tagCleanSync';
 import {
   InkButton,
@@ -90,6 +92,8 @@ function handleStripInvisibleChange(next: boolean): void {
 // ============================================================================
 
 const peerState = ref(detectChronoWeavePeer());
+const peerScopes = ref(listChronoWeaveRuleScopes());
+const selectedPullSource = ref('effective');
 const pushingSync = ref(false);
 
 const peerBadgeText = computed(() => {
@@ -104,15 +108,82 @@ const peerBadgeClass = computed(() => {
   return 'ink-badge--muted';
 });
 
+function formatChronoWeaveScopeName(key?: string): string {
+  if (!key) return '';
+  if (key.startsWith('group:')) {
+    return `群聊 ${key.slice('group:'.length)}`;
+  }
+  const matched = tryGetStContext()?.characters?.find((char) => char?.avatar === key);
+  const charName = matched?.name?.trim();
+  if (charName) return charName;
+  return key.replace(/\.(?:png|jpe?g|webp|gif)$/i, '');
+}
+
+const pullScopeOptions = computed<InkSelectOption<string>[]>(() => {
+  const scopes = peerScopes.value;
+  if (!scopes || scopes.overrides.length === 0) return [];
+  const effectiveOption: InkSelectOption<string> =
+    scopes.hasActiveOverride && scopes.activeCharacterKey
+      ? {
+          value: 'effective',
+          label: '当前生效（角色覆盖）',
+          subtitle: formatChronoWeaveScopeName(scopes.activeCharacterKey),
+        }
+      : {
+          value: 'effective',
+          label: '当前生效（全局规则）',
+          subtitle: `${scopes.globalCount} 条规则`,
+        };
+  return [
+    effectiveOption,
+    {
+      value: 'global',
+      label: '全局规则',
+      subtitle: `${scopes.globalCount} 条规则`,
+    },
+    ...scopes.overrides.map((override) => ({
+      value: `character:${override.key}`,
+      label: `角色覆盖：${formatChronoWeaveScopeName(override.key)}`,
+      subtitle: `${override.count} 条规则`,
+    })),
+  ];
+});
+
 function refreshPeerStatus(): void {
   peerState.value = detectChronoWeavePeer();
+  peerScopes.value = listChronoWeaveRuleScopes();
+  if (selectedPullSource.value.startsWith('character:')) {
+    const selectedKey = selectedPullSource.value.slice('character:'.length);
+    const exists = peerScopes.value?.overrides.some((entry) => entry.key === selectedKey) ?? false;
+    if (!exists) {
+      selectedPullSource.value = 'effective';
+    }
+  }
+}
+
+function resolvePullOptions(): TagCleanPullOptions {
+  const source = selectedPullSource.value;
+  if (source === 'global') return { scope: 'global' };
+  if (source.startsWith('character:')) {
+    return { scope: 'character', characterKey: source.slice('character:'.length) };
+  }
+  return { scope: 'effective' };
 }
 
 function handlePullFromChronoWeave(): void {
   try {
-    const result = pullTagCleanRulesFromChronoWeave();
+    const result = pullTagCleanRulesFromChronoWeave(resolvePullOptions());
     refreshPeerStatus();
-    toast.success(`已从 ChronoWeave 拉取 ${result.count} 条清洗规则`);
+    if (result.scope === 'character') {
+      const name = formatChronoWeaveScopeName(result.characterKey);
+      toast.success(
+        name
+          ? `已从 ChronoWeave 拉取 ${result.count} 条清洗规则（角色覆盖：${name}）`
+          : `已从 ChronoWeave 拉取 ${result.count} 条清洗规则（当前角色覆盖）`,
+      );
+    } else {
+      toast.success(`已从 ChronoWeave 拉取 ${result.count} 条清洗规则（全局规则）`);
+    }
   } catch (error) {
     refreshPeerStatus();
     toast.error(error instanceof Error ? error.message : '从 ChronoWeave 拉取失败');
@@ -471,6 +542,20 @@ function formatSegmentExcerpt(raw: string): string {
               </span>
             </div>
             <div class="ink-page-actions">
+              <div
+                v-if="peerScopes && peerScopes.overrides.length > 0"
+                class="ink-cleaning-cw-scope-picker"
+                title="选择从 ChronoWeave 拉取的规则来源（推送始终写入当前生效作用域）"
+              >
+                <InkSelect
+                  :model-value="selectedPullSource"
+                  :options="pullScopeOptions"
+                  size="sm"
+                  aria-label="拉取来源"
+                  data-ink-select="cw-pull-scope"
+                  @update:model-value="(val) => { selectedPullSource = String(val); }"
+                />
+              </div>
               <InkButton
                 variant="ghost"
                 size="sm"
