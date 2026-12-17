@@ -38,6 +38,15 @@ function responseReadError(error: unknown, httpStatus: number): never {
   throw new BackendError({ code: 'INVALID_RESPONSE', userMessage: '服务响应处理失败', rawDetail: String(error), httpStatus, cause: error });
 }
 export function buildLlmConnectionPayload(options: LlmProxyOptions): Record<string, unknown> {
+  try { return connectionPayload(options); }
+  catch (error) {
+    if (!(error instanceof Error) || error instanceof BackendError || error.name === 'AbortError') throw error;
+    // Host configuration and URL parsing can fail before a request reaches the network.
+    throw new BackendError({ code: 'CONFIG_ERROR', userMessage: error.message, cause: error });
+  }
+}
+
+function connectionPayload(options: LlmProxyOptions): Record<string, unknown> {
   const connection = options.connection;
   if (connection.mode === 'st_main') {
     const main = options.mainConfig ?? getStMainLlmConfig();

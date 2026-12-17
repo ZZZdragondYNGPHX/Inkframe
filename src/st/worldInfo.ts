@@ -2,7 +2,8 @@ import { normalizeCharacterName, normalizeCharacterQualifier } from '../core/cha
 import { worldInfoEntries } from '../core/characterImport';
 import { isVisibleMessage } from '../core/continuity';
 import { cleanMessageText } from '../core/textCleaner';
-import type { StSourceEntry, TextCleaningConfig } from '../core/types';
+import { isRecord } from '../core/promptProtocol';
+import type { StSourceBook, StSourceCatalog, StSourceEntry, TextCleaningConfig } from '../core/types';
 import { getStContext, getStHeaders } from './context';
 import type { STCharacter, STContext } from './types';
 
@@ -23,49 +24,108 @@ function localSources(context: STContext) {
     if (card) cards.push(card);
     else warnings.push('无法读取当前角色卡');
   }
-  const worlds = new Set<string>();
-  const addWorld = (value: unknown) => {
-    if (typeof value === 'string' && value.trim()) worlds.add(value.trim());
-  };
-  const entries: StSourceEntry[] = [];
-  for (const [i, card] of cards.entries()) {
-    addWorld(card.data?.extensions?.world);
-    for (const entry of worldInfoEntries(card, card.name)) {
+  const sources = cards.map((card, i) => {
+    const entries = worldInfoEntries(card, card.name);
+    for (const entry of entries) {
       if (group && entry.sourceType === 'character_card') entry.sourceType = 'group_member';
-      entry.id = (card.avatar || i) + ':' + entry.id;
-      entries.push(entry);
+      entry.id = 'local:' + i + ':' + entry.id;
     }
-  }
-  const linked = context.chatMetadata?.world_info;
-  if (Array.isArray(linked)) linked.forEach(addWorld);
-  else addWorld(linked);
-  const suggestedQualifier = normalizeCharacterQualifier((group && group.name) || [...worlds][0] || cards[0]?.name);
-  return { entries, worlds, suggestedQualifier, warnings };
+    return { card, entries };
+  });
+  return { sources, group, warnings };
 }
 
-export async function collectCurrentStCharacterSources(context = getStContext(), signal?: AbortSignal) {
-  const { entries, worlds, suggestedQualifier, warnings } = localSources(context);
-  for (const name of worlds) {
-    signal?.throwIfAborted();
+export async function fetchStWorldInfoBook(worldName: string, context = getStContext(), signal?: AbortSignal): Promise<StSourceEntry[]> {
+  signal?.throwIfAborted();
+  const response = await fetch('/api/worldinfo/get', { method: 'POST', headers: getStHeaders(context),
+    body: JSON.stringify({ name: worldName }), signal });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const data: unknown = await response.json();
+  signal?.throwIfAborted();
+  return worldInfoEntries(data, worldName);
+}
+
+function worldNames(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value]).map(name => typeof name === 'string' ? name.trim() : '').filter(Boolean);
+}
+
+export async function collectCurrentStCharacterSources(context = getStContext(), signal?: AbortSignal): Promise<StSourceCatalog> {
+  signal?.throwIfAborted();
+  const { sources, group, warnings } = localSources(context);
+  const books: StSourceBook[] = [];
+  const cardEntries = sources.flatMap(({ entries }) => entries.filter(entry =>
+    entry.sourceType === 'character_card' || entry.sourceType === 'group_member'));
+  const card = sources[0]?.card;
+  if (card && cardEntries.length) {
+    books.push({
+      id: group ? 'bound:group-cards' : 'bound:card:' + (card.avatar || '0'),
+      category: 'bound', kind: 'character_card', loaded: true, entries: cardEntries,
+      name: group ? (group.name ? group.name + '（群成员角色卡）' : '群成员角色卡') : card.name || '当前角色卡',
+      relationLabel: group ? `群成员 · ${cardEntries.length} 张` : '当前角色卡',
+    });
+  }
+
+  const worlds = new Map<string, 'character' | 'chat'>();
+  for (const { card } of sources) {
+    for (const name of worldNames(card.data?.extensions?.world)) worlds.set(name, 'character');
+  }
+  for (const name of worldNames(context.chatMetadata?.world_info)) {
+    if (!worlds.has(name)) worlds.set(name, 'chat');
+  }
+  const boundKeys = new Set<string>();
+  const entryKey = (entry: StSourceEntry) => {
+    const label = entry.syntheticTitle ? '' : entry.title.trim().toLocaleLowerCase();
+    const keys = [...new Set(entry.keys.map(k => k.trim().toLocaleLowerCase()).filter(Boolean))].sort().join('\u001f');
+    return label + '\0' + keys + '\0' + entry.content.replace(/\r\n?/g, '\n').trim();
+  };
+  for (const [name, relation] of worlds) {
+    const book: StSourceBook = { id: 'world:' + name, name, worldName: name, category: 'bound', kind: 'world_info',
+      relationLabel: relation === 'character' ? '角色卡绑定' : '聊天绑定', loaded: false, entries: [] };
     try {
-      const response = await fetch('/api/worldinfo/get', { method: 'POST', headers: getStHeaders(context),
-        body: JSON.stringify({ name }), signal });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data: unknown = await response.json();
-      signal?.throwIfAborted();
-      const linked = worldInfoEntries(data, name);
-      if (!linked.length) warnings.push('世界书「' + name + '」中没有可用条目');
-      entries.push(...linked);
+      book.entries = await fetchStWorldInfoBook(name, context, signal);
+      book.loaded = true;
+      if (!book.entries.length) warnings.push('世界书「' + name + '」中没有可用条目');
+      for (const entry of book.entries) {
+        if (entry.sourceType === 'world_info') boundKeys.add(entryKey(entry));
+      }
     } catch (error) {
       signal?.throwIfAborted();
-      warnings.push('未能读取世界书「' + name + '」' + (error instanceof Error && /^HTTP \d+$/.test(error.message) ? ' ' + error.message : ''));
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      book.error = '未能读取世界书「' + name + '」' + (error instanceof Error && /^HTTP \d+$/.test(error.message) ? ' ' + error.message : '');
+      warnings.push(book.error);
     }
+    books.push(book);
   }
-  return { entries, suggestedQualifier, warnings };
+
+  const priorEmbeddedKeys = new Set<string>();
+  for (const [i, { card, entries }] of sources.entries()) {
+    const embedded = entries.filter(entry => entry.sourceType === 'embedded_lorebook');
+    const remaining = embedded.filter(entry => {
+      const key = entryKey(entry);
+      return !boundKeys.has(key) && !priorEmbeddedKeys.has(key);
+    });
+    for (const entry of remaining) priorEmbeddedKeys.add(entryKey(entry));
+    if (!remaining.length) continue;
+    const dedupedCount = embedded.length - remaining.length;
+    const book = card.data?.character_book ?? ('character_book' in card && card.character_book);
+    const name = isRecord(book) && typeof book.name === 'string' && book.name.trim();
+    books.push({ id: 'embedded:' + (card.avatar || i), category: 'bound', kind: 'embedded_lorebook',
+      name: name || (card.name ? card.name + ' · 内嵌世界书' : '内嵌世界书'),
+      relationLabel: dedupedCount ? '内嵌世界书（已去重）' : '内嵌世界书', dedupedCount, loaded: true, entries: remaining });
+  }
+
+  for (const name of new Set(worldNames(context.world_names))) {
+    if (worlds.has(name)) continue;
+    books.push({ id: 'world:' + name, name, worldName: name, category: 'global', kind: 'world_info',
+      relationLabel: '全局世界书', loaded: false, entries: [] });
+  }
+  const entries = books.flatMap(book => book.category === 'bound' && book.loaded ? book.entries : []);
+  const suggestedQualifier = normalizeCharacterQualifier((group && group.name) || worlds.keys().next().value || card?.name);
+  return { books, entries, suggestedQualifier, warnings };
 }
 
 export function collectRecentChatContextForCharacter(targetName: string, context = getStContext(), maxMessages = 12,
-  sources = localSources(context).entries, textCleaning?: TextCleaningConfig, anchorMessageId?: number): string {
+  sources = localSources(context).sources.flatMap(source => source.entries), textCleaning?: TextCleaningConfig, anchorMessageId?: number): string {
   const name = normalizeCharacterName(targetName).toLocaleLowerCase();
   if (!name) return '';
   const matches = (value: string) => value.toLocaleLowerCase().includes(name);

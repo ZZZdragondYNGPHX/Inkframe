@@ -44,7 +44,13 @@ function validateCharacterInput<T extends ProgressOptions>(label: string, system
   try { assertNoInlineAudio(input); } catch (error) { reject(error, '[audio]'); }
 }
 
-async function request<T>(label: string, messages: LlmMessage[], parse: (raw: string) => T, signal?: AbortSignal): Promise<T> {
+class BatchRequestError extends Error {
+  constructor(reason: string, readonly retryable: boolean, cause: unknown) {
+    super(reason, { cause });
+  }
+}
+
+async function request<T>(label: string, messages: LlmMessage[], parse: (raw: string) => T, signal?: AbortSignal, batch = false): Promise<T> {
   signal?.throwIfAborted();
   const connection = characterConnection();
   const job = queue.enqueue(async taskSignal => {
@@ -54,6 +60,7 @@ async function request<T>(label: string, messages: LlmMessage[], parse: (raw: st
     const id = addDebugLog({ kind: 'llm', status: 'running', llmDetail: detail });
     const cancel = () => updateDebugLog(id, { status: 'cancelled', durationMs: Date.now() - started });
     taskSignal.addEventListener('abort', cancel, { once: true });
+    let parsing = false;
     try {
       assertNoSecrets(messages);
       assertNoInlineAudio(messages);
@@ -67,12 +74,14 @@ async function request<T>(label: string, messages: LlmMessage[], parse: (raw: st
         } });
       taskSignal.throwIfAborted();
       logLlmResponse(id, detail, result);
+      assertNoInlineAudio(result.text);
+      parsing = true;
       const { thinkContent } = stripThinkBlocks(result.text);
       if (thinkContent && !containsInlineAudio(thinkContent)) {
         updateLlmLog(id, { thinkContent: sanitizeDebugText(thinkContent, id) });
       }
-      assertNoInlineAudio(result.text);
       const parsed = parse(result.text);
+      parsing = false;
       detail.stage = 'validate';
       assertCharacterContentSafe(parsed);
       updateLlmLog(id, { stage: detail.stage, parsedDraft: parsed }, { status: 'success', durationMs: Date.now() - started });
@@ -90,10 +99,15 @@ async function request<T>(label: string, messages: LlmMessage[], parse: (raw: st
       const httpStatus = backend?.httpStatus;
       const response = detail.rawResponse === undefined && httpStatus !== undefined && backend?.rawDetail !== undefined
         ? { rawResponse: errorRaw, rawResponseLength: raw.length } : {};
-      updateLlmLog(id, { ...response, stage: detail.stage, errorCode: llmErrorCode(error, detail.stage), errorRaw }, {
+      const errorCode = llmErrorCode(error, detail.stage);
+      const summary = containsInlineAudio(reason) ? '响应含内嵌媒体，已隐藏' : sanitizeDebugText(reason, id);
+      updateLlmLog(id, { ...response, stage: detail.stage, errorCode, errorRaw }, {
         status: 'error', durationMs: Date.now() - started, ...(httpStatus !== undefined && { httpStatus }),
-        errorSummary: `${label}失败：${containsInlineAudio(reason) ? '响应含内嵌媒体，已隐藏' : sanitizeDebugText(reason, id)}`,
+        errorSummary: `${label}失败：${summary}`,
       });
+      if (batch && httpStatus !== 401 && httpStatus !== 403 && errorCode !== 'AUTH' && errorCode !== 'CONFIG_ERROR') {
+        throw new BatchRequestError(summary, parsing && errorCode === 'PARSE_ERROR', error);
+      }
       throw error;
     } finally {
       taskSignal.removeEventListener('abort', cancel);
@@ -103,9 +117,17 @@ async function request<T>(label: string, messages: LlmMessage[], parse: (raw: st
   catch (error) { signal?.throwIfAborted(); throw error; }
 }
 
+export interface BatchFailureInfo {
+  batchIndex: number;
+  totalBatches: number;
+  taskLabel: string;
+  reason: string;
+}
+
 interface ProgressOptions {
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  onBatchError?: (failure: BatchFailureInfo) => void;
 }
 
 async function runBatches(batches: LlmMessage[][], label: string, qualifier: string | undefined, options: ProgressOptions) {
@@ -115,11 +137,31 @@ async function runBatches(batches: LlmMessage[][], label: string, qualifier: str
   options.signal?.addEventListener('abort', abort, { once: true });
   let next = 0, done = 0;
   const results: CharacterDraftCandidate[][] = [];
+  const failures: BatchRequestError[] = [];
+  const parse = (raw: string) => parseExtractedCharactersResponse(raw, qualifier);
   async function worker() {
     while (next < batches.length) {
+      controller.signal.throwIfAborted();
       const index = next++;
       const taskLabel = batches.length > 1 ? `${label} · 第 ${index + 1}/${batches.length} 批` : label;
-      results[index] = await request(taskLabel, batches[index]!, raw => parseExtractedCharactersResponse(raw, qualifier), controller.signal);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const title = attempt === 0 ? taskLabel : `${taskLabel}（重试）`;
+          results[index] = await request(title, batches[index]!, parse, controller.signal, true);
+          break;
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          if (!(error instanceof BatchRequestError)) {
+            controller.abort(error);
+            throw error;
+          }
+          if (attempt === 0 && error.retryable) continue;
+          if (batches.length === 1) throw error.cause;
+          failures.push(error);
+          options.onBatchError?.({ batchIndex: index + 1, totalBatches: batches.length, taskLabel, reason: error.message });
+          break;
+        }
+      }
       controller.signal.throwIfAborted();
       options.onProgress?.(++done, batches.length);
     }
@@ -127,7 +169,8 @@ async function runBatches(batches: LlmMessage[][], label: string, qualifier: str
   try {
     await Promise.all([worker(), worker()]);
     controller.signal.throwIfAborted();
-    return mergeCandidateBatch(results);
+    if (failures.length && failures.length === batches.length) throw failures[0]!.cause;
+    return mergeCandidateBatch(results.filter(Boolean));
   } finally {
     options.signal?.removeEventListener('abort', abort);
     controller.abort();

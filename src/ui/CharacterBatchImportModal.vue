@@ -17,14 +17,16 @@ import type {
   CharacterDraftCandidate,
   CharacterExtractSourceKind,
   CharacterImportConflictMode,
+  StSourceBook,
   StSourceEntry,
 } from '../core/types';
 import { getChatId, tryGetStContext } from '../st/context';
-import { collectCurrentStCharacterSources } from '../st/worldInfo';
+import { collectCurrentStCharacterSources, fetchStWorldInfoBook } from '../st/worldInfo';
 import {
   commitBatchCharacterImport,
   extractCharactersFromSources,
   generateFandomCharacters,
+  type BatchFailureInfo,
 } from '../state/characterTools';
 import { chatSettings, settings } from '../state/settings';
 import {
@@ -34,6 +36,7 @@ import {
   InkSwitch,
   InkTextarea,
   SvgIcon,
+  useConfirm,
   useToast,
 } from './components';
 import { createUid, openSettings } from './uiState';
@@ -81,6 +84,7 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
+const { confirm } = useConfirm();
 
 const step = ref<WizardStep>('source');
 const sourceTab = ref<SourceTab>('st_current');
@@ -91,19 +95,26 @@ let capturedChatGuard: { chatId?: string; metadataRef?: Record<string, unknown> 
 
 // Abort & stale-write control
 let opSeq = 0;
+let bookLoadSeq = 0;
 let fileSessionToken = 0;
 let fileReadQueue: Promise<void> = Promise.resolve();
 let activeAbort: AbortController | null = null;
+let bookAbort: AbortController | null = null;
 const pendingFileReads = ref(0);
 
-// Step 1A: ST Current Sources
+// Step 1A: ST Current Sources (Two-level catalog + lazy global world books)
 const loadingStSources = ref(false);
-const stEntries = ref<StSourceEntry[]>([]);
+const stCatalogLoaded = ref(false);
+const stBooks = ref<StSourceBook[]>([]);
+const activeStBookId = ref<string | null>(null);
+const loadingStBookId = ref<string | null>(null);
 const selectedStEntryIds = ref<Set<string>>(new Set());
 const stWarnings = ref<string[]>([]);
 const stSearch = ref('');
 const visibleSourceCount = ref(SOURCE_PAGE_SIZE);
+const stSuggestedQualifier = ref('');
 const stDefaultQualifier = ref('');
+const stDefaultQualifierTouched = ref(false);
 const stHint = ref('');
 
 // Step 1B: Paste / Upload Files
@@ -127,6 +138,7 @@ const extracting = ref(false);
 const progressDone = ref(0);
 const progressTotal = ref(0);
 const extractError = ref('');
+const batchFailures = ref<BatchFailureInfo[]>([]);
 
 // Step 2: Review & Commit
 const targetScope = ref<CharacterScope>('global');
@@ -168,8 +180,18 @@ function invalidateFileSession(): void {
   pendingFileReads.value = 0;
 }
 
+function abortBookLoad(): void {
+  bookLoadSeq += 1;
+  if (bookAbort) {
+    bookAbort.abort();
+    bookAbort = null;
+  }
+  loadingStBookId.value = null;
+}
+
 function abortActiveWork(): void {
   opSeq += 1;
+  abortBookLoad();
   invalidateFileSession();
   if (activeAbort) {
     activeAbort.abort();
@@ -240,12 +262,16 @@ function reviewItemToCandidate(item: ReviewItem): CharacterDraftCandidate {
 
 function resetAllState(): void {
   abortActiveWork();
-  stEntries.value = [];
+  stCatalogLoaded.value = false;
+  stBooks.value = [];
+  activeStBookId.value = null;
   selectedStEntryIds.value = new Set();
   stWarnings.value = [];
   stSearch.value = '';
   visibleSourceCount.value = SOURCE_PAGE_SIZE;
+  stSuggestedQualifier.value = '';
   stDefaultQualifier.value = '';
+  stDefaultQualifierTouched.value = false;
   stHint.value = '';
   pasteText.value = '';
   uploadedEntries.value = [];
@@ -261,30 +287,46 @@ function resetAllState(): void {
   progressDone.value = 0;
   progressTotal.value = 0;
   extractError.value = '';
+  batchFailures.value = [];
   conflictMode.value = 'fill_empty';
   batchQualifierInput.value = '';
   reviewItems.value = [];
   reviewVisibleCount.value = REVIEW_PAGE_SIZE;
 }
 
-async function loadStSources(): Promise<void> {
+async function loadStSources(options: { keepActiveBookId?: string; resetQualifier?: boolean } = {}): Promise<void> {
   if (extracting.value) return;
   abortActiveWork();
   const seq = opSeq;
   const controller = new AbortController();
   activeAbort = controller;
   loadingStSources.value = true;
+  activeStBookId.value = null;
+  stSearch.value = '';
+  visibleSourceCount.value = SOURCE_PAGE_SIZE;
+  selectedStEntryIds.value = new Set();
+  if (options.resetQualifier) {
+    stDefaultQualifierTouched.value = false;
+  }
   stWarnings.value = [];
   try {
     const result = await collectCurrentStCharacterSources(undefined, controller.signal);
     if (seq !== opSeq || controller.signal.aborted) return;
-    stEntries.value = result.entries;
+    stBooks.value = result.books.map((book) => ({
+      ...book,
+      entries: [...book.entries],
+    }));
+    stCatalogLoaded.value = true;
     visibleSourceCount.value = SOURCE_PAGE_SIZE;
-    stWarnings.value = result.warnings;
-    selectedStEntryIds.value = new Set(
-      result.entries.filter((entry) => entry.recommended).map((entry) => entry.id),
-    );
-    stDefaultQualifier.value = result.suggestedQualifier;
+    stWarnings.value = [...result.warnings];
+    selectedStEntryIds.value = new Set();
+    stSuggestedQualifier.value = result.suggestedQualifier;
+    if (!stDefaultQualifierTouched.value) {
+      stDefaultQualifier.value = result.suggestedQualifier;
+    }
+    if (options.keepActiveBookId && stBooks.value.some((book) => book.id === options.keepActiveBookId)) {
+      activeStBookId.value = options.keepActiveBookId;
+    }
   } catch (error) {
     if (seq !== opSeq || controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
       return;
@@ -295,6 +337,82 @@ async function loadStSources(): Promise<void> {
       activeAbort = null;
       loadingStSources.value = false;
     }
+  }
+}
+
+async function loadSingleStBook(book: StSourceBook): Promise<void> {
+  if (extracting.value || !book.worldName) return;
+  abortBookLoad();
+  const seq = bookLoadSeq;
+  const catalogSeq = opSeq;
+  const bookId = book.id;
+  const worldName = book.worldName;
+  const prevError = book.error;
+  const controller = new AbortController();
+  bookAbort = controller;
+  loadingStBookId.value = bookId;
+  book.error = undefined;
+  try {
+    const entries = await fetchStWorldInfoBook(worldName, undefined, controller.signal);
+    if (seq !== bookLoadSeq || catalogSeq !== opSeq || controller.signal.aborted) return;
+    const target = stBooks.value.find((item) => item.id === bookId);
+    if (!target) return;
+    target.entries = [...entries];
+    target.loaded = true;
+    target.error = undefined;
+    if (prevError) {
+      stWarnings.value = stWarnings.value.filter((item) => item !== prevError);
+    }
+  } catch (error) {
+    if (
+      seq !== bookLoadSeq ||
+      catalogSeq !== opSeq ||
+      controller.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return;
+    }
+    const target = stBooks.value.find((item) => item.id === bookId);
+    if (target) {
+      target.error = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    if (seq === bookLoadSeq) {
+      bookAbort = null;
+      loadingStBookId.value = null;
+    }
+  }
+}
+
+function openStBook(book: StSourceBook): void {
+  if (extracting.value) return;
+  abortBookLoad();
+  activeStBookId.value = book.id;
+  stSearch.value = '';
+  visibleSourceCount.value = SOURCE_PAGE_SIZE;
+  if (!book.loaded && !book.error && book.worldName) {
+    void loadSingleStBook(book);
+  }
+}
+
+function backToStCatalog(): void {
+  if (extracting.value) return;
+  abortBookLoad();
+  activeStBookId.value = null;
+  stSearch.value = '';
+  visibleSourceCount.value = SOURCE_PAGE_SIZE;
+}
+
+function retryLoadStBook(book: StSourceBook): void {
+  if (extracting.value) return;
+  // Bound worldbook retries must re-collect through the single source of truth
+  // so embedded lorebook deduplication and selection state stay consistent.
+  if (book.category === 'bound') {
+    void loadStSources({ keepActiveBookId: book.id });
+  } else if (book.worldName) {
+    void loadSingleStBook(book);
+  } else {
+    void loadStSources();
   }
 }
 
@@ -332,6 +450,11 @@ watch(fandomWorkName, (nextWork) => {
   }
 });
 
+function handleStDefaultQualifierInput(val: string): void {
+  stDefaultQualifierTouched.value = true;
+  stDefaultQualifier.value = val;
+}
+
 function handleFandomQualifierInput(val: string): void {
   fandomQualifierTouched.value = true;
   fandomQualifier.value = val;
@@ -343,39 +466,90 @@ watch(stSearch, () => {
 
 function switchSourceTab(tab: SourceTab): void {
   if (extracting.value || tab === sourceTab.value) return;
+  abortBookLoad();
+  if (activeStBook.value && !activeStBook.value.loaded && !activeStBook.value.error) {
+    activeStBookId.value = null;
+  }
+  if (loadingStSources.value) {
+    opSeq += 1;
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+    }
+    loadingStSources.value = false;
+  }
   invalidateFileSession();
   visibleSourceCount.value = SOURCE_PAGE_SIZE;
   isDragOver.value = false;
   extractError.value = '';
   sourceTab.value = tab;
-  if (tab === 'st_current' && stEntries.value.length === 0 && !loadingStSources.value) {
+  if (tab === 'st_current' && !stCatalogLoaded.value && !loadingStSources.value) {
     void loadStSources();
   }
 }
 
-// ST Entries filtering & selection
-const filteredStEntries = computed<StSourceEntry[]>(() => {
+// ST Two-Level Catalog & Cross-Book Selection
+const activeStBook = computed<StSourceBook | null>(() =>
+  activeStBookId.value ? (stBooks.value.find((book) => book.id === activeStBookId.value) ?? null) : null,
+);
+
+const loadingActiveBook = computed<boolean>(() =>
+  Boolean(activeStBookId.value && loadingStBookId.value === activeStBookId.value),
+);
+
+function matchesStBookSearch(book: StSourceBook, query: string): boolean {
+  if (!query) return true;
+  return (
+    book.name.toLocaleLowerCase().includes(query) ||
+    book.relationLabel.toLocaleLowerCase().includes(query)
+  );
+}
+
+const filteredBoundBooks = computed<StSourceBook[]>(() => {
   const q = stSearch.value.trim().toLocaleLowerCase();
-  if (!q) return stEntries.value;
-  return stEntries.value.filter(
+  return stBooks.value.filter((book) => book.category === 'bound' && matchesStBookSearch(book, q));
+});
+
+const filteredGlobalBooks = computed<StSourceBook[]>(() => {
+  const q = stSearch.value.trim().toLocaleLowerCase();
+  return stBooks.value.filter((book) => book.category === 'global' && matchesStBookSearch(book, q));
+});
+
+const filteredActiveBookEntries = computed<StSourceEntry[]>(() => {
+  const book = activeStBook.value;
+  if (!book || !book.loaded) return [];
+  const q = stSearch.value.trim().toLocaleLowerCase();
+  if (!q) return book.entries;
+  return book.entries.filter(
     (entry) =>
       entry.title.toLocaleLowerCase().includes(q) ||
-      entry.sourceName.toLocaleLowerCase().includes(q) ||
       entry.keys.some((k) => k.toLocaleLowerCase().includes(q)),
   );
 });
 
-const displayedStEntries = computed<StSourceEntry[]>(() =>
-  filteredStEntries.value.slice(0, visibleSourceCount.value),
+const displayedActiveBookEntries = computed<StSourceEntry[]>(() =>
+  filteredActiveBookEntries.value.slice(0, visibleSourceCount.value),
 );
 
-const remainingStEntryCount = computed<number>(() =>
-  Math.max(0, filteredStEntries.value.length - visibleSourceCount.value),
+const remainingActiveBookEntryCount = computed<number>(() =>
+  Math.max(0, filteredActiveBookEntries.value.length - visibleSourceCount.value),
+);
+
+const allLoadedStEntries = computed<StSourceEntry[]>(() =>
+  stBooks.value.flatMap((book) => (book.loaded ? book.entries : [])),
 );
 
 const selectedStEntries = computed<StSourceEntry[]>(() =>
-  stEntries.value.filter((entry) => selectedStEntryIds.value.has(entry.id)),
+  allLoadedStEntries.value.filter((entry) => selectedStEntryIds.value.has(entry.id)),
 );
+
+const selectedStBookList = computed<StSourceBook[]>(() =>
+  stBooks.value.filter(
+    (book) => book.loaded && book.entries.some((entry) => selectedStEntryIds.value.has(entry.id)),
+  ),
+);
+
+const selectedStBookCount = computed<number>(() => selectedStBookList.value.length);
 
 const selectedStCharCount = computed<number>(() =>
   selectedStEntries.value.reduce((sum, entry) => sum + entry.charCount, 0),
@@ -385,30 +559,91 @@ const estimatedStBatchCount = computed<number>(() =>
   selectedStCharCount.value > 0 ? Math.max(1, Math.ceil(selectedStCharCount.value / 8000)) : 0,
 );
 
+watch(selectedStBookList, (books) => {
+  if (stDefaultQualifierTouched.value) return;
+  if (books.length === 1 && books[0]!.category === 'global') {
+    stDefaultQualifier.value = normalizeCharacterQualifier(books[0]!.name);
+  } else {
+    stDefaultQualifier.value = stSuggestedQualifier.value;
+  }
+});
+
+function getBookSelectedCount(book: StSourceBook): number {
+  if (!book.loaded || book.entries.length === 0) return 0;
+  let count = 0;
+  for (const entry of book.entries) {
+    if (selectedStEntryIds.value.has(entry.id)) count += 1;
+  }
+  return count;
+}
+
+function isBookFullySelected(book: StSourceBook): boolean {
+  return book.loaded && book.entries.length > 0 && getBookSelectedCount(book) === book.entries.length;
+}
+
+function isBookIndeterminate(book: StSourceBook): boolean {
+  const count = getBookSelectedCount(book);
+  return book.loaded && book.entries.length > 0 && count > 0 && count < book.entries.length;
+}
+
+const activeBookSelectedCount = computed<number>(() =>
+  activeStBook.value ? getBookSelectedCount(activeStBook.value) : 0,
+);
+
 function formatEntryPreview(content: string): string {
   const collapsed = content.replace(/\s+/g, ' ').trim();
   if (!collapsed) return '';
   return collapsed.length > 72 ? `${collapsed.slice(0, 72)}…` : collapsed;
 }
 
+function toggleBookSelection(book: StSourceBook): void {
+  if (extracting.value || !book.loaded || book.entries.length === 0) return;
+  const next = new Set(selectedStEntryIds.value);
+  if (isBookFullySelected(book)) {
+    for (const entry of book.entries) next.delete(entry.id);
+  } else {
+    for (const entry of book.entries) next.add(entry.id);
+  }
+  selectedStEntryIds.value = next;
+}
+
 function toggleStEntry(id: string): void {
+  if (extracting.value) return;
   const next = new Set(selectedStEntryIds.value);
   if (next.has(id)) next.delete(id);
   else next.add(id);
   selectedStEntryIds.value = next;
 }
 
-function selectAllStEntries(): void {
-  selectedStEntryIds.value = new Set(stEntries.value.map((e) => e.id));
+function selectAllActiveBookEntries(): void {
+  const book = activeStBook.value;
+  if (extracting.value || !book || !book.loaded || book.entries.length === 0) return;
+  const next = new Set(selectedStEntryIds.value);
+  for (const entry of book.entries) next.add(entry.id);
+  selectedStEntryIds.value = next;
 }
 
-function selectRecommendedStEntries(): void {
-  selectedStEntryIds.value = new Set(
-    stEntries.value.filter((e) => e.recommended).map((e) => e.id),
-  );
+function selectRecommendedActiveBookEntries(): void {
+  const book = activeStBook.value;
+  if (extracting.value || !book || !book.loaded || book.entries.length === 0) return;
+  const next = new Set(selectedStEntryIds.value);
+  for (const entry of book.entries) {
+    if (entry.recommended) next.add(entry.id);
+    else next.delete(entry.id);
+  }
+  selectedStEntryIds.value = next;
 }
 
-function clearStEntriesSelection(): void {
+function clearActiveBookEntriesSelection(): void {
+  const book = activeStBook.value;
+  if (extracting.value || !book || !book.loaded || book.entries.length === 0) return;
+  const next = new Set(selectedStEntryIds.value);
+  for (const entry of book.entries) next.delete(entry.id);
+  selectedStEntryIds.value = next;
+}
+
+function clearAllStEntriesSelection(): void {
+  if (extracting.value) return;
   selectedStEntryIds.value = new Set();
 }
 
@@ -551,6 +786,7 @@ function processImportFiles(files: File[]): Promise<void> {
                 toast.warning('角色包中没有可导入的角色');
                 return;
               }
+              batchFailures.value = [];
               reviewItems.value = candidatesToReviewItems(packCandidates);
               reviewVisibleCount.value = REVIEW_PAGE_SIZE;
               step.value = 'review';
@@ -635,6 +871,7 @@ async function handleStartExtract(): Promise<void> {
   activeAbort = controller;
   extracting.value = true;
   extractError.value = '';
+  batchFailures.value = [];
   progressDone.value = 0;
   progressTotal.value = 0;
 
@@ -645,6 +882,10 @@ async function handleStartExtract(): Promise<void> {
       progressDone.value = done;
       progressTotal.value = total;
     };
+    const onBatchError = (failure: BatchFailureInfo) => {
+      if (seq !== opSeq || controller.signal.aborted) return;
+      batchFailures.value = [...batchFailures.value, failure];
+    };
 
     if (sourceTab.value === 'st_current') {
       const qualifier = normalizeCharacterQualifier(stDefaultQualifier.value) || undefined;
@@ -654,6 +895,7 @@ async function handleStartExtract(): Promise<void> {
         hint: stHint.value.trim() || undefined,
         signal: controller.signal,
         onProgress,
+        onBatchError,
       });
     } else if (sourceTab.value === 'text') {
       const qualifier = normalizeCharacterQualifier(textDefaultQualifier.value) || undefined;
@@ -670,6 +912,7 @@ async function handleStartExtract(): Promise<void> {
         hint: textHint.value.trim() || undefined,
         signal: controller.signal,
         onProgress,
+        onBatchError,
       });
     } else {
       const workName = fandomWorkName.value.trim();
@@ -681,6 +924,7 @@ async function handleStartExtract(): Promise<void> {
         styleNote: fandomStyleNote.value.trim() || undefined,
         signal: controller.signal,
         onProgress,
+        onBatchError,
       });
       candidates = rawCandidates.map((item) => {
         if (!fandomQualifierTouched.value) return item;
@@ -693,7 +937,13 @@ async function handleStartExtract(): Promise<void> {
 
     if (seq !== opSeq || controller.signal.aborted) return;
     if (candidates.length === 0) {
-      toast.warning('未提取到有效角色，请检查资料内容或调整提示');
+      if (batchFailures.value.length > 0) {
+        const message = `部分批次提取失败（${batchFailures.value.length} 批），且其余批次未提取到有效角色，请查看调试日志`;
+        extractError.value = message;
+        toast.error(message);
+      } else {
+        toast.warning('未提取到有效角色，请检查资料内容或调整提示');
+      }
       return;
     }
     reviewItems.value = candidatesToReviewItems(candidates);
@@ -733,6 +983,19 @@ function handleCancelExtract(): void {
 function handleOpenDebugLog(): void {
   handleClose();
   openSettings('debug');
+}
+
+async function handleOpenDebugLogFromReview(): Promise<void> {
+  if (committing.value) return;
+  const accepted = await confirm({
+    title: '离开核对并查看调试日志',
+    message: '前往调试日志会关闭当前核对窗口，未导入的提取结果和编辑内容将会丢失。建议先完成本批导入，仍要前往吗？',
+    confirmText: '仍要前往',
+    cancelText: '留在核对页',
+    danger: true,
+  });
+  if (!accepted || committing.value || !props.open) return;
+  handleOpenDebugLog();
 }
 
 // Step 2: Review calculations
@@ -970,7 +1233,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="ink-batch-source-tab-text">
             <span class="ink-batch-source-tab-title">酒馆资料</span>
-            <span class="ink-batch-source-tab-desc">角色卡与绑定世界书</span>
+            <span class="ink-batch-source-tab-desc">角色卡、绑定与全局世界书</span>
           </span>
         </button>
 
@@ -1013,6 +1276,39 @@ onBeforeUnmount(() => {
 
       <!-- Tab 1A: ST Current Sources -->
       <div v-if="sourceTab === 'st_current'" class="ink-batch-pane" data-ink-import-pane="st_current">
+        <!-- Level 2 Breadcrumb Header -->
+        <div
+          v-if="activeStBook"
+          class="ink-batch-book-header"
+          data-ink-st-book-header
+        >
+          <div class="ink-batch-book-header-left">
+            <InkButton
+              variant="ghost"
+              size="sm"
+              class="ink-batch-compact-btn"
+              :disabled="extracting"
+              data-ink-action="st-back-to-catalog"
+              @click="backToStCatalog"
+            >
+              <SvgIcon name="chevron-left" :size="13" />
+              <span>返回目录</span>
+            </InkButton>
+            <div class="ink-batch-book-header-info">
+              <span class="ink-batch-book-header-name">{{ activeStBook.name }}</span>
+              <span class="ink-meta-tag">{{ activeStBook.relationLabel }}</span>
+            </div>
+          </div>
+          <span
+            v-if="activeStBook.loaded"
+            class="ink-batch-meter-chip"
+            :class="{ 'ink-batch-meter-chip--accent': activeBookSelectedCount > 0 }"
+            data-ink-st-book-progress
+          >
+            本书已选 {{ activeBookSelectedCount }} / {{ activeStBook.entries.length }} 条
+          </span>
+        </div>
+
         <!-- Layered Control Bar -->
         <div class="ink-batch-st-controls">
           <div class="ink-batch-source-search">
@@ -1020,7 +1316,7 @@ onBeforeUnmount(() => {
               v-model="stSearch"
               size="sm"
               type="search"
-              placeholder="筛选条目名称、来源或关键词…"
+              :placeholder="activeStBook ? '筛选本书条目名称或关键词…' : '筛选角色卡或世界书名称…'"
               data-ink-input="st-source-search"
             >
               <template #prefix>
@@ -1030,33 +1326,62 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="ink-batch-st-actionbar">
-            <div class="ink-batch-pill-group">
+            <div v-if="activeStBook" class="ink-batch-pill-group">
               <button
                 type="button"
                 class="ink-batch-pill-btn"
-                :disabled="loadingStSources || extracting"
+                :disabled="
+                  loadingStSources ||
+                  loadingActiveBook ||
+                  extracting ||
+                  !activeStBook.loaded ||
+                  activeStBook.entries.length === 0
+                "
                 data-ink-action="st-select-all"
-                @click="selectAllStEntries"
+                @click="selectAllActiveBookEntries"
               >
-                全选
+                全选本书
               </button>
               <button
                 type="button"
                 class="ink-batch-pill-btn"
-                :disabled="loadingStSources || extracting"
+                :disabled="
+                  loadingStSources ||
+                  loadingActiveBook ||
+                  extracting ||
+                  !activeStBook.loaded ||
+                  activeStBook.entries.length === 0
+                "
                 data-ink-action="st-select-recommended"
-                @click="selectRecommendedStEntries"
+                @click="selectRecommendedActiveBookEntries"
               >
                 仅选推荐
               </button>
               <button
                 type="button"
                 class="ink-batch-pill-btn"
-                :disabled="loadingStSources || extracting"
+                :disabled="
+                  loadingStSources ||
+                  loadingActiveBook ||
+                  extracting ||
+                  !activeStBook.loaded ||
+                  activeStBook.entries.length === 0
+                "
                 data-ink-action="st-select-clear"
-                @click="clearStEntriesSelection"
+                @click="clearActiveBookEntriesSelection"
               >
-                清空
+                清空本书
+              </button>
+            </div>
+            <div v-else class="ink-batch-pill-group">
+              <button
+                type="button"
+                class="ink-batch-pill-btn"
+                :disabled="loadingStSources || extracting || selectedStEntries.length === 0"
+                data-ink-action="st-clear-all"
+                @click="clearAllStEntriesSelection"
+              >
+                清空已选
               </button>
             </div>
 
@@ -1067,7 +1392,7 @@ onBeforeUnmount(() => {
               :loading="loadingStSources"
               :disabled="extracting"
               data-ink-action="refresh-st-sources"
-              @click="loadStSources"
+              @click="loadStSources()"
             >
               <SvgIcon name="refresh" :size="13" />
               <span>刷新</span>
@@ -1078,7 +1403,7 @@ onBeforeUnmount(() => {
         <!-- Meter Strip -->
         <div class="ink-batch-meter-strip" data-ink-st-meter>
           <span class="ink-batch-meter-chip ink-batch-meter-chip--accent">
-            已选 {{ selectedStEntries.length }} / {{ stEntries.length }} 条
+            已选 {{ selectedStEntries.length }} 条<template v-if="selectedStBookCount > 1"> · 跨 {{ selectedStBookCount }} 份</template>
           </span>
           <span class="ink-batch-meter-chip">
             约 {{ selectedStCharCount.toLocaleString() }} 字
@@ -1095,67 +1420,317 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="loadingStSources" class="ink-batch-empty-box">
-          <span class="ink-batch-empty-badge" aria-hidden="true">
-            <SvgIcon name="refresh" :size="18" />
-          </span>
-          <span class="ink-batch-empty-title">正在读取酒馆资料…</span>
-          <span class="ink-batch-empty-desc">正在整理当前角色卡与绑定世界书条目</span>
-        </div>
-        <div v-else-if="stEntries.length === 0" class="ink-batch-empty-box">
-          <span class="ink-batch-empty-badge" aria-hidden="true">
-            <SvgIcon name="book" :size="18" />
-          </span>
-          <span class="ink-batch-empty-title">未读取到酒馆角色卡或世界书</span>
-          <span class="ink-batch-empty-desc">
-            当前聊天暂无可用条目，可切换到「粘贴 / 上传」或「同人速建」继续导入
-          </span>
-        </div>
-        <div v-else class="ink-batch-entry-list" data-ink-st-entry-list>
-          <label
-            v-for="entry in displayedStEntries"
-            :key="entry.id"
-            class="ink-batch-entry-row"
-            :class="{ 'ink-batch-entry-row--checked': selectedStEntryIds.has(entry.id) }"
-            :data-ink-st-entry-id="entry.id"
+        <!-- Level 1: Catalog Directory -->
+        <template v-if="!activeStBook">
+          <div v-if="loadingStSources" class="ink-batch-empty-box">
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="refresh" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">正在读取酒馆资料…</span>
+            <span class="ink-batch-empty-desc">正在整理当前角色卡、绑定世界书与全局世界书目录</span>
+          </div>
+          <div v-else-if="stBooks.length === 0" class="ink-batch-empty-box">
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="book" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">未读取到酒馆角色卡或世界书</span>
+            <span class="ink-batch-empty-desc">
+              当前聊天暂无可用角色卡或世界书，可切换到「粘贴 / 上传」或「同人速建」继续导入
+            </span>
+          </div>
+          <div
+            v-else-if="filteredBoundBooks.length === 0 && filteredGlobalBooks.length === 0"
+            class="ink-batch-empty-box"
           >
-            <input
-              type="checkbox"
-              class="ink-batch-checkbox"
-              :checked="selectedStEntryIds.has(entry.id)"
-              :disabled="extracting"
-              @change="toggleStEntry(entry.id)"
-            />
-            <div class="ink-batch-entry-main">
-              <div class="ink-batch-entry-title-line">
-                <div class="ink-batch-entry-title-group">
-                  <span class="ink-batch-entry-title">{{ entry.title }}</span>
-                  <span class="ink-meta-tag">{{ SOURCE_TYPE_LABELS[entry.sourceType] }}</span>
-                  <span v-if="entry.recommended" class="ink-meta-tag ink-meta-tag--accent">推荐</span>
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="search" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">未找到匹配的角色卡或世界书</span>
+            <span class="ink-batch-empty-desc">请尝试调整筛选关键词</span>
+          </div>
+          <div v-else class="ink-batch-dir" data-ink-st-catalog>
+            <!-- Group 1: Bound Character Cards & World Books -->
+            <div
+              v-if="filteredBoundBooks.length > 0"
+              class="ink-batch-dir-group"
+              data-ink-st-book-group="bound"
+            >
+              <div class="ink-batch-dir-group-head">
+                <span class="ink-batch-dir-group-title">当前角色卡与绑定世界书</span>
+                <span class="ink-batch-dir-group-count">{{ filteredBoundBooks.length }} 份</span>
+              </div>
+              <div class="ink-batch-dir-list">
+                <div
+                  v-for="book in filteredBoundBooks"
+                  :key="book.id"
+                  role="button"
+                  tabindex="0"
+                  class="ink-batch-book-row"
+                  :class="{
+                    'ink-batch-book-row--selected': getBookSelectedCount(book) > 0,
+                    'ink-batch-book-row--error': Boolean(book.error),
+                  }"
+                  :data-ink-st-book-id="book.id"
+                  @click="openStBook(book)"
+                  @keydown.enter.self="openStBook(book)"
+                  @keydown.space.self.prevent="openStBook(book)"
+                >
+                  <span class="ink-batch-book-lead">
+                    <input
+                      v-if="book.loaded && book.entries.length > 0"
+                      type="checkbox"
+                      class="ink-batch-checkbox"
+                      :aria-label="`全选或取消全选「${book.name}」`"
+                      :checked="isBookFullySelected(book)"
+                      :indeterminate.prop="isBookIndeterminate(book)"
+                      :disabled="extracting"
+                      data-ink-st-book-checkbox
+                      @click.stop
+                      @change="toggleBookSelection(book)"
+                    />
+                    <span
+                      v-else
+                      class="ink-batch-book-icon"
+                      :class="{ 'ink-batch-book-icon--error': Boolean(book.error) }"
+                      aria-hidden="true"
+                    >
+                      <SvgIcon
+                        :name="
+                          book.error
+                            ? 'alert'
+                            : book.kind === 'character_card'
+                              ? 'user'
+                              : book.kind === 'embedded_lorebook'
+                                ? 'layers'
+                                : 'book'
+                        "
+                        :size="14"
+                      />
+                    </span>
+                  </span>
+                  <div class="ink-batch-book-main">
+                    <div class="ink-batch-book-title-line">
+                      <span class="ink-batch-book-name">{{ book.name }}</span>
+                      <span class="ink-meta-tag">{{ book.relationLabel }}</span>
+                    </div>
+                    <div
+                      v-if="book.error"
+                      class="ink-batch-book-sub ink-batch-book-sub--error"
+                    >
+                      {{ book.error }}
+                    </div>
+                    <div v-else-if="!book.loaded" class="ink-batch-book-sub">
+                      点进查看并加载条目
+                    </div>
+                  </div>
+                  <div class="ink-batch-book-trailing">
+                    <span
+                      v-if="book.loaded"
+                      class="ink-batch-book-count"
+                      :class="{ 'ink-batch-book-count--selected': getBookSelectedCount(book) > 0 }"
+                    >
+                      <template v-if="getBookSelectedCount(book) > 0">
+                        已选 {{ getBookSelectedCount(book) }} / {{ book.entries.length }} 条
+                      </template>
+                      <template v-else>
+                        共 {{ book.entries.length }} 条
+                      </template>
+                    </span>
+                    <SvgIcon name="chevron-right" :size="14" />
+                  </div>
                 </div>
-                <span class="ink-batch-entry-chars">{{ entry.charCount }} 字</span>
-              </div>
-              <div class="ink-batch-entry-meta">
-                <span>{{ entry.sourceName }}</span>
-                <span v-if="entry.keys.length > 0">· 关键词：{{ entry.keys.slice(0, 5).join('、') }}</span>
-              </div>
-              <div v-if="formatEntryPreview(entry.content)" class="ink-batch-entry-preview">
-                {{ formatEntryPreview(entry.content) }}
               </div>
             </div>
-          </label>
-        </div>
 
-        <div v-if="remainingStEntryCount > 0" class="ink-char-load-more">
-          <InkButton
-            variant="secondary"
-            size="sm"
-            data-ink-action="load-more-st-entries"
-            @click="visibleSourceCount += SOURCE_PAGE_SIZE"
-          >
-            显示更多条目（剩余 {{ remainingStEntryCount }} 条）
-          </InkButton>
-        </div>
+            <!-- Group 2: Other Global World Books -->
+            <div
+              v-if="filteredGlobalBooks.length > 0"
+              class="ink-batch-dir-group"
+              data-ink-st-book-group="global"
+            >
+              <div class="ink-batch-dir-group-head">
+                <span class="ink-batch-dir-group-title">其他全局世界书</span>
+                <span class="ink-batch-dir-group-count">{{ filteredGlobalBooks.length }} 份</span>
+              </div>
+              <div class="ink-batch-dir-list">
+                <div
+                  v-for="book in filteredGlobalBooks"
+                  :key="book.id"
+                  role="button"
+                  tabindex="0"
+                  class="ink-batch-book-row"
+                  :class="{
+                    'ink-batch-book-row--selected': getBookSelectedCount(book) > 0,
+                    'ink-batch-book-row--error': Boolean(book.error),
+                  }"
+                  :data-ink-st-book-id="book.id"
+                  @click="openStBook(book)"
+                  @keydown.enter.self="openStBook(book)"
+                  @keydown.space.self.prevent="openStBook(book)"
+                >
+                  <span class="ink-batch-book-lead">
+                    <input
+                      v-if="book.loaded && book.entries.length > 0"
+                      type="checkbox"
+                      class="ink-batch-checkbox"
+                      :aria-label="`全选或取消全选「${book.name}」`"
+                      :checked="isBookFullySelected(book)"
+                      :indeterminate.prop="isBookIndeterminate(book)"
+                      :disabled="extracting"
+                      data-ink-st-book-checkbox
+                      @click.stop
+                      @change="toggleBookSelection(book)"
+                    />
+                    <span
+                      v-else
+                      class="ink-batch-book-icon"
+                      :class="{ 'ink-batch-book-icon--error': Boolean(book.error) }"
+                      aria-hidden="true"
+                    >
+                      <SvgIcon :name="book.error ? 'alert' : 'book'" :size="14" />
+                    </span>
+                  </span>
+                  <div class="ink-batch-book-main">
+                    <div class="ink-batch-book-title-line">
+                      <span class="ink-batch-book-name">{{ book.name }}</span>
+                      <span class="ink-meta-tag">{{ book.relationLabel }}</span>
+                    </div>
+                    <div
+                      v-if="book.error"
+                      class="ink-batch-book-sub ink-batch-book-sub--error"
+                    >
+                      {{ book.error }}
+                    </div>
+                    <div v-else-if="!book.loaded" class="ink-batch-book-sub">
+                      点进查看并加载条目
+                    </div>
+                  </div>
+                  <div class="ink-batch-book-trailing">
+                    <span
+                      v-if="book.loaded"
+                      class="ink-batch-book-count"
+                      :class="{ 'ink-batch-book-count--selected': getBookSelectedCount(book) > 0 }"
+                    >
+                      <template v-if="getBookSelectedCount(book) > 0">
+                        已选 {{ getBookSelectedCount(book) }} / {{ book.entries.length }} 条
+                      </template>
+                      <template v-else>
+                        共 {{ book.entries.length }} 条
+                      </template>
+                    </span>
+                    <SvgIcon name="chevron-right" :size="14" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- Level 2: Active Book Entries -->
+        <template v-else>
+          <div v-if="loadingActiveBook" class="ink-batch-empty-box" data-ink-st-book-loading>
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="refresh" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">正在加载世界书…</span>
+            <span class="ink-batch-empty-desc">正在读取「{{ activeStBook.name }}」的条目列表</span>
+          </div>
+          <div v-else-if="activeStBook.error" class="ink-batch-empty-box" data-ink-st-book-error>
+            <span class="ink-batch-empty-badge ink-batch-empty-badge--danger" aria-hidden="true">
+              <SvgIcon name="alert" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">读取世界书失败</span>
+            <span class="ink-batch-empty-desc">{{ activeStBook.error }}</span>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              class="ink-batch-compact-btn"
+              :disabled="extracting"
+              data-ink-action="retry-st-book"
+              @click="retryLoadStBook(activeStBook)"
+            >
+              <SvgIcon name="refresh" :size="13" />
+              <span>重试加载</span>
+            </InkButton>
+          </div>
+          <div v-else-if="!activeStBook.loaded" class="ink-batch-empty-box" data-ink-st-book-unloaded>
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="book" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">尚未加载该世界书条目</span>
+            <span class="ink-batch-empty-desc">点击下方按钮重新读取「{{ activeStBook.name }}」</span>
+            <InkButton
+              variant="secondary"
+              size="sm"
+              class="ink-batch-compact-btn"
+              :disabled="extracting"
+              data-ink-action="retry-st-book"
+              @click="retryLoadStBook(activeStBook)"
+            >
+              <SvgIcon name="refresh" :size="13" />
+              <span>立即加载</span>
+            </InkButton>
+          </div>
+          <div v-else-if="activeStBook.entries.length === 0" class="ink-batch-empty-box">
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="book" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">该世界书中没有可用条目</span>
+            <span class="ink-batch-empty-desc">请返回目录选择其他角色卡或世界书</span>
+          </div>
+          <div v-else-if="filteredActiveBookEntries.length === 0" class="ink-batch-empty-box">
+            <span class="ink-batch-empty-badge" aria-hidden="true">
+              <SvgIcon name="search" :size="18" />
+            </span>
+            <span class="ink-batch-empty-title">没有匹配的条目</span>
+            <span class="ink-batch-empty-desc">请尝试清空或调整筛选关键词</span>
+          </div>
+          <div v-else class="ink-batch-entry-list" data-ink-st-entry-list>
+            <label
+              v-for="entry in displayedActiveBookEntries"
+              :key="entry.id"
+              class="ink-batch-entry-row"
+              :class="{ 'ink-batch-entry-row--checked': selectedStEntryIds.has(entry.id) }"
+              :data-ink-st-entry-id="entry.id"
+            >
+              <input
+                type="checkbox"
+                class="ink-batch-checkbox"
+                :checked="selectedStEntryIds.has(entry.id)"
+                :disabled="extracting"
+                @change="toggleStEntry(entry.id)"
+              />
+              <div class="ink-batch-entry-main">
+                <div class="ink-batch-entry-title-line">
+                  <div class="ink-batch-entry-title-group">
+                    <span class="ink-batch-entry-title">{{ entry.title }}</span>
+                    <span class="ink-meta-tag">{{ SOURCE_TYPE_LABELS[entry.sourceType] }}</span>
+                    <span v-if="entry.recommended" class="ink-meta-tag ink-meta-tag--accent">推荐</span>
+                  </div>
+                  <span class="ink-batch-entry-chars">{{ entry.charCount }} 字</span>
+                </div>
+                <div class="ink-batch-entry-meta">
+                  <span>{{ entry.sourceName }}</span>
+                  <span v-if="entry.keys.length > 0">· 关键词：{{ entry.keys.slice(0, 5).join('、') }}</span>
+                </div>
+                <div v-if="formatEntryPreview(entry.content)" class="ink-batch-entry-preview">
+                  {{ formatEntryPreview(entry.content) }}
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div v-if="remainingActiveBookEntryCount > 0" class="ink-char-load-more">
+            <InkButton
+              variant="secondary"
+              size="sm"
+              data-ink-action="load-more-st-entries"
+              @click="visibleSourceCount += SOURCE_PAGE_SIZE"
+            >
+              显示更多条目（剩余 {{ remainingActiveBookEntryCount }} 条）
+            </InkButton>
+          </div>
+        </template>
 
         <!-- Inset Extraction Options Panel -->
         <div class="ink-batch-options-card">
@@ -1165,12 +1740,13 @@ onBeforeUnmount(() => {
           </div>
           <div class="ink-editor-grid ink-editor-grid--2">
             <InkInput
-              v-model="stDefaultQualifier"
+              :model-value="stDefaultQualifier"
               size="sm"
               label="默认特殊标注（防重名与分组）"
               placeholder="例如：作品名 / 世界观名（可留空）"
               :disabled="extracting"
               data-ink-input="import-default-qualifier"
+              @update:model-value="handleStDefaultQualifierInput"
             />
             <InkInput
               v-model="stHint"
@@ -1453,6 +2029,47 @@ onBeforeUnmount(() => {
 
     <!-- Step 2: Review & Commit -->
     <div v-else class="ink-batch-import-body" data-ink-batch-step="review">
+      <!-- Partial Batch Failure Warning Banner -->
+      <div
+        v-if="batchFailures.length > 0"
+        class="ink-batch-warning-banner"
+        role="status"
+        data-ink-batch-partial-warning
+      >
+        <div class="ink-batch-warning-main">
+          <SvgIcon name="alert" :size="15" class="ink-batch-warning-icon" />
+          <div class="ink-batch-warning-copy">
+            <span class="ink-batch-warning-title">
+              部分批次提取失败（已跳过 {{ batchFailures.length }} 批）
+            </span>
+            <span class="ink-batch-warning-text">
+              其余批次提取的角色已保留在下方列表，可直接核对导入；失败批次摘要如下：
+            </span>
+            <ul class="ink-batch-warning-list" data-ink-batch-failure-list>
+              <li v-for="failure in batchFailures.slice(0, 5)" :key="`${failure.batchIndex}-${failure.taskLabel}`">
+                第 {{ failure.batchIndex }}/{{ failure.totalBatches }} 批：{{ failure.reason }}
+              </li>
+              <li v-if="batchFailures.length > 5" class="ink-batch-warning-more">
+                另有 {{ batchFailures.length - 5 }} 批失败，可在完成本批导入后前往调试日志查看完整记录
+              </li>
+            </ul>
+          </div>
+        </div>
+        <div class="ink-batch-error-actions">
+          <InkButton
+            variant="secondary"
+            size="sm"
+            class="ink-batch-compact-btn"
+            :disabled="committing"
+            data-ink-action="open-debug-log"
+            @click="handleOpenDebugLogFromReview"
+          >
+            <SvgIcon name="terminal" :size="13" />
+            <span>查看调试日志</span>
+          </InkButton>
+        </div>
+      </div>
+
       <!-- Structured Import Config Card -->
       <div class="ink-batch-config-card">
         <!-- Top Row: Scope & Conflict Summary -->

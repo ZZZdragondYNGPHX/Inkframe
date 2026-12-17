@@ -333,19 +333,21 @@ export function worldInfoEntries(value: unknown, sourceName?: string): StSourceE
   const rows = embedded ? book.entries : data.entries;
   if (!Array.isArray(rows) && !isRecord(rows)) return entries;
   const sourceType = embedded ? 'embedded_lorebook' : 'world_info';
+  const sourceId = source.replace(/%/g, '%25').replace(/:/g, '%3A');
   for (const [key, row] of Object.entries(rows)) {
     if (!isRecord(row) || row.disable === true || row.enabled === false) continue;
     const content = text(row.content);
     if (!content) continue;
     const words = row.keys ?? row.key;
     const keys = Array.isArray(words) ? words.map(text).filter(Boolean) : parseFandomNameList(text(words));
-    const title = text(row.comment) || text(row.name) || keys[0] || '条目 ' + key;
+    const explicitTitle = text(row.comment) || text(row.name) || keys[0];
+    const title = explicitTitle || '条目 ' + key;
     const rule = /系统(?:提示|指令|规则)|文风|写作(?:要求|规则|指令)|输出(?:格式|规则)|排版规则|system prompt|writing style|output format/i;
     const character = /角色|人物|姓名|外貌|发色|瞳色|身高|长发|短发|服装|穿着|character|appearance|hair|eyes/i;
     const recommended = !rule.test(title + '\n' + content.slice(0, 160)) &&
       (character.test(title + '\n' + content) || (keys.length > 0 && !/地理|地点|世界观|历史|设定集/.test(title)));
-    entries.push({ id: sourceType + ':' + source + ':' + key, sourceType, sourceName: source, title, keys, content,
-      charCount: content.length, recommended });
+    entries.push({ id: sourceType + ':' + sourceId + ':' + key, sourceType, sourceName: source, title,
+      ...(!explicitTitle && { syntheticTitle: true }), keys, content, charCount: content.length, recommended });
   }
   return entries;
 }

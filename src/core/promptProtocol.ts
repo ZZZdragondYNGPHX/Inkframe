@@ -137,11 +137,91 @@ function parseSemanticUnits(value: unknown): SemanticUnit[] | undefined {
   });
 }
 
+function protocolJsonBody(text: string): string {
+  // Scan outside quoted strings for markdown code fences.
+  // Only unwrap when there is exactly one closed fence block and no extra JSON/unclosed fence outside it.
+  const fences: number[] = [];
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (inString) {
+      if (c === '\\' && i + 1 < text.length) i++;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+    } else if (c === '`' && text.startsWith('```', i)) {
+      fences.push(i);
+      i += 2;
+    }
+  }
+  if (fences.length === 2) {
+    const openEnd = text.slice(fences[0]! + 3, fences[1]!).match(/^(?:json)?[ \t]*\r?\n?/i);
+    if (openEnd) {
+      const innerStart = fences[0]! + 3 + openEnd[0].length;
+      const before = text.slice(0, fences[0]!);
+      const after = text.slice(fences[1]! + 3);
+      const hasJsonPayload = (segment: string) => /\{|\[\s*(?:["{\[\-\d]|true|false|null)/.test(segment);
+      if (!hasJsonPayload(before) && !hasJsonPayload(after)) {
+        return text.slice(innerStart, fences[1]!).trim();
+      }
+    }
+  } else if (fences.length > 0) {
+    // Odd/unclosed fence or multiple fenced blocks: never silently drop later blocks.
+    return text;
+  }
+  if (text.startsWith('{') || text.startsWith('[') || text.startsWith('"')) return text;
+  const start = text.search(/[{\[]/);
+  const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+  if (start < 0 || end < start || /[{\[]/.test(text.slice(end + 1))) return text;
+  return text.slice(start, end + 1);
+}
+
+function repairProtocolJson(raw: string): string {
+  const text = protocolJsonBody(raw);
+  const closers: string[] = [];
+  let result = '', inString = false, lastToken = '', trailingComma = -1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (inString) {
+      if (c === '\\' && i + 1 < text.length) {
+        result += c + text[++i];
+        continue;
+      }
+      if (c === '"') inString = false;
+      result += c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : c;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === '{' || c === '[') closers.push(c === '{' ? '}' : ']');
+    else if (c === '}' || c === ']') {
+      if (closers.at(-1) !== c) {
+        result += ' '; // Keep adjacent tokens separate when discarding an extra closer.
+        continue;
+      }
+      closers.pop();
+      if (trailingComma >= 0) result = result.slice(0, trailingComma);
+    }
+    if (!/\s/.test(c)) {
+      trailingComma = c === ',' && lastToken !== '[' && lastToken !== '{' ? result.length : -1;
+      lastToken = c;
+    }
+    result += c;
+  }
+  // Never synthesize missing delimiters. JSON.parse rejects incomplete containers and strings.
+  return result.trim();
+}
+
 export function parseProtocolJson(raw: string, errorMessage: string) {
   const stripped = stripThinkBlocks(raw);
-  const cleanedText = stripped.text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
+  let cleanedText = stripped.text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
   let parsed: unknown;
-  try { parsed = JSON.parse(cleanedText); } catch { throw new Error(errorMessage); }
+  try { parsed = JSON.parse(cleanedText); }
+  catch {
+    cleanedText = repairProtocolJson(stripped.text);
+    try { parsed = JSON.parse(cleanedText); } catch { throw new Error(errorMessage); }
+  }
   return { parsed, cleanedText, thinkContent: stripped.thinkContent };
 }
 

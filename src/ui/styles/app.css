@@ -5287,6 +5287,12 @@
   color: var(--ink-accent);
 }
 
+.ink-batch-empty-badge--danger {
+  background: var(--ink-danger-soft);
+  border-color: var(--ink-danger-border);
+  color: var(--ink-danger);
+}
+
 .ink-batch-empty-title {
   font-size: var(--ink-text-sm);
   font-weight: 600;
@@ -5341,6 +5347,23 @@
   transform: rotate(45deg);
 }
 
+.ink-batch-checkbox:indeterminate {
+  background: var(--ink-accent);
+  border-color: var(--ink-accent);
+}
+
+.ink-batch-checkbox:indeterminate::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 50%;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink-text-inverse);
+  transform: translateY(-50%);
+}
+
 .ink-batch-checkbox:focus-visible {
   outline: none;
   box-shadow: var(--ink-focus-ring);
@@ -5349,6 +5372,204 @@
 .ink-batch-checkbox:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Two-Level ST Catalog Directory & Book Breadcrumb */
+.ink-batch-dir {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ink-batch-dir-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ink-batch-dir-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.ink-batch-dir-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.ink-batch-dir-group-count {
+  font-family: var(--ink-font-mono);
+  font-size: 11px;
+  color: var(--ink-text-muted);
+  white-space: nowrap;
+}
+
+.ink-batch-dir-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ink-border);
+  border-radius: var(--ink-radius-md);
+  background: var(--ink-bg-base);
+  overflow: hidden;
+}
+
+.ink-batch-book-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ink-border-subtle);
+  cursor: pointer;
+  transition: background-color var(--ink-duration-fast) var(--ink-ease);
+}
+
+.ink-batch-book-row:last-child {
+  border-bottom: none;
+}
+
+.ink-batch-book-row:hover {
+  background: var(--ink-bg-elevated);
+}
+
+.ink-batch-book-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ink-accent-border);
+}
+
+.ink-batch-book-row--selected {
+  background: var(--ink-accent-soft);
+}
+
+.ink-batch-book-row--selected:hover {
+  background: var(--ink-accent-soft-hover);
+}
+
+.ink-batch-book-row--error {
+  border-left: 2.5px solid var(--ink-danger);
+}
+
+.ink-batch-book-lead {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.ink-batch-book-lead .ink-batch-checkbox {
+  margin-top: 0;
+}
+
+.ink-batch-book-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-text-muted);
+}
+
+.ink-batch-book-icon--error {
+  color: var(--ink-danger);
+}
+
+.ink-batch-book-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ink-batch-book-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ink-batch-book-name {
+  font-size: var(--ink-text-sm);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ink-batch-book-sub {
+  font-size: 11.5px;
+  color: var(--ink-text-muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ink-batch-book-sub--error {
+  color: var(--ink-danger);
+}
+
+.ink-batch-book-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--ink-text-muted);
+}
+
+.ink-batch-book-count {
+  font-family: var(--ink-font-mono);
+  font-size: 11px;
+  color: var(--ink-text-secondary);
+  white-space: nowrap;
+}
+
+.ink-batch-book-count--selected {
+  color: var(--ink-accent);
+  font-weight: 600;
+}
+
+.ink-batch-book-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--ink-border);
+  border-radius: var(--ink-radius-md);
+  background: var(--ink-bg-elevated);
+}
+
+.ink-batch-book-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ink-batch-book-header-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ink-batch-book-header-name {
+  font-size: var(--ink-text-sm);
+  font-weight: 600;
+  color: var(--ink-text-primary);
+  line-height: 1.35;
+  word-break: break-word;
 }
 
 /* Editorial Entry List */
@@ -5771,6 +5992,68 @@
   flex-shrink: 0;
 }
 
+.ink-batch-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--ink-radius-md);
+  border: 1px solid var(--ink-warning-border);
+  border-left: 3px solid var(--ink-warning);
+  background: var(--ink-warning-soft);
+}
+
+.ink-batch-warning-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.ink-batch-warning-icon {
+  color: var(--ink-warning);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.ink-batch-warning-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ink-batch-warning-title {
+  font-size: var(--ink-text-xs);
+  font-weight: 600;
+  color: var(--ink-warning);
+}
+
+.ink-batch-warning-text {
+  font-size: var(--ink-text-xs);
+  color: var(--ink-text-primary);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.ink-batch-warning-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ink-text-secondary);
+  line-height: 1.45;
+}
+
+.ink-batch-warning-more {
+  color: var(--ink-text-muted);
+}
+
 /* ==========================================================================
  * Step 2: Review & Commit Workbench
  * ========================================================================== */
@@ -6160,6 +6443,20 @@
 
   .ink-batch-source-tab-desc {
     font-size: 10.5px;
+  }
+
+  .ink-batch-book-row {
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  .ink-batch-book-header {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .ink-batch-book-header-left {
+    flex-basis: 100%;
   }
 
   .ink-batch-config-card {

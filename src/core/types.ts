@@ -286,11 +286,35 @@ export interface CharacterPackV1 {
   characters: CharacterCard[];
 }
 
+export type StSourceCategory = 'bound' | 'global';
+export type StSourceBookKind = 'character_card' | 'embedded_lorebook' | 'world_info';
+
+export interface StSourceBook {
+  id: string;
+  category: StSourceCategory;
+  kind: StSourceBookKind;
+  name: string;
+  relationLabel: string;
+  worldName?: string;
+  loaded: boolean;
+  entries: StSourceEntry[];
+  dedupedCount?: number;
+  error?: string;
+}
+
+export interface StSourceCatalog {
+  books: StSourceBook[];
+  entries: StSourceEntry[];
+  suggestedQualifier: string;
+  warnings: string[];
+}
+
 export interface StSourceEntry {
   id: string;
   sourceType: 'character_card' | 'group_member' | 'embedded_lorebook' | 'world_info' | 'chat_recent';
   sourceName: string;
   title: string;
+  syntheticTitle?: boolean;
   keys: string[];
   content: string;
   charCount: number;
